@@ -39,8 +39,7 @@ pub fn settings() -> String {
 /// `claude ARGS` -> `sh -c 'ROBOPORT_TTY=$(tty) exec "$@"' sh claude --settings JSON ARGS`
 pub fn wrap(argv: Vec<String>) -> Vec<String> {
     let mut it = argv.into_iter();
-    let mut out: Vec<String> =
-        ["/bin/sh", "-c", r#"ROBOPORT_TTY=$(tty) exec "$@""#, "sh"].map(String::from).into();
+    let mut out: Vec<String> = ["/bin/sh", "-c", r#"ROBOPORT_TTY=$(tty) exec "$@""#, "sh"].map(String::from).into();
     out.extend(it.next());
     out.push("--settings".into());
     out.push(settings());

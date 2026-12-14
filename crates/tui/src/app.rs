@@ -280,6 +280,7 @@ impl App {
     pub fn on_server(&mut self, msg: ServerMsg) {
         self.dirty = true;
         match msg {
+            ServerMsg::Approval(_) | ServerMsg::ApprovalDone(_) => {}
             ServerMsg::Sessions(list) => {
                 self.sessions = list.into_iter().map(|s| (s.id, s)).collect();
                 if self.attached.is_none_or(|a| !self.sessions.contains_key(&a))
@@ -293,8 +294,8 @@ impl App {
             ServerMsg::SessionUpdated(info) => {
                 let id = info.id;
                 let old = self.sessions.insert(id, info);
-                let became_waiting = self.sessions[&id].status.is_waiting()
-                    && old.as_ref().is_none_or(|o| !o.status.is_waiting());
+                let became_waiting =
+                    self.sessions[&id].status.is_waiting() && old.as_ref().is_none_or(|o| !o.status.is_waiting());
                 if became_waiting && (Some(id) != self.attached || !self.term_focused) {
                     self.notify(id);
                 }
@@ -372,7 +373,8 @@ impl App {
         };
         let stored = self.notify_body.remove(&id);
         // The program text is only useful when no hook gave the reason
-        let body = if s.status == AgentStatus::Waiting { stored.unwrap_or_else(|| reason.into()) } else { reason.into() };
+        let body =
+            if s.status == AgentStatus::Waiting { stored.unwrap_or_else(|| reason.into()) } else { reason.into() };
         let title = format!("roboport: {}", s.name);
         self.say(format!("{} {reason}", s.name));
         // Fire and forget, a missing notify-send is fine
@@ -750,10 +752,14 @@ impl App {
                     }
                     CK::Enter if newline && c.field == Field::Prompt => c.prompt.insert("\n"),
                     // The project list in the Dir field takes the movement keys
-                    CK::Up | CK::Char('p') if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Up || ctrl) => {
+                    CK::Up | CK::Char('p')
+                        if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Up || ctrl) =>
+                    {
                         c.dir_sel = c.dir_sel.saturating_sub(1);
                     }
-                    CK::Down | CK::Char('n') if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Down || ctrl) => {
+                    CK::Down | CK::Char('n')
+                        if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Down || ctrl) =>
+                    {
                         c.dir_sel = (c.dir_sel + 1).min(c.dir_matches().len() - 1);
                     }
                     CK::Tab if c.field == Field::Dir && c.accept_dir() => {}
@@ -806,7 +812,8 @@ impl App {
 
     fn open_link(&mut self, url: &str) {
         let lower = url.to_ascii_lowercase();
-        if !["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) || url.chars().any(char::is_control) {
+        if !["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) || url.chars().any(char::is_control)
+        {
             return;
         }
         // The runner only passes http, https and mailto links; the URL goes as one argument, never through a shell

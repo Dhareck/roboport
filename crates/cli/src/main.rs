@@ -418,10 +418,8 @@ async fn run(cli: Cli) -> Result<()> {
                         }
                         // A runner of another version: stop it with SIGTERM, which it handles like Shutdown
                         Err(e) => {
-                            let pid = cred
-                                .filter(|c| c.uid() == unsafe { libc::getuid() })
-                                .and_then(|c| c.pid())
-                                .ok_or(e)?;
+                            let pid =
+                                cred.filter(|c| c.uid() == unsafe { libc::getuid() }).and_then(|c| c.pid()).ok_or(e)?;
                             // SAFETY: plain kill(2) on the PID of our own runner
                             unsafe { libc::kill(pid, libc::SIGTERM) };
                             while conn::try_connect_local().await.is_some() {

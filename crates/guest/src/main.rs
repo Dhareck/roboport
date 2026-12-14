@@ -421,6 +421,7 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
                 let _ = out.send(GuestToHost::Error { id: None, msg: format!("write {path}: {e}") });
             }
         }
+        HostToGuest::AgentReply { .. } => {}
         HostToGuest::Shutdown => power_off(),
     }
 }

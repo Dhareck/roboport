@@ -150,6 +150,7 @@ impl Conn {
                 }
                 self.subscribed = true;
                 self.out.push(ServerMsg::Sessions(r.list(p)));
+                self.out.extend(r.approvals(p).into_iter().map(ServerMsg::Approval));
             }
             ClientMsg::CreateSession(req) => {
                 let id = r.create_session(p, req)?;
@@ -186,6 +187,7 @@ impl Conn {
                     r.set_outer_colors(c);
                 }
             }
+            ClientMsg::Approve { id, allow } => r.approve(p, id, allow)?,
             ClientMsg::Shutdown => {
                 if p != Profile::Owner {
                     bail!("only the owner can stop the runner");
@@ -228,6 +230,16 @@ impl Conn {
                 let visible = self.runner.session_info(self.profile, session).is_some();
                 if visible && (self.subscribed || self.attached_to(session)) {
                     self.out.push(ServerMsg::Notify { session, pane, title, body });
+                }
+            }
+            RunnerEvent::Approval(info) => {
+                if self.subscribed && self.profile == Profile::Owner {
+                    self.out.push(ServerMsg::Approval(info));
+                }
+            }
+            RunnerEvent::ApprovalDone(id) => {
+                if self.subscribed && self.profile == Profile::Owner {
+                    self.out.push(ServerMsg::ApprovalDone(id));
                 }
             }
             RunnerEvent::Clipboard { session, text } => {

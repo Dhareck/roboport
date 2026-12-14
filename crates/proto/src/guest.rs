@@ -47,6 +47,11 @@ pub enum HostToGuest {
         id: u64,
         path: String,
     },
+    /// Answer to `GuestToHost::Agent`, an encoded `AgentReply`
+    AgentReply {
+        id: u64,
+        data: Vec<u8>,
+    },
     Shutdown,
 }
 
@@ -72,6 +77,11 @@ pub enum GuestToHost {
     /// A guest program connected to the proxy port; the runner should dial GUEST_PROXY_PORT with this id
     ProxyOpen {
         id: u64,
+    },
+    /// A request from `roboport-agent`, not decoded by the guest. The id is for the reply only
+    Agent {
+        id: u64,
+        data: Vec<u8>,
     },
     Error {
         id: Option<ProcId>,

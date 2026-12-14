@@ -152,3 +152,18 @@ async fn shell_session_ends_when_command_exits() {
     .await;
     assert!(removed.is_ok());
 }
+
+#[tokio::test]
+async fn remote_profile_cannot_answer_approvals() {
+    let runner = Runner::new(Config::default());
+    let mut remote = connect(&runner, Profile::Remote).await;
+    let err = remote
+        .request(&ClientMsg::Approve { id: 1, allow: true }, |m| matches!(m, ServerMsg::Pong).then_some(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("owner"), "{err}");
+    let mut owner = connect(&runner, Profile::Owner).await;
+    owner.send(&ClientMsg::Approve { id: 1, allow: true }).await.unwrap();
+    owner.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await.unwrap();
+    runner.shutdown();
+}

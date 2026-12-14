@@ -6,26 +6,41 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use roboport_core::config::Config;
 use roboport_core::layout::{self, Rect};
+use roboport_core::policy::Access;
 use roboport_core::{policy, project};
 use roboport_devvm::repo::{self, RepoSetup};
 use roboport_devvm::vm::{self, StartSpec, VmEvent, VmHandle};
+use roboport_proto::agent::{AgentOk, AgentReply, AgentRequest, ApprovalInfo, ChildInfo, from_payload, to_payload};
 use roboport_proto::*;
 use roboport_term::pty::{self, Pty, SpawnSpec};
 use roboport_term::vt::VtOptions;
 use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
+use crate::agent::{self, Bucket, ChildPlan};
+
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
     Session(SessionId),
     Removed(SessionId),
-    Notify { session: SessionId, pane: PaneId, title: String, body: String },
-    Clipboard { session: SessionId, text: String },
+    Notify {
+        session: SessionId,
+        pane: PaneId,
+        title: String,
+        body: String,
+    },
+    Clipboard {
+        session: SessionId,
+        text: String,
+    },
+    /// A DevVM asks for more access
+    Approval(ApprovalInfo),
+    ApprovalDone(u64),
 }
 
 /// Where the program of a pane runs
@@ -131,12 +146,37 @@ struct Session {
     /// Connection whose viewport decides pane sizes
     size_owner: Option<u64>,
     vm: Option<Arc<VmHandle>>,
+    /// What the VM can reach and use; DevVM sessions only
+    access: Option<Access>,
+    /// The session that started this one with the agent API
+    parent: Option<SessionId>,
+    /// 0 for sessions of the user, parent depth + 1 for agent sessions
+    depth: u8,
+    /// Rate limit of agent requests
+    bucket: Bucket,
+}
+
+/// A request for more access that waits for the user
+struct Approval {
+    info: ApprovalInfo,
+    /// Id of the request in the guest, for the reply
+    guest_id: u64,
+    plan: ChildPlan,
+    vm: Arc<VmHandle>,
+}
+
+/// Where an agent session comes from
+struct ChildCtx {
+    access: Access,
+    parent: SessionId,
+    depth: u8,
 }
 
 #[derive(Default)]
 struct State {
     sessions: BTreeMap<SessionId, Session>,
     panes: HashMap<PaneId, Arc<Pane>>,
+    approvals: BTreeMap<u64, Approval>,
     next_id: u64,
 }
 
@@ -283,13 +323,7 @@ impl Runner {
             Some(t) => t,
             None => reason.to_owned(),
         };
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "roboport", &format!("roboport: {name}"), &body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|mut c| std::thread::spawn(move || c.wait()));
+        desktop_notify(&format!("roboport: {name}"), &body);
     }
 
     fn emit(&self, ev: RunnerEvent) {
@@ -367,7 +401,15 @@ impl Runner {
         let pane = Arc::new(Pane {
             id,
             session,
-            inner: Mutex::new(PaneInner { term, backend, generation: 1, exit_code: None, is_shell, closed: false, fg: None }),
+            inner: Mutex::new(PaneInner {
+                term,
+                backend,
+                generation: 1,
+                exit_code: None,
+                is_shell,
+                closed: false,
+                fg: None,
+            }),
             last_activity: AtomicU64::new(now()),
         });
         let Some(reader) = reader else { return Ok(pane) };
@@ -430,7 +472,9 @@ impl Runner {
         pane.last_activity.store(now(), Ordering::Relaxed);
         if let Some(status) = waiting {
             let text = events.iter().find_map(|e| match e {
-                TermEvent::Notify { title, body } => Some(if body.trim().is_empty() { title.clone() } else { body.clone() }),
+                TermEvent::Notify { title, body } => {
+                    Some(if body.trim().is_empty() { title.clone() } else { body.clone() })
+                }
                 _ => None,
             });
             self.notify_waiting(pane.session, status, text);
@@ -520,6 +564,12 @@ impl Runner {
         }
         if session.tabs.is_empty() {
             let removed = st.sessions.remove(&sid);
+            let stale: Vec<u64> =
+                st.approvals.iter().filter(|(_, a)| a.info.session == sid).map(|(id, _)| *id).collect();
+            for id in stale {
+                st.approvals.remove(&id);
+                self.emit(RunnerEvent::ApprovalDone(id));
+            }
             if let Some(vm) = removed.and_then(|s| s.vm) {
                 std::thread::spawn(move || vm.stop());
             }
@@ -538,14 +588,20 @@ impl Runner {
         vm::cleanup_stale(&self.vm_label, &vms_dir());
     }
 
-    fn start_vm(self: &Arc<Self>, sid: SessionId, repo: Option<RepoSetup>) -> Result<Arc<VmHandle>> {
+    fn start_vm(self: &Arc<Self>, sid: SessionId, repo: Option<RepoSetup>, access: &Access) -> Result<Arc<VmHandle>> {
+        let mut config = self.config.devvm.clone();
+        config.network = access.network.clone();
+        config.secret_env = access.secret_env.clone();
+        if !access.github {
+            config.github_secret.clear();
+        }
         let nonce: u32 = rand_u32();
         let name = format!("roboport-vm-{sid}-{nonce:08x}");
         let (tx, rx) = mpsc::unbounded_channel();
         let _guard = tokio::runtime::Handle::try_current().context("DevVMs need the async runtime")?.enter();
         let handle = vm::start(
             StartSpec {
-                config: self.config.devvm.clone(),
+                config,
                 dir: vms_dir().join(&name),
                 name,
                 runner_label: self.vm_label.clone(),
@@ -633,6 +689,7 @@ impl Runner {
             last_activity,
             tabs,
             active_tab: s.active_tab,
+            parent: s.parent,
         }
     }
 
@@ -665,6 +722,10 @@ impl Runner {
 
     pub fn create_session(self: &Arc<Self>, profile: Profile, req: CreateSession) -> Result<SessionId> {
         policy::may_create(profile, req.isolation).map_err(anyhow::Error::msg)?;
+        self.create_inner(req, None)
+    }
+
+    fn create_inner(self: &Arc<Self>, req: CreateSession, child: Option<ChildCtx>) -> Result<SessionId> {
         let cwd = req
             .cwd
             .filter(|d| d.is_dir())
@@ -691,14 +752,19 @@ impl Runner {
         };
         let named = req.name.as_ref().is_some_and(|n| !n.trim().is_empty());
         let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
-        let vm = if req.isolation == Isolation::DevVm {
+        let (access, parent, depth) = match child {
+            Some(c) => (Some(c.access), Some(c.parent), c.depth),
+            None if req.isolation == Isolation::DevVm => (Some(Access::from_config(&self.config.devvm)), None, 0),
+            None => (None, None, 0),
+        };
+        let vm = if let Some(access) = access.as_ref().filter(|_| req.isolation == Isolation::DevVm) {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
                 dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
                 origin: repo::origin_url(&root),
                 host_root: root,
                 branch: format!("roboport/{}-{sid}", repo::branch_slug(&name)),
             });
-            Some(self.start_vm(sid, repo)?)
+            Some(self.start_vm(sid, repo, access)?)
         } else {
             None
         };
@@ -728,6 +794,10 @@ impl Runner {
                 created_at: now(),
                 size_owner: None,
                 vm,
+                access,
+                parent,
+                depth,
+                bucket: Bucket::default(),
             },
         );
         drop(st);
@@ -930,6 +1000,170 @@ impl Runner {
         let _ = self.shutdown.send(true);
     }
 
+    // ---- agent API ----
+
+    /// A request from `roboport-agent` in the VM of session `sid`
+    fn agent_request(self: &Arc<Self>, sid: SessionId, guest_id: u64, data: &[u8]) {
+        let Some(vm) = self.state().sessions.get(&sid).and_then(|s| s.vm.clone()) else { return };
+        if let Some(reply) = self.agent_dispatch(sid, guest_id, &vm, data) {
+            vm.agent_reply(guest_id, to_payload(&reply));
+        }
+    }
+
+    /// None when the answer waits for the user
+    fn agent_dispatch(
+        self: &Arc<Self>,
+        sid: SessionId,
+        guest_id: u64,
+        vm: &Arc<VmHandle>,
+        data: &[u8],
+    ) -> Option<AgentReply> {
+        let mut st = self.state();
+        if !st.sessions.get_mut(&sid)?.bucket.take(Instant::now()) {
+            return Some(AgentReply::Denied("too many requests, wait a few seconds".into()));
+        }
+        let req = match from_payload::<AgentRequest>(data) {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(session = sid, "agent request: {e}");
+                return Some(AgentReply::Error(e.to_string()));
+            }
+        };
+        let s = st.sessions.get(&sid)?;
+        Some(match req {
+            AgentRequest::Whoami => AgentReply::Ok(AgentOk::Whoami {
+                session: sid,
+                name: self.info(&st, s).name,
+                access: agent::access_info(s.access.as_ref()?),
+            }),
+            AgentRequest::ListChildren => AgentReply::Ok(AgentOk::Children(
+                st.sessions
+                    .values()
+                    .filter(|c| c.parent == Some(sid))
+                    .map(|c| {
+                        let i = self.info(&st, c);
+                        ChildInfo { id: i.id, name: i.name, status: i.status }
+                    })
+                    .collect(),
+            )),
+            AgentRequest::KillChild(id) => {
+                if st.sessions.get(&id).is_none_or(|c| c.parent != Some(sid)) {
+                    return Some(AgentReply::Denied("not a session that you started".into()));
+                }
+                drop(st);
+                match self.kill_session(Profile::Owner, id) {
+                    Ok(()) => AgentReply::Ok(AgentOk::Killed),
+                    Err(e) => AgentReply::Error(format!("{e:#}")),
+                }
+            }
+            AgentRequest::CreateSession(c) => {
+                drop(st);
+                return self.agent_create(sid, guest_id, vm, c);
+            }
+        })
+    }
+
+    fn agent_create(
+        self: &Arc<Self>,
+        sid: SessionId,
+        guest_id: u64,
+        vm: &Arc<VmHandle>,
+        c: roboport_proto::agent::AgentCreate,
+    ) -> Option<AgentReply> {
+        let deny = |m: &str| Some(AgentReply::Denied(m.into()));
+        let mut st = self.state();
+        let s = st.sessions.get(&sid)?;
+        let parent_access = s.access.clone()?;
+        let parent_name = self.info(&st, s).name;
+        if s.depth + 1 > agent::MAX_DEPTH {
+            return deny("helpers of this session cannot start more sessions (depth limit)");
+        }
+        if st.sessions.values().filter(|c| c.parent == Some(sid)).count() >= agent::MAX_CHILDREN {
+            return deny("this session has started the maximum number of sessions");
+        }
+        let plan = match agent::plan_child(&self.config, &parent_access, c) {
+            Ok(p) => p,
+            Err(refusal) => return Some(refusal.into()),
+        };
+        if plan.wider.is_empty() {
+            drop(st);
+            return Some(self.create_child(sid, plan));
+        }
+        if st.approvals.values().any(|a| a.info.session == sid) {
+            return deny("this session already waits for an approval");
+        }
+        let (title, lines) = agent::approval_lines(&parent_name, &parent_access, &plan);
+        let id = st.next();
+        let info = ApprovalInfo { id, session: sid, title, lines };
+        st.approvals.insert(id, Approval { info: info.clone(), guest_id, plan, vm: Arc::clone(vm) });
+        drop(st);
+        tracing::info!(session = sid, "agent asks for more access, approval {id}");
+        self.emit(RunnerEvent::Approval(info));
+        if self.ides.load(Ordering::Relaxed) == 0 {
+            desktop_notify(
+                &format!("roboport: {parent_name}"),
+                "a DevVM asks for more access; open the IDE to approve or deny",
+            );
+        }
+        let runner = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(agent::APPROVAL_TIMEOUT)).await;
+            if let Some(r) = runner.upgrade() {
+                r.answer(id, false, "no answer from the user in 5 minutes");
+            }
+        });
+        None
+    }
+
+    fn create_child(self: &Arc<Self>, parent: SessionId, plan: ChildPlan) -> AgentReply {
+        let (depth, cwd) = {
+            let st = self.state();
+            match st.sessions.get(&parent) {
+                Some(s) => (s.depth + 1, s.cwd.clone()),
+                None => return AgentReply::Denied("the asking session is gone".into()),
+            }
+        };
+        let req = CreateSession {
+            name: Some(plan.name),
+            cwd: Some(cwd),
+            command: plan.command,
+            isolation: Isolation::DevVm,
+            size: Size::new(80, 24),
+        };
+        match self.create_inner(req, Some(ChildCtx { access: plan.access, parent, depth })) {
+            Ok(id) => {
+                tracing::info!(session = parent, "agent started session {id}");
+                AgentReply::Ok(AgentOk::Created(id))
+            }
+            Err(e) => AgentReply::Error(format!("{e:#}")),
+        }
+    }
+
+    /// Approval requests that wait, for a new IDE
+    pub fn approvals(&self, profile: Profile) -> Vec<ApprovalInfo> {
+        if profile != Profile::Owner {
+            return Vec::new();
+        }
+        self.state().approvals.values().map(|a| a.info.clone()).collect()
+    }
+
+    /// The user answers an approval prompt
+    pub fn approve(self: &Arc<Self>, profile: Profile, id: u64, allow: bool) -> Result<()> {
+        if profile != Profile::Owner {
+            bail!("only the owner can answer approvals");
+        }
+        self.answer(id, allow, "the user denied the request");
+        Ok(())
+    }
+
+    fn answer(self: &Arc<Self>, id: u64, allow: bool, why: &str) {
+        let Some(a) = self.state().approvals.remove(&id) else { return };
+        self.emit(RunnerEvent::ApprovalDone(id));
+        tracing::info!(session = a.info.session, "approval {id}: {}", if allow { "approved" } else { why });
+        let reply = if allow { self.create_child(a.info.session, a.plan) } else { AgentReply::Denied(why.into()) };
+        a.vm.agent_reply(a.guest_id, to_payload(&reply));
+    }
+
     // ---- rendering ----
 
     pub fn attach(&self, profile: Profile, view: &View) -> Result<()> {
@@ -998,6 +1232,16 @@ impl Runner {
     }
 }
 
+fn desktop_notify(title: &str, body: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args(["-a", "roboport", title, body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut c| std::thread::spawn(move || c.wait()));
+}
+
 fn rand_u32() -> u32 {
     let mut b = [0u8; 4];
     // SAFETY: valid buffer and length
@@ -1038,6 +1282,7 @@ async fn route_vm_events(runner: std::sync::Weak<Runner>, sid: SessionId, mut rx
                     r.feed(&p, &vm_note(&msg));
                 }
             }
+            VmEvent::Agent { id, data } => r.agent_request(sid, id, &data),
             VmEvent::Proxy(e) => {
                 let verdict = if e.allowed { "allow" } else { "deny" };
                 tracing::info!(session = sid, "egress {verdict} {}:{} {}", e.host, e.port, e.reason);

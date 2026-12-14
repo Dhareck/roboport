@@ -1,8 +1,9 @@
 //! The runner owns sessions and PTYs. Clients (IDE, CLI) attach over a socket or an SSH pipe
 
+mod agent;
+mod claude_hooks;
 pub mod conn;
 pub mod daemon;
-mod claude_hooks;
 mod server;
 mod state;
 

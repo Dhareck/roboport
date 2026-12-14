@@ -44,6 +44,11 @@ pub enum VmEvent {
         msg: String,
     },
     Proxy(proxy::Event),
+    /// A request from `roboport-agent`, still undecoded
+    Agent {
+        id: u64,
+        data: Vec<u8>,
+    },
     /// The VM did not start or stopped; no more events follow
     Stopped(String),
 }
@@ -279,7 +284,8 @@ async fn run(
     let (secret_map, gh_name) = (spec.config.secret_env.clone(), spec.config.github_secret.clone());
     let secrets = tokio::task::spawn_blocking(move || -> Result<_> {
         let (env, notes) = load_secret_env(&secret_map)?;
-        Ok((env, notes, secrets::get(&gh_name)?))
+        let gh = if gh_name.is_empty() { None } else { secrets::get(&gh_name)? };
+        Ok((env, notes, gh))
     });
     let repo_prep = spec.repo.clone().map(|r| {
         let dir = spec.dir.clone();
@@ -387,6 +393,7 @@ async fn run(
                     GuestToHost::Output { id, data } => VmEvent::Output { id, data },
                     GuestToHost::Exited { id, code } => VmEvent::Exited { id, code },
                     GuestToHost::Error { id, msg } => VmEvent::Error { id, msg },
+                    GuestToHost::Agent { id, data } => VmEvent::Agent { id, data },
                     GuestToHost::ProxyOpen { id } => {
                         let (socket, policy, log) = (socket.clone(), Arc::clone(&policy), Arc::clone(&proxy_log));
                         tokio::spawn(async move {
@@ -486,6 +493,11 @@ impl VmHandle {
 
     pub fn kill(&self, id: ProcId) {
         self.msg(HostToGuest::Kill { id });
+    }
+
+    /// Answer to `VmEvent::Agent`
+    pub fn agent_reply(&self, id: u64, data: Vec<u8>) {
+        self.msg(HostToGuest::AgentReply { id, data });
     }
 
     /// Runs a command in the VM as the agent and returns (exit code, output)

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use roboport_core::config::Network;
+use roboport_core::policy::preset_domains;
 
 use crate::github::{self, Mitm};
 use std::path::Path;
@@ -18,26 +19,6 @@ use tokio::net::TcpStream;
 
 const MAX_HEAD: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(15);
-
-pub const PRESET_AGENT: &[&str] = &["api.anthropic.com", "claude.ai"];
-pub const PRESET_GITHUB: &[&str] = &[
-    "github.com",
-    "api.github.com",
-    "codeload.github.com",
-    "objects.githubusercontent.com",
-    "raw.githubusercontent.com",
-];
-pub const PRESET_REGISTRIES: &[&str] = &[
-    "registry.npmjs.org",
-    "pypi.org",
-    "files.pythonhosted.org",
-    "crates.io",
-    "index.crates.io",
-    "static.crates.io",
-    "proxy.golang.org",
-    "sum.golang.org",
-    "dl-cdn.alpinelinux.org",
-];
 
 #[derive(Default)]
 pub struct Policy {
@@ -53,17 +34,8 @@ impl Policy {
     pub fn new(net: &Network) -> Result<Self> {
         let mut p = Policy { ports: net.ports.clone(), ..Default::default() };
         for preset in &net.presets {
-            let list: &[&str] = match preset.as_str() {
-                "agent" => PRESET_AGENT,
-                "github" => PRESET_GITHUB,
-                "registries" => PRESET_REGISTRIES,
-                "full" => {
-                    p.any = true;
-                    &[]
-                }
-                "none" => &[],
-                other => bail!("unknown network preset {other:?}"),
-            };
+            let Some(list) = preset_domains(preset) else { bail!("unknown network preset {preset:?}") };
+            p.any |= preset == "full";
             list.iter().for_each(|d| p.add(d));
         }
         net.allow.iter().for_each(|d| p.add(d));

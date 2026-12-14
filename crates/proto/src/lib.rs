@@ -1,5 +1,6 @@
 //! Wire protocol between clients (IDE, CLI) and the runner
 
+pub mod agent;
 pub mod frame;
 pub mod guest;
 pub mod input;
@@ -14,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -161,6 +162,8 @@ pub struct SessionInfo {
     pub last_activity: u64,
     pub tabs: Vec<TabInfo>,
     pub active_tab: usize,
+    /// The session that started this one with the agent API
+    pub parent: Option<SessionId>,
 }
 
 impl SessionInfo {
@@ -232,6 +235,11 @@ pub enum ClientMsg {
     Capture(SessionId),
     /// Copy the branch of a DevVM session into the host repo
     Fetch(SessionId),
+    /// Answer to an approval prompt; owner profile only
+    Approve {
+        id: u64,
+        allow: bool,
+    },
     /// Stop the runner and all its sessions
     Shutdown,
     Ping,
@@ -262,6 +270,10 @@ pub enum ServerMsg {
     /// Answer to Capture: one string per row
     Captured(Vec<String>),
     Fetched(String),
+    /// A DevVM asks for more access; sent to subscribed owner clients
+    Approval(agent::ApprovalInfo),
+    /// The approval is answered or timed out
+    ApprovalDone(u64),
     Error(String),
     Pong,
 }
@@ -279,5 +291,4 @@ mod title_tests {
         assert_eq!(title_topic("  "), None);
         assert_eq!(title_topic("vim"), Some("vim"));
     }
-
 }

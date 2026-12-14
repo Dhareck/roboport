@@ -14,7 +14,6 @@ use crate::app::{App, Focus, Hit, Item};
 use crate::overlay::{self, Field, Overlay};
 use crate::theme::th;
 
-
 fn color(c: proto::Color) -> Color {
     match c {
         proto::Color::Default => Color::Reset,
@@ -83,7 +82,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     {
         let text = format!(" {} ", truncate(m, areas.panes.width.saturating_sub(2) as usize));
         let w = (text.width() as u16).min(areas.panes.width);
-        let r = Rect::new(areas.panes.x + areas.panes.width - w, areas.panes.y + areas.panes.height.saturating_sub(1), w, 1);
+        let r = Rect::new(
+            areas.panes.x + areas.panes.width - w,
+            areas.panes.y + areas.panes.height.saturating_sub(1),
+            w,
+            1,
+        );
         f.render_widget(Clear, r);
         f.render_widget(Paragraph::new(text).style(Style::new().fg(th().on_accent).bg(th().accent)), r);
     }
@@ -316,7 +320,12 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect, links: &mut Vec<(u16, u16, u16, String)>) {
+fn draw_screen(
+    buf: &mut Buffer,
+    screen: &crate::screen::PaneScreen,
+    r: Rect,
+    links: &mut Vec<(u16, u16, u16, String)>,
+) {
     for (row, line) in screen.lines.iter().enumerate() {
         if row as u16 >= r.height {
             break;
@@ -427,8 +436,11 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     f.render_widget(block, r);
 
     let label = |name: &str, field: Field| {
-        let style =
-            if c.field == field { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new().fg(th().dim) };
+        let style = if c.field == field {
+            Style::new().fg(th().accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(th().dim)
+        };
         Span::styled(format!("{name:<11}"), style)
     };
     let mut y = inner.y;
@@ -529,7 +541,10 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
     let inner = block.inner(r);
     f.render_widget(block, r);
     f.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("> ", Style::new().fg(th().accent)), Span::raw(p.query.text.as_str())])),
+        Paragraph::new(Line::from(vec![
+            Span::styled("> ", Style::new().fg(th().accent)),
+            Span::raw(p.query.text.as_str()),
+        ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     f.set_cursor_position(Position::new(inner.x + 2 + p.query.cursor_pos().1, inner.y));
@@ -542,7 +557,8 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
         if let Some(topic) = roboport_proto::title_topic(&s.title).filter(|t| *t != s.name) {
             spans.push(Span::styled(format!("  {topic}"), Style::new().fg(th().dim)));
         }
-        let style = if i == p.selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
+        let style =
+            if i == p.selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
     }
 }
