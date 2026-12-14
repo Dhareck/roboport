@@ -4,18 +4,24 @@
   <br>
 </p>
 
-roboport is a terminal multiplexer for coding agents, for example Claude Code, and works like tmux.
-Run many agents at the same time, see which agent needs you, and keep the risky ones in a microVM.
+roboport is a terminal multiplexer for coding agents, similar to tmux.
+Sessions run on the host or in a microVM.
 
 ## Features
-- A background runner keeps the sessions; you can close the window and attach again later
-- The IDE view has a sidebar with projects and sessions, tabs, split panes and a session finder
-- Each session shows a status: working, waiting for input, idle, or stopped
-- roboport sends a desktop notification when an agent waits for input
-- A session can run in a microVM, with a copy of the repo and no access to other files on the host
-- The microVM can reach only the domains on an allowlist
-- roboport stores secrets with `systemd-creds`; the VM gets a placeholder GitHub token, and a proxy on the host adds the real token
-- Panes use the colors of the outer terminal, and pass the kitty keyboard protocol to the program
+- Sessions stay in a background runner
+  - Close the IDE and attach again later
+- Sidebar with projects and sessions
+- Tabs and split panes
+- Status for each session: working, waiting, idle or exited
+- Desktop notification when an agent waits for input
+- DevVM sessions, with one microVM for each session
+  - The VM gets a copy of the repo and no other host files
+  - The VM can reach only the domains on an allowlist
+- Secrets encrypted with `systemd-creds`
+- GitHub token swap
+  - The VM gets a placeholder token
+  - A proxy on the host adds the real token
+- Terminal colors and the kitty keyboard protocol pass through to the programs
 
 ## The IDE
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](docs/img/ide-screen.svg)
@@ -30,14 +36,16 @@ flowchart LR
     vm -- "roboport fetch" --> repo["your repo"]
 ```
 
-- The runner owns all terminals; the IDE and the CLI only connect to the runner
-- A DevVM is a Cloud Hypervisor microVM in a rootless podman container, with no network card
-- After the agent commits its work, `roboport fetch` copies its branch into your repo
+- The runner owns all terminals
+- The IDE and the CLI are clients of the runner
+- A DevVM is a Cloud Hypervisor microVM in a rootless podman container
+- The VM has no network card, only the proxy
+- `roboport fetch` copies the committed work of the agent into your repo
 
 ## Requirements
 - Linux and a Rust toolchain
-- A terminal with true color, for example kitty, ghostty, foot or WezTerm
-- For DevVM sessions only: rootless podman and `/dev/kvm`
+- A true-color terminal: kitty, ghostty, foot or WezTerm all work
+- Rootless podman and `/dev/kvm`, for DevVM sessions only
 
 ## Quick start
 ```bash
@@ -45,8 +53,8 @@ cargo build --release
 ./target/release/roboport
 ```
 
-Push `ctrl+space`, then `c`, to start your first session.
-Push `ctrl+space`, then `?`, to see all keys.
+- `ctrl+space` then `c`: new session
+- `ctrl+space` then `?`: all keys
 
 ## Common commands
 | Command | Action |
@@ -60,7 +68,7 @@ Push `ctrl+space`, then `?`, to see all keys.
 | `roboport runner stop` | stop the runner and all sessions |
 
 ## Agents in a DevVM
-Do the setup one time:
+One-time setup:
 
 ```bash
 devvm/build-images.sh
@@ -68,20 +76,20 @@ claude setup-token
 roboport secret set claude
 ```
 
-Then start an agent in a VM, and get its work back:
+Start an agent in a VM, then copy its branch into your repo:
 
 ```bash
 roboport new --vm "update the dependencies"
 roboport fetch "update the dependencies"
 ```
 
-Read [DevVM sessions](docs/devvm.md) for the full guide.
+More in [DevVM sessions](docs/devvm.md).
 
 ## Status
 roboport is a personal project at an early stage.
-- **Done:** the runner, the IDE, the CLI, naked sessions, and DevVM sessions on the local machine
-- **Not built yet:** remote runners over SSH, an API for agents to start sessions, a web UI
-- **Not tested yet:** a real Claude login and a real `git push` from a DevVM
+- Done: runner, IDE, CLI, naked sessions, DevVM sessions on the local machine
+- Not built: remote runners over SSH, an agent API to start sessions, a web UI
+- Not tested: a real Claude login and a real `git push` from a DevVM
 
 ## Documentation
 - [First steps](docs/getting-started.md)
@@ -91,7 +99,7 @@ roboport is a personal project at an early stage.
 - [All documentation](docs/README.md)
 
 ## License
-[0BSD](LICENSE): use the code for any purpose, with no conditions.
+[0BSD](LICENSE)
 
 ---
 
