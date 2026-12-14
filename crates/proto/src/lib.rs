@@ -1,0 +1,199 @@
+//! Wire protocol between clients (IDE, CLI) and the runner
+
+pub mod frame;
+pub mod input;
+pub mod screen;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub use frame::{FrameDecoder, FrameError, encode};
+pub use input::*;
+pub use screen::*;
+
+/// Bump on every incompatible change
+pub const PROTOCOL_VERSION: u32 = 1;
+
+pub type SessionId = u64;
+pub type TabId = u64;
+pub type PaneId = u64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+impl Size {
+    pub const fn new(cols: u16, rows: u16) -> Self {
+        Self { cols, rows }
+    }
+}
+
+/// What a connection is allowed to do. Decided by the runner, a client can only lower it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Profile {
+    /// Remote access: no naked sessions
+    Remote,
+    /// Local user on the Unix socket: everything
+    Owner,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Isolation {
+    /// Runs directly on the runner host as the user
+    #[default]
+    Naked,
+    /// Runs in a microVM
+    DevVm,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CommandSpec {
+    /// The user's login shell
+    Shell,
+    /// A harness preset from the runner config, with an optional first prompt
+    Harness { name: String, prompt: Option<String> },
+    /// A raw argv
+    Argv(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateSession {
+    pub name: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub command: CommandSpec,
+    pub isolation: Isolation,
+    pub size: Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SplitDir {
+    /// New pane to the right
+    Horizontal,
+    /// New pane below
+    Vertical,
+}
+
+/// Agent state, ordered by urgency (higher wins when aggregated)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default)]
+pub enum AgentStatus {
+    #[default]
+    Idle,
+    Exited,
+    Working,
+    /// Needs user input (bell or notification)
+    Waiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    Pane(PaneId),
+    Split {
+        dir: SplitDir,
+        /// Share of the first child in permille
+        ratio: u16,
+        first: Box<Layout>,
+        second: Box<Layout>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub id: PaneId,
+    pub title: String,
+    pub status: AgentStatus,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: TabId,
+    pub name: String,
+    pub layout: Layout,
+    pub active_pane: PaneId,
+    pub panes: Vec<PaneInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: SessionId,
+    pub name: String,
+    /// Project name, from the git repo of `cwd`
+    pub project: Option<String>,
+    pub cwd: PathBuf,
+    pub isolation: Isolation,
+    pub harness: Option<String>,
+    pub status: AgentStatus,
+    pub title: String,
+    /// Unix seconds
+    pub created_at: u64,
+    pub last_activity: u64,
+    pub tabs: Vec<TabInfo>,
+    pub active_tab: usize,
+}
+
+impl SessionInfo {
+    pub fn active_tab(&self) -> Option<&TabInfo> {
+        self.tabs.get(self.active_tab)
+    }
+}
+
+/// Default colors of the client's real terminal, used to answer color queries from panes
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct OuterColors {
+    pub fg: Option<Rgb>,
+    pub bg: Option<Rgb>,
+    pub palette: [Option<Rgb>; 16],
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ClientMsg {
+    Hello { version: u32, client: String },
+    /// Lower the profile of this connection (sent first by the SSH bridge)
+    DeclareProfile(Profile),
+    ListSessions,
+    /// Receive session events
+    Subscribe,
+    CreateSession(CreateSession),
+    KillSession(SessionId),
+    RenameSession { id: SessionId, name: String },
+    /// Show this session; the runner then streams screen updates of its active tab
+    Attach { session: SessionId, viewport: Size },
+    Detach,
+    Resize { viewport: Size },
+    Input { pane: PaneId, event: InputEvent },
+    NewTab { session: SessionId, command: Option<CommandSpec> },
+    SelectTab { session: SessionId, index: usize },
+    Split { pane: PaneId, dir: SplitDir, command: Option<CommandSpec> },
+    ClosePane(PaneId),
+    FocusPane(PaneId),
+    /// Scrollback in lines, positive goes up into history
+    Scroll { pane: PaneId, delta: i32 },
+    OuterColors(OuterColors),
+    /// Text of the active pane of a session, without attaching
+    Capture(SessionId),
+    /// Stop the runner and all its sessions
+    Shutdown,
+    Ping,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ServerMsg {
+    Hello { version: u32, runner_version: String, profile: Profile },
+    Sessions(Vec<SessionInfo>),
+    SessionUpdated(SessionInfo),
+    SessionRemoved(SessionId),
+    Created(SessionId),
+    PaneUpdate(PaneUpdate),
+    /// The attached session is gone
+    Detached,
+    Notify { session: SessionId, pane: PaneId, title: String, body: String },
+    /// OSC 52 copy from a pane of the attached session
+    SetClipboard(String),
+    /// Answer to Capture: one string per row
+    Captured(Vec<String>),
+    Error(String),
+    Pong,
+}
