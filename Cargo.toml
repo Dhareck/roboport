@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+roboport-proto = { path = "crates/proto" }
+roboport-core = { path = "crates/core" }
+roboport-term = { path = "crates/term" }
+roboport-runner = { path = "crates/runner" }
+roboport-tui = { path = "crates/tui" }
