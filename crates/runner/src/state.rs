@@ -290,7 +290,8 @@ impl Runner {
             size,
             VtOptions {
                 scrollback: self.config.runner.scrollback,
-                clipboard_write: self.config.runner.clipboard_write,
+                // A VM agent must not put commands into the clipboard of the user
+                clipboard_write: self.config.runner.clipboard_write && vm.is_none(),
             },
         );
         term.set_outer_colors(*self.outer.lock().unwrap());
