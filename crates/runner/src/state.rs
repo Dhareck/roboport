@@ -98,6 +98,8 @@ struct Tab {
 struct Session {
     id: SessionId,
     name: String,
+    /// The user gave the name, so the agent title does not replace it
+    named: bool,
     project: Option<String>,
     cwd: PathBuf,
     isolation: Isolation,
@@ -518,9 +520,14 @@ impl Runner {
             .and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane))
             .map(|p| p.title.clone())
             .unwrap_or_default();
+        // An agent session without a user name takes the topic from the agent title
+        let name = match roboport_proto::title_topic(&title) {
+            Some(topic) if !s.named && s.harness.is_some() => topic.to_owned(),
+            _ => s.name.clone(),
+        };
         SessionInfo {
             id: s.id,
-            name: s.name.clone(),
+            name,
             project: s.project.clone(),
             cwd: s.cwd.clone(),
             isolation: s.isolation,
@@ -587,6 +594,7 @@ impl Runner {
             let mut st = self.state();
             (st.next(), st.next(), st.next())
         };
+        let named = req.name.as_ref().is_some_and(|n| !n.trim().is_empty());
         let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
         let vm = if req.isolation == Isolation::DevVm {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
@@ -615,6 +623,7 @@ impl Runner {
             Session {
                 id: sid,
                 name: roboport_term::sanitize(&name),
+                named,
                 project,
                 cwd,
                 isolation: req.isolation,
@@ -651,7 +660,9 @@ impl Runner {
         if name.is_empty() {
             bail!("empty name");
         }
-        st.sessions.get_mut(&id).unwrap().name = name;
+        let s = st.sessions.get_mut(&id).unwrap();
+        s.name = name;
+        s.named = true;
         drop(st);
         self.emit(RunnerEvent::Session(id));
         Ok(())

@@ -197,17 +197,33 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     let mut x = area.x;
     let mut hits = Vec::new();
     let mut spans = Vec::new();
-    for (i, t) in s.tabs.iter().enumerate() {
-        let title = t.panes.iter().find(|p| p.id == t.active_pane).map(|p| p.title.as_str()).unwrap_or("");
-        let label = format!(" {} {} ", i + 1, truncate(title, 20));
-        let w = label.width() as u16;
-        let style = if i == s.active_tab {
+    let tabs: Vec<_> = s
+        .tabs
+        .iter()
+        .map(|t| {
+            let title = t.panes.iter().find(|p| p.id == t.active_pane).map(|p| p.title.as_str()).unwrap_or("");
+            let status = t.panes.iter().map(|p| p.status).max().unwrap_or_default();
+            let exit = t.panes.iter().find_map(|p| p.exit_code);
+            (roboport_proto::title_topic(title).unwrap_or(title).to_owned(), status, exit)
+        })
+        .collect();
+    let active = s.active_tab;
+    for (i, (title, status, exit)) in tabs.into_iter().enumerate() {
+        let style = if i == active {
             Style::new().fg(Color::Indexed(0)).bg(ACCENT).add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(DIM)
         };
+        let mut glyph = status_glyph(app, status, exit);
+        if i == active {
+            glyph.style = glyph.style.bg(ACCENT);
+        }
+        let label = format!(" {} {} ", i + 1, truncate(&title, 20));
+        let w = label.width() as u16 + glyph.content.width() as u16 + 1;
         hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
         x += w;
+        spans.push(Span::styled(" ", style));
+        spans.push(glyph);
         spans.push(Span::styled(label, style));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
