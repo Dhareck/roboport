@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -53,10 +53,7 @@ pub enum Backend {
 impl Backend {
     fn write(&mut self, id: PaneId, bytes: &[u8]) -> Result<()> {
         match self {
-            Backend::Local(pty) => {
-                pty.writer.write_all(bytes).context("write to pane")?;
-                pty.writer.flush().ok();
-            }
+            Backend::Local(pty) => pty.write(bytes)?,
             Backend::Vm(vm) => vm.input(id, bytes.to_vec()),
         }
         Ok(())

@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::mpsc;
 
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -14,7 +15,8 @@ pub struct SpawnSpec<'a> {
 
 pub struct Pty {
     pub master: Box<dyn MasterPty + Send>,
-    pub writer: Box<dyn Write + Send>,
+    /// Input for the program; a thread writes it, so a full PTY never blocks the caller
+    input: mpsc::Sender<Vec<u8>>,
     pub child: Box<dyn Child + Send + Sync>,
 }
 
@@ -40,11 +42,27 @@ pub fn spawn(spec: SpawnSpec) -> Result<(Pty, Box<dyn Read + Send>)> {
     let child = pair.slave.spawn_command(cmd).with_context(|| format!("spawn {program}"))?;
     drop(pair.slave);
     let reader = pair.master.try_clone_reader().context("pty reader")?;
-    let writer = pair.master.take_writer().context("pty writer")?;
-    Ok((Pty { master: pair.master, writer, child }, reader))
+    let mut writer = pair.master.take_writer().context("pty writer")?;
+    let (input, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::Builder::new()
+        .name("pty-writer".into())
+        .spawn(move || {
+            for bytes in rx {
+                if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        })
+        .context("spawn pty writer")?;
+    Ok((Pty { master: pair.master, input, child }, reader))
 }
 
 impl Pty {
+    /// Queues bytes for the program. Does not block
+    pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        self.input.send(bytes.to_vec()).ok().context("the pane program has closed its input")
+    }
+
     /// Process group in the foreground of the PTY, when it is not the pane program itself
     pub fn foreground(&self) -> Option<i32> {
         let pgid = self.master.process_group_leader()?;
@@ -62,4 +80,21 @@ impl Pty {
 pub fn command_name(pid: i32) -> Option<String> {
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(crate::sanitize(name.trim())).filter(|n| !n.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_does_not_block_on_full_pty() {
+        let argv = ["sleep".to_string(), "5".to_string()];
+        let (mut pty, _reader) =
+            spawn(SpawnSpec { argv: &argv, cwd: Path::new("/"), env: &[], size: Size::new(80, 24) }).unwrap();
+        let start = std::time::Instant::now();
+        // Far more than a PTY buffer holds, and the program never reads it
+        pty.write(&vec![b'x'; 1024 * 1024]).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        let _ = pty.child.kill();
+    }
 }
