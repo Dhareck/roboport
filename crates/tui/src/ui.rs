@@ -91,6 +91,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         f.render_widget(Clear, r);
         f.render_widget(Paragraph::new(text).style(Style::new().fg(th().on_accent).bg(th().accent)), r);
     }
+    if let Some(r) = areas.approval {
+        // Dim everything else; the band is the only active part
+        let buf = f.buffer_mut();
+        for y in full.y..r.y {
+            for x in full.x..full.x + full.width {
+                let c = &mut buf[(x, y)];
+                c.set_style(Style::new().fg(th().dim).add_modifier(Modifier::DIM));
+            }
+        }
+        draw_approval(f, app, r);
+        return;
+    }
     if app.prefix_pending {
         draw_which_key(f, app, full);
     }
@@ -117,6 +129,41 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Some(Overlay::Help) => draw_help(f, app, full),
         None => {}
     }
+}
+
+/// Fixed style, drawn by the IDE outside all panes; the text comes from the runner
+fn draw_approval(f: &mut Frame, app: &App, r: Rect) {
+    let Some((a, shown)) = app.approvals.first() else { return };
+    let mut title = " roboport: approval ".to_string();
+    if app.approvals.len() > 1 {
+        title = format!(" roboport: approval (1 of {}) ", app.approvals.len());
+    }
+    let block = Block::bordered()
+        .border_type(BorderType::Double)
+        .border_style(Style::new().fg(th().attention).add_modifier(Modifier::BOLD))
+        .title(Span::styled(title, Style::new().fg(th().attention).add_modifier(Modifier::BOLD)));
+    let armed = shown.elapsed() >= crate::app::APPROVAL_ARM;
+    let text = crate::app::approval_text(a);
+    let last = text.len() - 1;
+    let lines: Vec<Line> = text
+        .into_iter()
+        .enumerate()
+        .map(|(i, (wider, t))| {
+            let t: String = t.chars().filter(|c| !c.is_control()).collect();
+            let style = if i == 0 {
+                Style::new().add_modifier(Modifier::BOLD)
+            } else if wider {
+                Style::new().fg(th().attention).add_modifier(Modifier::BOLD)
+            } else if i == last {
+                if armed { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) }
+            } else {
+                Style::new()
+            };
+            Line::from(Span::styled(t, style))
+        })
+        .collect();
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(block), r);
 }
 
 fn popup_block(title: &str) -> Block<'_> {
@@ -166,7 +213,9 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
                 let name_w = area.width.saturating_sub(6 + vm.len() as u16) as usize;
-                let name: String = truncate(&s.name, name_w);
+                // A helper that an agent started
+                let shown = if s.parent.is_some() { format!("↳{}", s.name) } else { s.name.clone() };
+                let name: String = truncate(&shown, name_w);
                 // A bar at the left edge marks the session on screen
                 let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
                 Line::from(vec![
@@ -272,7 +321,8 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     let to_screen = |r: roboport_core::Rect| Rect::new(area.x + r.x, area.y + r.y, r.w, r.h);
     let active = tab.active_pane;
     let active_rect = rects.iter().find(|(id, _)| *id == active).map(|(_, r)| to_screen(*r));
-    let panes_focused = app.focus == Focus::Panes && app.overlay.is_none() && !app.prefix_pending;
+    let panes_focused =
+        app.focus == Focus::Panes && app.overlay.is_none() && !app.prefix_pending && app.approvals.is_empty();
 
     let buf = f.buffer_mut();
     for (id, r) in &rects {

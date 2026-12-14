@@ -10,6 +10,7 @@ use crossterm::event::{
 use ratatui::layout::Rect;
 use roboport_core::config::Config;
 use roboport_core::layout::{self, Direction};
+use roboport_proto::agent::ApprovalInfo;
 use roboport_proto::*;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -84,7 +85,14 @@ pub struct App {
     pub ended: bool,
     /// The session this client runs inside, when nested. Attaching to it would loop
     pub own_session: Option<SessionId>,
+    /// Requests for more access from DevVMs, oldest first, with the time they showed
+    pub approvals: Vec<(ApprovalInfo, Instant)>,
 }
+
+/// Keys do nothing for this long after an approval prompt shows
+pub const APPROVAL_ARM: Duration = Duration::from_secs(1);
+/// Text rows of the approval band, without its border
+const APPROVAL_MAX_ROWS: u16 = 12;
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -121,6 +129,7 @@ impl App {
             started: Instant::now(),
             ended: false,
             own_session: std::env::var("ROBOPORT_SESSION").ok().and_then(|v| v.parse().ok()),
+            approvals: Vec::new(),
         })
     }
 
@@ -145,6 +154,15 @@ impl App {
 
     /// Areas of the screen: sidebar, tab bar, panes, status line
     pub fn areas(&self, full: Rect) -> Areas {
+        let mut full = full;
+        let mut approval = None;
+        // The band takes rows from all other areas, so no pane can draw there
+        if let Some((a, _)) = self.approvals.first() {
+            let rows = approval_rows(a, full.width.saturating_sub(2)).min(APPROVAL_MAX_ROWS) + 2;
+            let h = rows.min(full.height.saturating_sub(3));
+            approval = Some(Rect::new(full.x, full.y + full.height - h, full.width, h));
+            full.height -= h;
+        }
         let mut main = full;
         let mut sidebar = None;
         if self.sidebar_visible && main.width > self.config.ui.sidebar_width + 20 {
@@ -159,7 +177,7 @@ impl App {
             main.y += 1;
             main.height -= 1;
         }
-        Areas { sidebar, tabbar, panes: main }
+        Areas { sidebar, tabbar, panes: main, approval }
     }
 
     /// Tell the runner the pane area size when it changes
@@ -280,7 +298,17 @@ impl App {
     pub fn on_server(&mut self, msg: ServerMsg) {
         self.dirty = true;
         match msg {
-            ServerMsg::Approval(_) | ServerMsg::ApprovalDone(_) => {}
+            ServerMsg::Approval(info) => {
+                if self.mode == Mode::Ide && !self.approvals.iter().any(|(a, _)| a.id == info.id) {
+                    self.approvals.push((info, Instant::now()));
+                    self.prefix_pending = false;
+                    self.sync_viewport();
+                }
+            }
+            ServerMsg::ApprovalDone(id) => {
+                self.approvals.retain(|(a, _)| a.id != id);
+                self.sync_viewport();
+            }
             ServerMsg::Sessions(list) => {
                 self.sessions = list.into_iter().map(|s| (s.id, s)).collect();
                 if self.attached.is_none_or(|a| !self.sessions.contains_key(&a))
@@ -397,6 +425,7 @@ impl App {
                 }
                 self.on_key(k)
             }
+            Event::Paste(_) if !self.approvals.is_empty() => Effect::None,
             Event::Paste(text) => {
                 if let Some(ov) = &mut self.overlay {
                     match ov {
@@ -437,7 +466,29 @@ impl App {
         }
     }
 
+    /// While an approval shows, all keys go to it and never to a pane
+    fn approval_key(&mut self, k: CKE) -> Effect {
+        let Some((a, shown)) = self.approvals.first() else { return Effect::None };
+        if shown.elapsed() < APPROVAL_ARM {
+            return Effect::None;
+        }
+        let allow = match k.code {
+            CK::Char('y') if k.modifiers.difference(CM::SHIFT).is_empty() => true,
+            CK::Char('n') | CK::Esc => false,
+            _ => return Effect::None,
+        };
+        let id = a.id;
+        self.send(ClientMsg::Approve { id, allow });
+        self.approvals.remove(0);
+        self.sync_viewport();
+        self.say(if allow { "approved" } else { "denied" });
+        Effect::None
+    }
+
     fn on_key(&mut self, k: CKE) -> Effect {
+        if !self.approvals.is_empty() {
+            return self.approval_key(k);
+        }
         if self.overlay.is_some() {
             return self.overlay_key(k);
         }
@@ -829,7 +880,7 @@ impl App {
     }
 
     fn on_mouse(&mut self, m: CME) {
-        if self.overlay.is_some() {
+        if self.overlay.is_some() || !self.approvals.is_empty() {
             return;
         }
         let hit = self
@@ -901,7 +952,9 @@ impl App {
 
     /// Something animates (spinner) or a message must expire
     pub fn needs_tick(&self) -> bool {
-        self.sessions.values().any(|s| s.status == AgentStatus::Working) || self.message.is_some()
+        self.sessions.values().any(|s| s.status == AgentStatus::Working)
+            || self.message.is_some()
+            || self.approvals.first().is_some_and(|(_, t)| t.elapsed() < APPROVAL_ARM * 2)
     }
 
     pub fn tick(&mut self) {
@@ -918,4 +971,87 @@ pub struct Areas {
     pub sidebar: Option<Rect>,
     pub tabbar: Option<Rect>,
     pub panes: Rect,
+    /// The approval prompt, outside all pane areas
+    pub approval: Option<Rect>,
+}
+
+/// The text lines of an approval band: title, the runner lines, the key hint
+pub fn approval_text(a: &ApprovalInfo) -> Vec<(bool, String)> {
+    let mut v = vec![(false, a.title.clone())];
+    v.extend(a.lines.iter().map(|l| (l.wider, l.text.clone())));
+    v.push((false, "y: approve   n or Esc: deny".into()));
+    v
+}
+
+/// Rows of the band text when it wraps at `width`
+pub fn approval_rows(a: &ApprovalInfo, width: u16) -> u16 {
+    let w = width.max(10) as usize;
+    approval_text(a)
+        .iter()
+        .map(|(_, t)| unicode_width::UnicodeWidthStr::width(t.as_str()).max(1).div_ceil(w) as u16)
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use roboport_proto::agent::ApprovalLine;
+
+    fn key(c: CK) -> Event {
+        Event::Key(CKE::new(c, CM::NONE))
+    }
+
+    fn app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.term_size = Size::new(100, 30);
+        let info = ApprovalInfo {
+            id: 7,
+            session: 1,
+            title: "asks".into(),
+            lines: vec![ApprovalLine { wider: true, text: "+ domain pypi.org".into() }],
+        };
+        app.on_server(ServerMsg::Approval(info));
+        (app, rx)
+    }
+
+    fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) -> Vec<ClientMsg> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn band_is_outside_the_panes() {
+        let (app, _rx) = app();
+        let a = app.areas(Rect::new(0, 0, 100, 30));
+        let band = a.approval.unwrap();
+        assert_eq!(band.y + band.height, 30);
+        assert!(a.panes.y + a.panes.height <= band.y);
+        assert!(a.sidebar.is_none_or(|s| s.y + s.height <= band.y));
+    }
+
+    #[test]
+    fn keys_go_only_to_the_band() {
+        let (mut app, mut rx) = app();
+        sent(&mut rx);
+        // Not armed yet: nothing happens
+        app.on_event(key(CK::Char('y')));
+        assert_eq!(app.approvals.len(), 1);
+        app.approvals[0].1 = Instant::now() - APPROVAL_ARM;
+        app.on_event(key(CK::Char('x')));
+        app.on_event(key(CK::Enter));
+        assert!(sent(&mut rx).iter().all(|m| !matches!(m, ClientMsg::Input { .. } | ClientMsg::Approve { .. })));
+        app.on_event(key(CK::Char('y')));
+        assert!(app.approvals.is_empty());
+        assert!(sent(&mut rx).contains(&ClientMsg::Approve { id: 7, allow: true }));
+    }
+
+    #[test]
+    fn escape_denies() {
+        let (mut app, mut rx) = app();
+        app.approvals[0].1 = Instant::now() - APPROVAL_ARM;
+        app.on_event(key(CK::Esc));
+        assert!(sent(&mut rx).contains(&ClientMsg::Approve { id: 7, allow: false }));
+        app.on_server(ServerMsg::ApprovalDone(7));
+        assert!(app.areas(Rect::new(0, 0, 100, 30)).approval.is_none());
+    }
 }
