@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+
 use roboport_core::config::DevVm;
+use roboport_core::secrets;
 use roboport_proto::Size;
 use roboport_proto::guest::{Exec, GuestToHost, HostToGuest, ProcId};
 use tokio::sync::mpsc;
@@ -119,6 +122,9 @@ async fn run(
     };
     std::fs::create_dir_all(&spec.dir)?;
     std::fs::set_permissions(&spec.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    // Decrypting can take a second, so it runs while the VM starts
+    let secret_map = spec.config.secret_env.clone();
+    let secrets = tokio::task::spawn_blocking(move || load_secret_env(&secret_map));
     let base = image::ensure_rootfs(&spec.config, &log).await?;
     image::session_disk(&base, &spec.dir.join("rootfs.img"))?;
 
@@ -138,10 +144,16 @@ async fn run(
         st = child.wait() => Err(anyhow::anyhow!("the VM exited at start ({:?}), see {}", st.ok(), spec.dir.join("vmm.log").display())),
     };
     let (mut reader, mut writer, _version) = connected?;
+    let (secret_env, notes) = secrets.await??;
+    notes.iter().for_each(|n| log(n));
     let _ = events.send(VmEvent::Ready);
 
     let writer_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
+        while let Some(mut msg) = rx.recv().await {
+            // Secrets live only in the memory of the runner and of the guest programs
+            if let HostToGuest::Exec(e) = &mut msg {
+                e.env.extend(secret_env.iter().cloned());
+            }
             let shutdown = matches!(msg, HostToGuest::Shutdown);
             if writer.send(&msg).await.is_err() || shutdown {
                 break;
@@ -175,6 +187,21 @@ async fn run(
     writer_task.abort();
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     Ok(())
+}
+
+/// (env var, value) for each set secret, plus notes about missing ones
+fn load_secret_env(map: &BTreeMap<String, String>) -> Result<(Vec<(String, String)>, Vec<String>)> {
+    let (mut env, mut notes) = (Vec::new(), Vec::new());
+    for (var, name) in map {
+        match secrets::get(name)? {
+            Some(v) => env.push((var.clone(), v.trim().to_string())),
+            None if name == "claude" => notes.push(
+                "no Claude token: run `claude setup-token` on this machine, then `roboport secret set claude`".into(),
+            ),
+            None => notes.push(format!("secret '{name}' for {var} is not set")),
+        }
+    }
+    Ok((env, notes))
 }
 
 impl VmHandle {

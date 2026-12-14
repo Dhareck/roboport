@@ -28,6 +28,8 @@ pub struct DevVm {
     pub vmm_image: String,
     pub guest_image: String,
     pub network: Network,
+    /// Env var in the VM -> name of a secret from `roboport secret set`
+    pub secret_env: BTreeMap<String, String>,
 }
 
 /// Egress from DevVMs: default deny, only these domains
@@ -62,6 +64,7 @@ impl Default for DevVm {
             vmm_image: "localhost/roboport-vmm:dev".into(),
             guest_image: "localhost/roboport-guest:dev".into(),
             network: Network::default(),
+            secret_env: [("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "claude".to_string())].into(),
         }
     }
 }

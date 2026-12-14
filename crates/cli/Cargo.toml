@@ -15,6 +15,7 @@ roboport-runner.workspace = true
 roboport-tui.workspace = true
 roboport-devvm.workspace = true
 anyhow = "1"
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tracing = "0.1"

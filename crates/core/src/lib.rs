@@ -5,5 +5,6 @@ pub mod layout;
 pub mod paths;
 pub mod policy;
 pub mod project;
+pub mod secrets;
 
 pub use layout::Rect;

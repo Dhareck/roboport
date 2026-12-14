@@ -68,11 +68,57 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RunnerCmd,
     },
+    /// Manage secrets for DevVMs (encrypted with systemd-creds)
+    Secret {
+        #[command(subcommand)]
+        cmd: SecretCmd,
+    },
     /// Manage DevVM images
     Devvm {
         #[command(subcommand)]
         cmd: DevvmCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum SecretCmd {
+    /// Store a secret; reads the value from stdin (no echo on a terminal)
+    Set { name: String },
+    /// List stored secrets (names only)
+    Ls,
+    /// Delete a secret
+    Rm { name: String },
+}
+
+/// Reads one line from stdin; turns echo off when stdin is a terminal
+fn read_secret(prompt: &str) -> Result<String> {
+    let tty = std::io::stdin().is_terminal();
+    let mut old: Option<libc::termios> = None;
+    if tty {
+        eprint!("{prompt}");
+        // SAFETY: termios calls on stdin with a valid struct
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) == 0 {
+                old = Some(t);
+                t.c_lflag &= !libc::ECHO;
+                libc::tcsetattr(0, libc::TCSANOW, &t);
+            }
+        }
+    }
+    let mut line = String::new();
+    let res = std::io::stdin().read_line(&mut line);
+    if let Some(t) = old {
+        // SAFETY: restores the saved terminal mode
+        unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        eprintln!();
+    }
+    res?;
+    let value = line.trim().to_string();
+    if value.is_empty() {
+        bail!("empty value");
+    }
+    Ok(value)
 }
 
 #[derive(Subcommand)]
@@ -314,6 +360,28 @@ async fn run(cli: Cli) -> Result<()> {
             }
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
         }
+        Some(Cmd::Secret { cmd }) => match cmd {
+            SecretCmd::Set { name } => {
+                roboport_core::secrets::check_name(&name)?;
+                let value = read_secret(&format!("value for '{name}': "))?;
+                if roboport_core::secrets::set(&name, &value)? {
+                    println!("stored '{name}' (encrypted with systemd-creds, TPM2 + host key)");
+                } else {
+                    println!("stored '{name}' in a plain 0600 file: systemd-creds is not available");
+                }
+            }
+            SecretCmd::Ls => {
+                for (name, enc) in roboport_core::secrets::list()? {
+                    println!("{name}{}", if enc { "" } else { "  (plain file)" });
+                }
+            }
+            SecretCmd::Rm { name } => {
+                if !roboport_core::secrets::remove(&name)? {
+                    bail!("no secret '{name}'");
+                }
+                println!("removed '{name}'");
+            }
+        },
         Some(Cmd::Devvm { cmd: DevvmCmd::Build }) => {
             let config = Config::load()?;
             let disk = roboport_devvm::image::ensure_rootfs(&config.devvm, &|l| eprintln!("{l}")).await?;
