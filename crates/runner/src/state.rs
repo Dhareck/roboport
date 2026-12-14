@@ -763,7 +763,8 @@ impl Runner {
                 dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
                 origin: repo::origin_url(&root),
                 host_root: root,
-                branch: format!("roboport/{}-{sid}", repo::branch_slug(&name)),
+                // Session ids start again at 1 with each runner, and a fetch replaces the host branch
+                branch: format!("roboport/{}-{sid}-{:04x}", repo::branch_slug(&name), rand_u32() & 0xffff),
             });
             Some(self.start_vm(sid, repo, access)?)
         } else {
