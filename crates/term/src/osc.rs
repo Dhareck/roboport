@@ -1,0 +1,162 @@
+//! Watches the output stream for OSC sequences that the emulator ignores:
+//! notifications (OSC 9, 99, 777) and progress (OSC 9;4)
+
+const MAX_OSC: usize = 8192;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OscEvent {
+    Notify { title: String, body: String },
+    /// ConEmu/Windows Terminal progress state: 0 none, 1 normal, 2 error, 3 busy, 4 paused
+    Progress(u8),
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Ground,
+    Esc,
+    Osc,
+    OscEsc,
+}
+
+#[derive(Default)]
+pub struct OscScanner {
+    state: State,
+    buf: Vec<u8>,
+}
+
+impl OscScanner {
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscEvent>) {
+        for &b in bytes {
+            self.state = match std::mem::take(&mut self.state) {
+                State::Ground => {
+                    if b == 0x1b {
+                        State::Esc
+                    } else {
+                        State::Ground
+                    }
+                }
+                State::Esc => match b {
+                    b']' => {
+                        self.buf.clear();
+                        State::Osc
+                    }
+                    0x1b => State::Esc,
+                    _ => State::Ground,
+                },
+                State::Osc => match b {
+                    0x07 => {
+                        self.finish(out);
+                        State::Ground
+                    }
+                    0x1b => State::OscEsc,
+                    // CAN and SUB abort the sequence
+                    0x18 | 0x1a => State::Ground,
+                    _ => {
+                        if self.buf.len() < MAX_OSC {
+                            self.buf.push(b);
+                        }
+                        State::Osc
+                    }
+                },
+                State::OscEsc => {
+                    if b == b'\\' {
+                        self.finish(out);
+                        State::Ground
+                    } else if b == b']' {
+                        self.buf.clear();
+                        State::Osc
+                    } else {
+                        State::Ground
+                    }
+                }
+            };
+        }
+    }
+
+    fn finish(&mut self, out: &mut Vec<OscEvent>) {
+        let text = String::from_utf8_lossy(&self.buf).into_owned();
+        self.buf.clear();
+        if let Some(ev) = parse(&text) {
+            out.push(ev);
+        }
+    }
+}
+
+fn parse(text: &str) -> Option<OscEvent> {
+    let (code, rest) = text.split_once(';').unwrap_or((text, ""));
+    match code {
+        "9" => {
+            if let Some(p) = rest.strip_prefix("4;") {
+                let state = p.split(';').next()?.parse().ok()?;
+                Some(OscEvent::Progress(state))
+            } else {
+                Some(OscEvent::Notify { title: String::new(), body: rest.to_owned() })
+            }
+        }
+        "777" => {
+            let mut parts = rest.splitn(3, ';');
+            if parts.next()? != "notify" {
+                return None;
+            }
+            let title = parts.next().unwrap_or("").to_owned();
+            let body = parts.next().unwrap_or("").to_owned();
+            Some(OscEvent::Notify { title, body })
+        }
+        "99" => {
+            let (meta, payload) = rest.split_once(';')?;
+            // Base64 payloads (e=1) and partial chunks (d=0) are not worth decoding here
+            let fields: Vec<&str> = meta.split(':').collect();
+            let encoded = fields.contains(&"e=1");
+            let is_body = fields.contains(&"p=body");
+            let payload = if encoded { String::new() } else { payload.to_owned() };
+            Some(if is_body {
+                OscEvent::Notify { title: String::new(), body: payload }
+            } else {
+                OscEvent::Notify { title: payload, body: String::new() }
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(chunks: &[&[u8]]) -> Vec<OscEvent> {
+        let mut s = OscScanner::default();
+        let mut out = Vec::new();
+        for c in chunks {
+            s.feed(c, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn notify_variants() {
+        assert_eq!(
+            scan(&[b"x\x1b]9;hello\x07y"]),
+            vec![OscEvent::Notify { title: "".into(), body: "hello".into() }]
+        );
+        assert_eq!(
+            scan(&[b"\x1b]777;notify;Claude;needs input\x1b\\"]),
+            vec![OscEvent::Notify { title: "Claude".into(), body: "needs input".into() }]
+        );
+        assert_eq!(
+            scan(&[b"\x1b]99;i=1:p=body;done\x1b\\"]),
+            vec![OscEvent::Notify { title: "".into(), body: "done".into() }]
+        );
+    }
+
+    #[test]
+    fn progress_split_across_reads() {
+        assert_eq!(scan(&[b"\x1b]9;", b"4;3;", b"0\x07"]), vec![OscEvent::Progress(3)]);
+        assert_eq!(scan(&[b"\x1b]9;4;0\x1b", b"\\"]), vec![OscEvent::Progress(0)]);
+    }
+
+    #[test]
+    fn ignores_other_osc() {
+        assert!(scan(&[b"\x1b]0;title\x07\x1b]8;;http://x\x07"]).is_empty());
+    }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "roboport-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roboport-proto.workspace = true
+alacritty_terminal = "0.26"
+portable-pty = "0.9"
+anyhow = "1"

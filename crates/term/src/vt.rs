@@ -1,0 +1,363 @@
+//! Terminal emulator backends behind one trait
+
+use std::sync::{Arc, Mutex};
+
+use alacritty_terminal::Term;
+use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Config, Osc52, TermMode};
+use alacritty_terminal::vte::ansi::{self, NamedColor, Processor};
+use roboport_proto::{Cell, Color, Cursor, CursorShape, OuterColors, Rgb, Size, flags};
+
+use crate::keys::Modes;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VtEvent {
+    /// Reply to the program (device status, color queries)
+    PtyWrite(Vec<u8>),
+    /// None resets the title
+    Title(Option<String>),
+    Bell,
+    ClipboardStore(String),
+}
+
+pub trait Vt: Send {
+    fn feed(&mut self, bytes: &[u8], out: &mut Vec<VtEvent>);
+    fn resize(&mut self, size: Size);
+    fn size(&self) -> Size;
+    /// One row of the current view
+    fn line(&self, row: u16) -> Vec<Cell>;
+    fn cursor(&self) -> Cursor;
+    fn modes(&self) -> Modes;
+    /// Positive goes up into history
+    fn scroll(&mut self, delta: i32);
+    fn scroll_to_bottom(&mut self);
+    fn display_offset(&self) -> u32;
+    fn set_outer_colors(&mut self, colors: OuterColors);
+}
+
+#[derive(Clone, Copy)]
+struct Dims {
+    cols: usize,
+    lines: usize,
+}
+
+impl Dimensions for Dims {
+    fn total_lines(&self) -> usize {
+        self.lines
+    }
+    fn screen_lines(&self) -> usize {
+        self.lines
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+#[derive(Clone, Default)]
+struct Listener(Arc<Mutex<Vec<Event>>>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        self.0.lock().unwrap().push(event);
+    }
+}
+
+pub struct AlacrittyVt {
+    term: Term<Listener>,
+    parser: Processor,
+    events: Listener,
+    outer: OuterColors,
+}
+
+pub struct VtOptions {
+    pub scrollback: usize,
+    /// Allow OSC 52 clipboard writes. Reads are never allowed
+    pub clipboard_write: bool,
+}
+
+impl AlacrittyVt {
+    pub fn new(size: Size, opts: VtOptions) -> Self {
+        let config = Config {
+            scrolling_history: opts.scrollback,
+            kitty_keyboard: true,
+            osc52: if opts.clipboard_write { Osc52::OnlyCopy } else { Osc52::Disabled },
+            ..Config::default()
+        };
+        let events = Listener::default();
+        let dims = Dims { cols: size.cols.max(2) as usize, lines: size.rows.max(1) as usize };
+        Self {
+            term: Term::new(config, &dims, events.clone()),
+            parser: Processor::new(),
+            events,
+            outer: OuterColors::default(),
+        }
+    }
+
+    /// Answer for a color query: the real terminal's color, or a sane default
+    fn color_for(&self, index: usize) -> ansi::Rgb {
+        let to = |c: Rgb| ansi::Rgb { r: c.r, g: c.g, b: c.b };
+        let fallback = |v: u8| ansi::Rgb { r: v, g: v, b: v };
+        match index {
+            0..=15 => self.outer.palette[index].map(to).unwrap_or_else(|| default_palette(index)),
+            256 => self.outer.fg.map(to).unwrap_or(fallback(0xdd)),
+            257 => self.outer.bg.map(to).unwrap_or(fallback(0x11)),
+            _ => self.outer.fg.map(to).unwrap_or(fallback(0xdd)),
+        }
+    }
+}
+
+fn default_palette(i: usize) -> ansi::Rgb {
+    const P: [(u8, u8, u8); 16] = [
+        (0, 0, 0),
+        (205, 49, 49),
+        (13, 188, 121),
+        (229, 229, 16),
+        (36, 114, 200),
+        (188, 63, 188),
+        (17, 168, 205),
+        (229, 229, 229),
+        (102, 102, 102),
+        (241, 76, 76),
+        (35, 209, 139),
+        (245, 245, 67),
+        (59, 142, 234),
+        (214, 112, 214),
+        (41, 184, 219),
+        (255, 255, 255),
+    ];
+    let (r, g, b) = P[i];
+    ansi::Rgb { r, g, b }
+}
+
+fn map_color(c: ansi::Color) -> Color {
+    match c {
+        ansi::Color::Spec(rgb) => Color::Rgb(Rgb { r: rgb.r, g: rgb.g, b: rgb.b }),
+        ansi::Color::Indexed(i) => Color::Indexed(i),
+        ansi::Color::Named(n) => {
+            let i = n as usize;
+            if i < 16 {
+                Color::Indexed(i as u8)
+            } else {
+                match n {
+                    NamedColor::DimBlack
+                    | NamedColor::DimRed
+                    | NamedColor::DimGreen
+                    | NamedColor::DimYellow
+                    | NamedColor::DimBlue
+                    | NamedColor::DimMagenta
+                    | NamedColor::DimCyan
+                    | NamedColor::DimWhite => {
+                        Color::Indexed((n as usize - NamedColor::DimBlack as usize) as u8)
+                    }
+                    _ => Color::Default,
+                }
+            }
+        }
+    }
+}
+
+fn map_flags(f: Flags) -> u16 {
+    let mut out = 0;
+    let pairs = [
+        (Flags::BOLD, flags::BOLD),
+        (Flags::DIM, flags::DIM),
+        (Flags::ITALIC, flags::ITALIC),
+        (Flags::UNDERLINE, flags::UNDERLINE),
+        (Flags::DOUBLE_UNDERLINE, flags::DOUBLE_UNDERLINE),
+        (Flags::UNDERCURL, flags::UNDERCURL),
+        (Flags::DOTTED_UNDERLINE, flags::UNDERLINE),
+        (Flags::DASHED_UNDERLINE, flags::UNDERLINE),
+        (Flags::INVERSE, flags::INVERSE),
+        (Flags::HIDDEN, flags::HIDDEN),
+        (Flags::STRIKEOUT, flags::STRIKE),
+        (Flags::WIDE_CHAR, flags::WIDE),
+        (Flags::WIDE_CHAR_SPACER, flags::WIDE_SPACER),
+        (Flags::LEADING_WIDE_CHAR_SPACER, flags::WIDE_SPACER),
+    ];
+    for (a, b) in pairs {
+        if f.contains(a) {
+            out |= b;
+        }
+    }
+    out
+}
+
+impl Vt for AlacrittyVt {
+    fn feed(&mut self, bytes: &[u8], out: &mut Vec<VtEvent>) {
+        self.parser.advance(&mut self.term, bytes);
+        let events = std::mem::take(&mut *self.events.0.lock().unwrap());
+        for ev in events {
+            match ev {
+                Event::PtyWrite(s) => out.push(VtEvent::PtyWrite(s.into_bytes())),
+                Event::Title(t) => out.push(VtEvent::Title(Some(t))),
+                Event::ResetTitle => out.push(VtEvent::Title(None)),
+                Event::Bell => out.push(VtEvent::Bell),
+                Event::ClipboardStore(_, text) => out.push(VtEvent::ClipboardStore(text)),
+                Event::ColorRequest(index, fmt) => {
+                    out.push(VtEvent::PtyWrite(fmt(self.color_for(index)).into_bytes()))
+                }
+                // Clipboard reads would leak the user's clipboard to the program
+                Event::ClipboardLoad(..) => {}
+                _ => {}
+            }
+        }
+    }
+
+    fn resize(&mut self, size: Size) {
+        let dims = Dims { cols: size.cols.max(2) as usize, lines: size.rows.max(1) as usize };
+        self.term.resize(dims);
+    }
+
+    fn size(&self) -> Size {
+        Size::new(self.term.columns() as u16, self.term.screen_lines() as u16)
+    }
+
+    fn line(&self, row: u16) -> Vec<Cell> {
+        let grid = self.term.grid();
+        let offset = grid.display_offset() as i32;
+        let line = Line(row as i32 - offset);
+        let cols = self.term.columns();
+        let mut out = Vec::with_capacity(cols);
+        let r = &grid[line];
+        for x in 0..cols {
+            let c = &r[Column(x)];
+            out.push(Cell {
+                ch: if c.c == '\t' { ' ' } else { c.c },
+                extra: c.zerowidth().map(|z| z.iter().collect()),
+                fg: map_color(c.fg),
+                bg: map_color(c.bg),
+                flags: map_flags(c.flags),
+            });
+        }
+        out
+    }
+
+    fn cursor(&self) -> Cursor {
+        let content = self.term.renderable_content();
+        let offset = content.display_offset as i32;
+        let row = content.cursor.point.line.0 + offset;
+        let (visible, shape) = match content.cursor.shape {
+            ansi::CursorShape::Hidden => (false, CursorShape::Block),
+            ansi::CursorShape::Beam => (true, CursorShape::Beam),
+            ansi::CursorShape::Underline => (true, CursorShape::Underline),
+            _ => (true, CursorShape::Block),
+        };
+        let in_view = row >= 0 && row < self.term.screen_lines() as i32;
+        Cursor {
+            row: row.max(0) as u16,
+            col: content.cursor.point.column.0 as u16,
+            visible: visible && in_view,
+            shape,
+        }
+    }
+
+    fn modes(&self) -> Modes {
+        let m = self.term.mode();
+        Modes {
+            app_cursor: m.contains(TermMode::APP_CURSOR),
+            bracketed_paste: m.contains(TermMode::BRACKETED_PASTE),
+            focus_events: m.contains(TermMode::FOCUS_IN_OUT),
+            mouse_click: m.contains(TermMode::MOUSE_REPORT_CLICK),
+            mouse_drag: m.contains(TermMode::MOUSE_DRAG),
+            mouse_motion: m.contains(TermMode::MOUSE_MOTION),
+            sgr_mouse: m.contains(TermMode::SGR_MOUSE),
+            alt_screen: m.contains(TermMode::ALT_SCREEN),
+            alt_scroll: m.contains(TermMode::ALTERNATE_SCROLL),
+            kitty_disambiguate: m.contains(TermMode::DISAMBIGUATE_ESC_CODES),
+            kitty_all_as_esc: m.contains(TermMode::REPORT_ALL_KEYS_AS_ESC),
+        }
+    }
+
+    fn scroll(&mut self, delta: i32) {
+        self.term.scroll_display(Scroll::Delta(delta));
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
+    }
+
+    fn display_offset(&self) -> u32 {
+        self.term.grid().display_offset() as u32
+    }
+
+    fn set_outer_colors(&mut self, colors: OuterColors) {
+        self.outer = colors;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vt() -> AlacrittyVt {
+        AlacrittyVt::new(Size::new(20, 5), VtOptions { scrollback: 100, clipboard_write: false })
+    }
+
+    fn text(vt: &AlacrittyVt, row: u16) -> String {
+        vt.line(row).iter().map(|c| c.ch).collect::<String>().trim_end().to_owned()
+    }
+
+    #[test]
+    fn prints_and_keeps_palette_indexed() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"hi \x1b[31mred\x1b[0m\r\n\x1b[38;2;1;2;3mx", &mut ev);
+        assert_eq!(text(&v, 0), "hi red");
+        assert_eq!(v.line(0)[3].fg, Color::Indexed(1));
+        assert_eq!(v.line(1)[0].fg, Color::Rgb(Rgb { r: 1, g: 2, b: 3 }));
+        assert_eq!(v.line(0)[0].fg, Color::Default);
+        assert_eq!(v.cursor().row, 1);
+    }
+
+    #[test]
+    fn answers_bg_query_with_outer_color() {
+        let mut v = vt();
+        v.set_outer_colors(OuterColors {
+            bg: Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }),
+            ..Default::default()
+        });
+        let mut ev = Vec::new();
+        v.feed(b"\x1b]11;?\x07", &mut ev);
+        let reply = ev.iter().find_map(|e| match e {
+            VtEvent::PtyWrite(b) => Some(String::from_utf8_lossy(b).into_owned()),
+            _ => None,
+        });
+        assert!(reply.unwrap().contains("rgb:1212/3434/5656"));
+    }
+
+    #[test]
+    fn clipboard_read_is_ignored_and_title_reported() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"\x1b]52;c;?\x07\x1b]0;hello\x07", &mut ev);
+        assert_eq!(ev, vec![VtEvent::Title(Some("hello".into()))]);
+    }
+
+    #[test]
+    fn kitty_mode_follows_program() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        assert!(!v.modes().kitty_disambiguate);
+        v.feed(b"\x1b[>1u", &mut ev);
+        assert!(v.modes().kitty_disambiguate);
+        v.feed(b"\x1b[<u", &mut ev);
+        assert!(!v.modes().kitty_disambiguate);
+    }
+
+    #[test]
+    fn scrollback() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        for i in 0..10 {
+            v.feed(format!("line{i}\r\n").as_bytes(), &mut ev);
+        }
+        v.scroll(3);
+        assert_eq!(v.display_offset(), 3);
+        assert_eq!(text(&v, 0), "line3");
+        v.scroll_to_bottom();
+        assert_eq!(v.display_offset(), 0);
+    }
+}
