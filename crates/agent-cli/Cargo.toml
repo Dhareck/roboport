@@ -1,0 +1,13 @@
+[package]
+name = "roboport-agent-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "roboport-agent"
+path = "src/main.rs"
+
+[dependencies]
+roboport-proto.workspace = true
+clap = { version = "4", features = ["derive"] }

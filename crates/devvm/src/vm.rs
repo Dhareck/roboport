@@ -111,6 +111,7 @@ pub fn guest_env() -> Vec<(String, String)> {
         ("USE_BUILTIN_RIPGREP", "0"),
         ("DISABLE_AUTOUPDATER", "1"),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("ROBOPORT_AGENT_SOCKET", roboport_proto::agent::AGENT_SOCKET),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))

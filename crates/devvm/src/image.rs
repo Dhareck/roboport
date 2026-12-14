@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::podman;
 
 /// Bump when the build steps change
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 const CREATE_USER: &str = r#"set -eu
 if id agent >/dev/null 2>&1; then exit 0; fi
@@ -93,7 +93,8 @@ async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn F
             "FROM {base}\n\
              COPY create-user.sh setup.sh /tmp/roboport/\n\
              RUN sh /tmp/roboport/create-user.sh && sh -eu /tmp/roboport/setup.sh && rm -rf /tmp/roboport\n\
-             COPY --from={guest_id} /roboport-guest /sbin/roboport-guest\n",
+             COPY --from={guest_id} /roboport-guest /sbin/roboport-guest\n\
+             COPY --from={guest_id} /roboport-agent /usr/local/bin/roboport-agent\n",
             base = cfg.base_image,
         ),
     )?;

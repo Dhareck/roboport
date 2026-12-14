@@ -1690,6 +1690,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "roboport-agent-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "roboport-proto",
+]
+
+[[package]]
 name = "roboport-core"
 version = "0.1.0"
 dependencies = [

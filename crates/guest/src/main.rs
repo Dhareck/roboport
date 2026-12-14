@@ -8,13 +8,16 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use roboport_proto::agent::{AGENT_SOCKET, AgentReply, MAX_AGENT_MSG, to_payload};
 use roboport_proto::guest::*;
 use roboport_proto::{FrameDecoder, PROTOCOL_VERSION, Size, encode};
 
@@ -212,6 +215,70 @@ fn proxy_pickup(pending: Pending) {
     }
 }
 
+// ---- agent API: `roboport-agent` -> guest -> runner ----
+
+/// Open `roboport-agent` connections at a time
+const MAX_AGENT_CONNS: usize = 4;
+/// The runner can wait up to 5 minutes for the user
+const AGENT_WAIT: Duration = Duration::from_secs(330);
+
+fn write_payload(mut to: &UnixStream, data: &[u8]) -> std::io::Result<()> {
+    let mut msg = (data.len() as u32).to_le_bytes().to_vec();
+    msg.extend_from_slice(data);
+    to.write_all(&msg)
+}
+
+/// One request per connection; the guest forwards the bytes and does not decode them
+fn agent_conn(mut conn: UnixStream, state: Shared, control: Control, id: u64) -> std::io::Result<()> {
+    conn.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut len = [0u8; 4];
+    conn.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_AGENT_MSG {
+        let err = AgentReply::Error(format!("request larger than {MAX_AGENT_MSG} bytes"));
+        return write_payload(&conn, &to_payload(&err));
+    }
+    let mut data = vec![0u8; len];
+    conn.read_exact(&mut data)?;
+    let (tx, rx) = channel();
+    state.lock().unwrap().agent.insert(id, tx);
+    let sent = control.lock().unwrap().as_ref().is_some_and(|c| c.send(GuestToHost::Agent { id, data }).is_ok());
+    let reply = if sent { rx.recv_timeout(AGENT_WAIT).ok() } else { None };
+    state.lock().unwrap().agent.remove(&id);
+    let reply = reply.unwrap_or_else(|| to_payload(&AgentReply::Error("no answer from the runner".into())));
+    write_payload(&conn, &reply)
+}
+
+fn agent_listener(state: Shared, control: Control) {
+    let path = Path::new(AGENT_SOCKET);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    }
+    let _ = std::fs::remove_file(path);
+    let listener = match UnixListener::bind(path) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("agent socket: {e}")),
+    };
+    // Every program in the VM may ask; the runner checks each request
+    let _ = std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let active = Arc::new(AtomicUsize::new(0));
+    let next = AtomicU64::new(1);
+    for conn in listener.incoming().flatten() {
+        if active.load(Ordering::Relaxed) >= MAX_AGENT_CONNS {
+            let _ = write_payload(&conn, &to_payload(&AgentReply::Denied("too many open requests".into())));
+            continue;
+        }
+        active.fetch_add(1, Ordering::Relaxed);
+        let (state, control, active) = (Arc::clone(&state), Arc::clone(&control), Arc::clone(&active));
+        let id = next.fetch_add(1, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let _ = agent_conn(conn, state, control, id);
+            active.fetch_sub(1, Ordering::Relaxed);
+        });
+    }
+}
+
 // ---- processes ----
 
 struct Proc {
@@ -223,6 +290,8 @@ struct Proc {
 struct State {
     procs: HashMap<ProcId, Proc>,
     exits: HashMap<i32, i32>,
+    /// Open `roboport-agent` requests, by id
+    agent: HashMap<u64, Sender<Vec<u8>>>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -421,7 +490,11 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
                 let _ = out.send(GuestToHost::Error { id: None, msg: format!("write {path}: {e}") });
             }
         }
-        HostToGuest::AgentReply { .. } => {}
+        HostToGuest::AgentReply { id, data } => {
+            if let Some(tx) = state.lock().unwrap().agent.remove(&id) {
+                let _ = tx.send(data);
+            }
+        }
         HostToGuest::Shutdown => power_off(),
     }
 }
@@ -462,6 +535,8 @@ fn serve(state: &Shared, control: &Control, conn: File) {
         }
     }
     *control.lock().unwrap() = None;
+    // Requests of this link get no answer anymore
+    state.lock().unwrap().agent.clear();
     drop(tx);
     let _ = writer_thread.join();
 }
@@ -482,6 +557,8 @@ fn main() {
         let (p, c) = (Arc::clone(&pending), Arc::clone(&control));
         std::thread::spawn(move || proxy_listener(p, c));
         std::thread::spawn(move || proxy_pickup(pending));
+        let (s, c) = (Arc::clone(&state), Arc::clone(&control));
+        std::thread::spawn(move || agent_listener(s, c));
     }
     let listener = match vsock_listen(GUEST_PORT) {
         Ok(l) => l,
