@@ -1,3 +1,8 @@
+> [!NOTE]
+> This file is not documentation.
+> It is the original prompt that started the roboport project, kept for history.
+> Some ideas here changed or are not built; read the [documentation](README.md) for the real behavior.
+
 # Introduction
 a multiplexer type of environment for agents, that can run local or remote, isolated (microVM) runners on separate servers.
 

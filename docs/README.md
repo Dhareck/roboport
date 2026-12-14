@@ -27,6 +27,7 @@ flowchart LR
 
 ## For developers
 - [Architecture](architecture.md): crates, protocol, data flow, and how to test
+- [Kickoff prompt](kickoff.md): the original prompt that started the project; not documentation
 
 ## Words used in these documents
 - _Session_: one task, for example one agent; a session has one or more tabs
