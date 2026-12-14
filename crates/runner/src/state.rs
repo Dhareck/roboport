@@ -447,6 +447,7 @@ impl Runner {
                 changed.push(pane.session);
             }
         }
+        changed.sort_unstable();
         changed.dedup();
         for sid in changed {
             self.emit(RunnerEvent::Session(sid));
