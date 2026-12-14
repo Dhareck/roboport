@@ -1,7 +1,7 @@
 //! TOML config at `~/.config/roboport/config.toml`
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,46 @@ pub struct Ui {
     /// Desktop notifications when an agent waits for input
     pub notifications: bool,
     pub mouse: bool,
+    /// Folders that hold projects; their subfolders show in the composer Dir list
+    pub project_dirs: Vec<String>,
+}
+
+/// One project folder for the composer: `dev/roboport` and its full path
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectFolder {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// `~` and `~/x` to the home folder
+pub fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix('~'), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+impl Ui {
+    /// The visible subfolders of each project dir, sorted by label
+    pub fn project_folders(&self) -> Vec<ProjectFolder> {
+        let mut out = Vec::new();
+        for root in &self.project_dirs {
+            let root = expand_home(root);
+            let Ok(entries) = std::fs::read_dir(&root) else { continue };
+            let root_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || !e.path().is_dir() {
+                    continue;
+                }
+                out.push(ProjectFolder { label: format!("{root_name}/{name}"), path: e.path() });
+            }
+        }
+        out.sort_by(|a, b| a.label.cmp(&b.label));
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +177,7 @@ impl Default for Ui {
             sidebar_width: 30,
             collapse_idle_after: 3600,
             notifications: true,
+            project_dirs: Vec::new(),
             mouse: true,
         }
     }

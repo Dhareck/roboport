@@ -139,6 +139,19 @@ The composer has 5 fields:
 | `enter` | start the session |
 | `esc` | close the composer |
 
+### Find a project folder
+Add the folders that hold your projects to `project_dirs` in the [configuration](config.md), for example `~/dev` and `~/docs`.
+The Dir field then finds their subfolders by fuzzy match, for example `robo` finds `dev/roboport`.
+
+1. Go to the Dir field
+2. Type a part of the project name
+   - The first key replaces the default folder
+   - A list of matching folders opens below the field
+3. Push `up` or `down` (or `ctrl+p`, `ctrl+n`) to select a folder
+4. Push `tab` to put the folder in the field, or push `enter` to start the session in the folder
+
+You can also type a full path, for example `~/dev/roboport`.
+
 The `ctrl+g` editor file is in your private runtime folder, with mode 0600.
 
 ## The session finder

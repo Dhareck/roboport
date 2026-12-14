@@ -472,6 +472,30 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     };
     f.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), Rect::new(inner.x, footer_y, inner.width, 1));
 
+    // Project folders that match the Dir text, over the rows below
+    let matches = c.dir_matches();
+    if c.field == Field::Dir && !matches.is_empty() {
+        let x = inner.x + 13;
+        let top = y + 4;
+        let rows = (matches.len() as u16).min(8).min(full.y + full.height - top);
+        let list = Rect::new(x, top, inner.width.saturating_sub(13), rows);
+        f.render_widget(Clear, list);
+        let skip = c.dir_sel.saturating_sub(rows as usize - 1);
+        for (i, p) in matches.iter().enumerate().skip(skip).take(rows as usize) {
+            let style = if i == c.dir_sel {
+                Style::new().bg(ACCENT).fg(Color::Indexed(0))
+            } else {
+                Style::new().bg(Color::Indexed(0))
+            };
+            let line = Line::from(vec![
+                Span::raw(format!(" {} ", p.label)),
+                Span::styled(format!(" {}", p.path.display()), Style::new().fg(DIM)),
+            ]);
+            let row = Rect::new(x, top + (i - skip) as u16, list.width, 1);
+            f.render_widget(Paragraph::new(line).style(style), row);
+        }
+    }
+
     match c.field {
         Field::Prompt => {
             let row = crow - scroll;

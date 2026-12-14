@@ -401,6 +401,9 @@ impl App {
                 if let Some(ov) = &mut self.overlay {
                     match ov {
                         Overlay::Composer(c) => {
+                            if c.field == Field::Dir {
+                                c.dir_query = false;
+                            }
                             if let Some(b) = c.active_buf() {
                                 b.insert(&text);
                             }
@@ -748,7 +751,19 @@ impl App {
                         return Effect::Editor;
                     }
                     CK::Enter if newline && c.field == Field::Prompt => c.prompt.insert("\n"),
+                    // The project list in the Dir field takes the movement keys
+                    CK::Up | CK::Char('p') if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Up || ctrl) => {
+                        c.dir_sel = c.dir_sel.saturating_sub(1);
+                    }
+                    CK::Down | CK::Char('n') if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Down || ctrl) => {
+                        c.dir_sel = (c.dir_sel + 1).min(c.dir_matches().len() - 1);
+                    }
+                    CK::Tab if c.field == Field::Dir && c.accept_dir() => {}
                     CK::Enter => {
+                        // Enter on a typed query that is no folder takes the selected project
+                        if c.field == Field::Dir && !roboport_core::config::expand_home(c.dir.text.trim()).is_dir() {
+                            c.accept_dir();
+                        }
                         self.submit_composer(&c);
                         return Effect::None;
                     }
@@ -760,6 +775,7 @@ impl App {
                     {
                         c.cycle(1)
                     }
+                    _ if c.field == Field::Dir => c.dir_key(&k),
                     _ => {
                         if let Some(b) = c.active_buf() {
                             b.key(&k);
@@ -774,7 +790,7 @@ impl App {
 
     fn submit_composer(&mut self, c: &Composer) {
         let dir = c.dir.text.trim();
-        let cwd = if dir.is_empty() { None } else { Some(PathBuf::from(dir)) };
+        let cwd = if dir.is_empty() { None } else { Some(roboport_core::config::expand_home(dir)) };
         let name = c.name.text.trim();
         self.send(ClientMsg::CreateSession(CreateSession {
             name: (!name.is_empty()).then(|| name.to_owned()),

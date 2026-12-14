@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use roboport_core::config::Config;
+use roboport_core::config::{Config, ProjectFolder};
 use roboport_proto::{CommandSpec, Isolation, SessionId, SessionInfo};
 
 use crate::textbuf::TextBuf;
@@ -27,6 +27,10 @@ pub struct Composer {
     pub dir: TextBuf,
     pub name: TextBuf,
     pub error: Option<String>,
+    pub projects: Vec<ProjectFolder>,
+    /// The user typed in the Dir field, so the project list shows
+    pub dir_query: bool,
+    pub dir_sel: usize,
 }
 
 pub const SHELL: &str = "shell";
@@ -45,6 +49,46 @@ impl Composer {
             dir: TextBuf::new(&cwd.to_string_lossy(), false),
             name: TextBuf::new("", false),
             error: None,
+            projects: config.ui.project_folders(),
+            dir_query: false,
+            dir_sel: 0,
+        }
+    }
+
+    /// Project folders that match the Dir text, best first
+    pub fn dir_matches(&self) -> Vec<&ProjectFolder> {
+        if !self.dir_query {
+            return Vec::new();
+        }
+        let q = self.dir.text.trim();
+        let mut hits: Vec<(i64, &ProjectFolder)> =
+            self.projects.iter().filter_map(|p| fuzzy(q, &p.label).map(|s| (s, p))).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.label.cmp(&b.1.label)));
+        hits.into_iter().map(|(_, p)| p).collect()
+    }
+
+    /// Put the selected project folder in the Dir field. Returns false when no folder matches
+    pub fn accept_dir(&mut self) -> bool {
+        let Some(path) = self.dir_matches().get(self.dir_sel).map(|p| p.path.to_string_lossy().into_owned()) else {
+            return false;
+        };
+        self.dir.set(&path);
+        self.dir_query = false;
+        true
+    }
+
+    /// A key typed into the Dir field. The first printable key replaces the default path
+    pub fn dir_key(&mut self, k: &crossterm::event::KeyEvent) {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let plain_char = matches!(k.code, KeyCode::Char(_)) && !k.modifiers.contains(KeyModifiers::CONTROL);
+        if !self.dir_query && plain_char {
+            self.dir.set("");
+        }
+        let before = self.dir.text.clone();
+        self.dir.key(k);
+        if self.dir.text != before {
+            self.dir_query = true;
+            self.dir_sel = 0;
         }
     }
 

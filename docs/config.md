@@ -13,6 +13,7 @@ sidebar_width = 30
 collapse_idle_after = 3600
 notifications = true
 mouse = true
+project_dirs = ["~/dev", "~/docs"]
 
 [runner]
 # shell = "/usr/bin/zsh"
@@ -57,6 +58,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `collapse_idle_after` | `3600` | seconds of no activity before an idle session goes into "N more..." |
 | `notifications` | `true` | send desktop notifications with `notify-send` |
 | `mouse` | `true` | use the mouse in the IDE |
+| `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
 
 ## [runner]
 | Setting | Default | Meaning |
