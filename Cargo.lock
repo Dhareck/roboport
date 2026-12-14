@@ -1537,6 +1537,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "roboport-devvm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "roboport-proto",
+ "tokio",
+]
+
+[[package]]
+name = "roboport-guest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "roboport-proto",
+]
+
+[[package]]
 name = "roboport-proto"
 version = "0.1.0"
 dependencies = [

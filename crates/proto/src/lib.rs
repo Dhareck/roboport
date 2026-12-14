@@ -1,6 +1,7 @@
 //! Wire protocol between clients (IDE, CLI) and the runner
 
 pub mod frame;
+pub mod guest;
 pub mod input;
 pub mod screen;
 

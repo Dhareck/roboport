@@ -1,0 +1,13 @@
+[package]
+name = "roboport-devvm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roboport-proto.workspace = true
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "process"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-std"] }
