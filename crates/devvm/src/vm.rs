@@ -1,24 +1,29 @@
 //! One DevVM: a podman container that runs Cloud Hypervisor, plus the link to its guest agent
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use std::collections::BTreeMap;
-
+use anyhow::{Context, Result, anyhow, bail};
 use roboport_core::config::DevVm;
 use roboport_core::secrets;
 use roboport_proto::Size;
 use roboport_proto::guest::{Exec, GuestToHost, HostToGuest, ProcId};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::guest::GuestWriter;
 use crate::proxy::{self, Policy};
+use crate::repo::{self, RepoSetup};
 use crate::{guest, image, podman};
 
 /// Label that marks containers of one runner, for cleanup after a crash
 pub const LABEL: &str = "roboport.runner";
+pub const GUEST_HOME: &str = "/home/agent";
+/// Proc ids of runner-internal commands; pane ids stay below this
+const HIDDEN: u64 = 1 << 63;
+const CHUNK: usize = 4 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum VmEvent {
@@ -42,10 +47,28 @@ pub enum VmEvent {
     Stopped(String),
 }
 
+type RunReply = oneshot::Sender<Result<(i32, Vec<u8>)>>;
+type ReadReply = oneshot::Sender<Result<Vec<u8>>>;
+
+enum Cmd {
+    Msg(HostToGuest),
+    Run { argv: Vec<String>, cwd: String, reply: RunReply },
+    Read { path: String, reply: ReadReply },
+}
+
+#[derive(Default)]
+struct Pending {
+    runs: HashMap<u64, (RunReply, Vec<u8>)>,
+    reads: HashMap<u64, (ReadReply, Vec<u8>)>,
+}
+
 pub struct VmHandle {
     pub name: String,
+    /// Working directory for programs: the repo, else the agent home
+    pub workdir: String,
+    pub repo: Option<RepoSetup>,
     dir: PathBuf,
-    tx: mpsc::UnboundedSender<HostToGuest>,
+    tx: mpsc::UnboundedSender<Cmd>,
 }
 
 pub struct StartSpec {
@@ -54,12 +77,46 @@ pub struct StartSpec {
     pub dir: PathBuf,
     pub name: String,
     pub runner_label: String,
+    /// Project repo to copy into the VM before programs start
+    pub repo: Option<RepoSetup>,
+    /// Extra files for the agent home (config sync)
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// Environment of programs in a DevVM
+pub fn guest_env() -> Vec<(String, String)> {
+    let proxy = format!("http://127.0.0.1:{}", roboport_proto::guest::PROXY_PORT);
+    [
+        ("HOME", GUEST_HOME),
+        ("USER", "agent"),
+        ("LOGNAME", "agent"),
+        ("SHELL", "/bin/sh"),
+        ("PATH", "/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        ("LANG", "C.UTF-8"),
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("http_proxy", &proxy),
+        ("https_proxy", &proxy),
+        ("HTTP_PROXY", &proxy),
+        ("HTTPS_PROXY", &proxy),
+        ("no_proxy", "localhost,127.0.0.1"),
+        ("NO_PROXY", "localhost,127.0.0.1"),
+        // Claude Code on musl, and no traffic that the allowlist blocks anyway
+        ("USE_BUILTIN_RIPGREP", "0"),
+        ("DISABLE_AUTOUPDATER", "1"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 /// Starts the VM in the background. Messages sent before it is ready wait in a queue
 pub fn start(spec: StartSpec, events: mpsc::UnboundedSender<VmEvent>) -> Arc<VmHandle> {
     let (tx, rx) = mpsc::unbounded_channel();
-    let handle = Arc::new(VmHandle { name: spec.name.clone(), dir: spec.dir.clone(), tx });
+    let workdir = spec.repo.as_ref().map(|r| r.guest_dir()).unwrap_or_else(|| GUEST_HOME.into());
+    let handle =
+        Arc::new(VmHandle { name: spec.name.clone(), workdir, repo: spec.repo.clone(), dir: spec.dir.clone(), tx });
     tokio::spawn(async move {
         let why = match run(spec, rx, &events).await {
             Ok(()) => "the VM stopped".to_string(),
@@ -110,9 +167,72 @@ fn vmm_args(spec: &StartSpec) -> Result<Vec<String>> {
     Ok(args.iter().map(|s| s.to_string()).collect())
 }
 
+type SecretEnv = Vec<(String, String)>;
+
+/// (env var, value) for each set secret, plus notes about missing ones
+fn load_secret_env(map: &BTreeMap<String, String>) -> Result<(SecretEnv, Vec<String>)> {
+    let (mut env, mut notes) = (Vec::new(), Vec::new());
+    for (var, name) in map {
+        match secrets::get(name)? {
+            Some(v) => env.push((var.clone(), v.trim().to_string())),
+            None if name == "claude" => notes.push(
+                "no Claude token: run `claude setup-token` on this machine, then `roboport secret set claude`".into(),
+            ),
+            None => notes.push(format!("secret '{name}' for {var} is not set")),
+        }
+    }
+    Ok((env, notes))
+}
+
+struct Link {
+    writer: GuestWriter,
+    pending: Arc<Mutex<Pending>>,
+    next: u64,
+}
+
+impl Link {
+    async fn send(&mut self, msg: &HostToGuest) -> Result<()> {
+        self.writer.send(msg).await
+    }
+
+    async fn write_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        let mut first = true;
+        for chunk in data.chunks(CHUNK).chain(data.is_empty().then_some(&[][..])) {
+            self.send(&HostToGuest::WriteFile { path: path.into(), data: chunk.to_vec(), append: !first }).await?;
+            first = false;
+        }
+        Ok(())
+    }
+
+    fn hidden_id(&mut self) -> u64 {
+        self.next += 1;
+        HIDDEN | self.next
+    }
+
+    async fn start_run(&mut self, argv: Vec<String>, cwd: String, reply: RunReply) -> Result<()> {
+        let id = self.hidden_id();
+        self.pending.lock().unwrap().runs.insert(id, (reply, Vec::new()));
+        let size = Size::new(200, 50);
+        self.send(&HostToGuest::Exec(Exec { id, argv, env: guest_env(), cwd, size })).await
+    }
+
+    async fn start_read(&mut self, path: String, reply: ReadReply) -> Result<()> {
+        let id = self.hidden_id();
+        self.pending.lock().unwrap().reads.insert(id, (reply, Vec::new()));
+        self.send(&HostToGuest::ReadFile { id, path }).await
+    }
+
+    /// Runs a command to the end; for setup steps
+    async fn run(&mut self, argv: Vec<String>) -> Result<(i32, Vec<u8>)> {
+        let (tx, rx) = oneshot::channel();
+        self.start_run(argv, GUEST_HOME.into(), tx).await?;
+        rx.await.map_err(|_| anyhow!("the VM stopped"))?
+    }
+}
+
 async fn run(
     spec: StartSpec,
-    mut rx: mpsc::UnboundedReceiver<HostToGuest>,
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
     events: &mpsc::UnboundedSender<VmEvent>,
 ) -> Result<()> {
     let policy = Arc::new(Policy::new(&spec.config.network)?);
@@ -122,9 +242,13 @@ async fn run(
     };
     std::fs::create_dir_all(&spec.dir)?;
     std::fs::set_permissions(&spec.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    // Decrypting can take a second, so it runs while the VM starts
+    // Slow host work runs while the VM starts
     let secret_map = spec.config.secret_env.clone();
     let secrets = tokio::task::spawn_blocking(move || load_secret_env(&secret_map));
+    let repo_prep = spec.repo.clone().map(|r| {
+        let dir = spec.dir.clone();
+        tokio::spawn(async move { repo::prepare(&r, &dir).await })
+    });
     let base = image::ensure_rootfs(&spec.config, &log).await?;
     image::session_disk(&base, &spec.dir.join("rootfs.img"))?;
 
@@ -141,93 +265,167 @@ async fn run(
     let socket = spec.dir.join("vsock.sock");
     let connected = tokio::select! {
         r = guest::connect(&socket, Duration::from_secs(30)) => r,
-        st = child.wait() => Err(anyhow::anyhow!("the VM exited at start ({:?}), see {}", st.ok(), spec.dir.join("vmm.log").display())),
+        st = child.wait() => Err(anyhow!("the VM exited at start ({:?}), see {}", st.ok(), spec.dir.join("vmm.log").display())),
     };
-    let (mut reader, mut writer, _version) = connected?;
-    let (secret_env, notes) = secrets.await??;
-    notes.iter().for_each(|n| log(n));
-    let _ = events.send(VmEvent::Ready);
+    let (mut reader, writer, _version) = connected?;
+    let pending: Arc<Mutex<Pending>> = Arc::default();
 
-    let writer_task = tokio::spawn(async move {
-        while let Some(mut msg) = rx.recv().await {
-            // Secrets live only in the memory of the runner and of the guest programs
-            if let HostToGuest::Exec(e) = &mut msg {
-                e.env.extend(secret_env.iter().cloned());
-            }
-            let shutdown = matches!(msg, HostToGuest::Shutdown);
-            if writer.send(&msg).await.is_err() || shutdown {
-                break;
-            }
-        }
-    });
     let proxy_log: proxy::Logger = {
         let ev = events.clone();
         Arc::new(move |e| {
             let _ = ev.send(VmEvent::Proxy(e));
         })
     };
-    while let Some(msg) = reader.recv().await? {
-        let ev = match msg {
-            GuestToHost::Ready { .. } => continue,
-            GuestToHost::Output { id, data } => VmEvent::Output { id, data },
-            GuestToHost::Exited { id, code } => VmEvent::Exited { id, code },
-            GuestToHost::Error { id, msg } => VmEvent::Error { id, msg },
-            GuestToHost::ProxyOpen { id } => {
-                let (socket, policy, log) = (socket.clone(), Arc::clone(&policy), Arc::clone(&proxy_log));
-                tokio::spawn(async move {
-                    let _ = proxy::pickup(&socket, id, &policy, &log).await;
-                });
-                continue;
+    let reader_task = {
+        let (events, pending, socket) = (events.clone(), Arc::clone(&pending), socket.clone());
+        tokio::spawn(async move {
+            while let Ok(Some(msg)) = reader.recv().await {
+                let ev = match msg {
+                    GuestToHost::Ready { .. } => continue,
+                    GuestToHost::Output { id, data } if id & HIDDEN != 0 => {
+                        if let Some((_, out)) = pending.lock().unwrap().runs.get_mut(&id) {
+                            out.extend_from_slice(&data);
+                        }
+                        continue;
+                    }
+                    GuestToHost::Exited { id, code } if id & HIDDEN != 0 => {
+                        if let Some((reply, out)) = pending.lock().unwrap().runs.remove(&id) {
+                            let _ = reply.send(Ok((code, out)));
+                        }
+                        continue;
+                    }
+                    GuestToHost::FileData { id, data, last, error } => {
+                        let mut p = pending.lock().unwrap();
+                        if let Some(err) = error {
+                            if let Some((reply, _)) = p.reads.remove(&id) {
+                                let _ = reply.send(Err(anyhow!(err)));
+                            }
+                        } else if last {
+                            if let Some((reply, mut buf)) = p.reads.remove(&id) {
+                                buf.extend_from_slice(&data);
+                                let _ = reply.send(Ok(buf));
+                            }
+                        } else if let Some((_, buf)) = p.reads.get_mut(&id) {
+                            buf.extend_from_slice(&data);
+                        }
+                        continue;
+                    }
+                    GuestToHost::Output { id, data } => VmEvent::Output { id, data },
+                    GuestToHost::Exited { id, code } => VmEvent::Exited { id, code },
+                    GuestToHost::Error { id, msg } => VmEvent::Error { id, msg },
+                    GuestToHost::ProxyOpen { id } => {
+                        let (socket, policy, log) = (socket.clone(), Arc::clone(&policy), Arc::clone(&proxy_log));
+                        tokio::spawn(async move {
+                            let _ = proxy::pickup(&socket, id, &policy, &log).await;
+                        });
+                        continue;
+                    }
+                };
+                if events.send(ev).is_err() {
+                    break;
+                }
             }
+        })
+    };
+
+    let mut link = Link { writer, pending: Arc::clone(&pending), next: 0 };
+    let setup = async {
+        for (path, data) in &spec.files {
+            link.write_file(path, data).await?;
+        }
+        if let Some(prep) = repo_prep {
+            let prep = prep.await??;
+            log(&format!("copying the repo into the VM ({} KiB)", prep.bundle_size / 1024));
+            for (path, data) in &prep.files {
+                link.write_file(path, data).await?;
+            }
+            let (code, out) = link.run(vec!["/bin/sh".into(), "-c".into(), prep.script]).await?;
+            if code != 0 {
+                for line in String::from_utf8_lossy(&out).lines().take(10) {
+                    log(line);
+                }
+                bail!("repo setup in the VM failed ({code})");
+            }
+            out.split(|b| *b == b'\n').filter(|l| l.starts_with(b"roboport:")).for_each(|l| {
+                log(String::from_utf8_lossy(&l[9..]).trim());
+            });
+        }
+        anyhow::Ok(())
+    };
+    if let Err(e) = setup.await {
+        log(&format!("{e:#}"));
+    }
+    let (secret_env, notes) = secrets.await??;
+    notes.iter().for_each(|n| log(n));
+    let _ = events.send(VmEvent::Ready);
+
+    while let Some(cmd) = rx.recv().await {
+        let res = match cmd {
+            Cmd::Msg(mut msg) => {
+                // Secrets live only in the memory of the runner and of the guest programs
+                if let HostToGuest::Exec(e) = &mut msg {
+                    e.env.extend(secret_env.iter().cloned());
+                }
+                let shutdown = matches!(msg, HostToGuest::Shutdown);
+                let r = link.send(&msg).await;
+                if shutdown {
+                    break;
+                }
+                r
+            }
+            Cmd::Run { argv, cwd, reply } => link.start_run(argv, cwd, reply).await,
+            Cmd::Read { path, reply } => link.start_read(path, reply).await,
         };
-        if events.send(ev).is_err() {
+        if res.is_err() {
             break;
         }
     }
-    writer_task.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(5), reader_task).await;
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     Ok(())
 }
 
-/// (env var, value) for each set secret, plus notes about missing ones
-fn load_secret_env(map: &BTreeMap<String, String>) -> Result<(Vec<(String, String)>, Vec<String>)> {
-    let (mut env, mut notes) = (Vec::new(), Vec::new());
-    for (var, name) in map {
-        match secrets::get(name)? {
-            Some(v) => env.push((var.clone(), v.trim().to_string())),
-            None if name == "claude" => notes.push(
-                "no Claude token: run `claude setup-token` on this machine, then `roboport secret set claude`".into(),
-            ),
-            None => notes.push(format!("secret '{name}' for {var} is not set")),
-        }
-    }
-    Ok((env, notes))
-}
-
 impl VmHandle {
+    fn msg(&self, m: HostToGuest) {
+        let _ = self.tx.send(Cmd::Msg(m));
+    }
+
     pub fn exec(&self, id: ProcId, argv: Vec<String>, env: Vec<(String, String)>, cwd: String, size: Size) {
-        let _ = self.tx.send(HostToGuest::Exec(Exec { id, argv, env, cwd, size }));
+        self.msg(HostToGuest::Exec(Exec { id, argv, env, cwd, size }));
     }
 
     pub fn input(&self, id: ProcId, data: Vec<u8>) {
-        let _ = self.tx.send(HostToGuest::Input { id, data });
+        self.msg(HostToGuest::Input { id, data });
     }
 
     pub fn resize(&self, id: ProcId, size: Size) {
-        let _ = self.tx.send(HostToGuest::Resize { id, size });
+        self.msg(HostToGuest::Resize { id, size });
     }
 
     pub fn kill(&self, id: ProcId) {
-        let _ = self.tx.send(HostToGuest::Kill { id });
+        self.msg(HostToGuest::Kill { id });
     }
 
-    pub fn write_file(&self, path: String, data: Vec<u8>) {
-        let _ = self.tx.send(HostToGuest::WriteFile { path, data });
+    /// Runs a command in the VM as the agent and returns (exit code, output)
+    pub async fn run(&self, argv: Vec<String>, cwd: &str) -> Result<(i32, Vec<u8>)> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Cmd::Run { argv, cwd: cwd.into(), reply }).map_err(|_| anyhow!("the VM stopped"))?;
+        rx.await.map_err(|_| anyhow!("the VM stopped"))?
+    }
+
+    pub async fn read_file(&self, path: &str) -> Result<Vec<u8>> {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(Cmd::Read { path: path.into(), reply }).map_err(|_| anyhow!("the VM stopped"))?;
+        rx.await.map_err(|_| anyhow!("the VM stopped"))?
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Powers off the VM, removes its container and its directory. Blocks
     pub fn stop(&self) {
-        let _ = self.tx.send(HostToGuest::Shutdown);
+        self.msg(HostToGuest::Shutdown);
         let _ = std::process::Command::new("podman")
             .args(["rm", "-f", "-t", "2", &self.name])
             .stdout(Stdio::null())

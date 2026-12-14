@@ -335,6 +335,7 @@ impl App {
                     self.say(format!("error: {e}"));
                 }
             }
+            ServerMsg::Fetched(msg) => self.say(format!("fetched {msg}")),
             ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) => {}
         }
     }
@@ -564,6 +565,7 @@ impl App {
             ("f", "find session"),
             ("r", "rename session"),
             ("X", "kill session"),
+            ("g", "fetch DevVM branch into your repo"),
             ("PgUp/PgDn", "scroll"),
         ];
         if self.mode == Mode::Ide {
@@ -610,6 +612,14 @@ impl App {
                     self.send(ClientMsg::ClosePane(p));
                 }
             }
+            CK::Char('g') => match self.session() {
+                Some(s) if s.isolation == Isolation::DevVm => {
+                    let id = s.id;
+                    self.say("fetching the branch from the VM...");
+                    self.send(ClientMsg::Fetch(id));
+                }
+                _ => self.say("fetch works on DevVM sessions only"),
+            },
             CK::Char('X') => {
                 if let Some(id) = sid {
                     self.overlay = Some(Overlay::ConfirmKill(id));

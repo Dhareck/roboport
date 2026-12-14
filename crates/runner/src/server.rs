@@ -49,9 +49,12 @@ where
     let mut dec = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut last_frame = Instant::now() - FRAME;
+    // Replies of slow requests that run in their own task
+    let (late_tx, mut late_rx) = tokio::sync::mpsc::unbounded_channel::<ServerMsg>();
 
     loop {
         tokio::select! {
+            Some(m) = late_rx.recv() => conn.out.push(m),
             n = rd.read(&mut buf) => {
                 let n = n?;
                 if n == 0 {
@@ -59,6 +62,16 @@ where
                 }
                 dec.push(&buf[..n]);
                 while let Some(msg) = dec.next_msg::<ClientMsg>()? {
+                    if let ClientMsg::Fetch(id) = msg && conn.hello {
+                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(match r.fetch(p, id).await {
+                                Ok(s) => ServerMsg::Fetched(s),
+                                Err(e) => ServerMsg::Error(format!("{e:#}")),
+                            });
+                        });
+                        continue;
+                    }
                     if let Err(e) = conn.handle(msg) {
                         conn.out.push(ServerMsg::Error(e.to_string()));
                     }
@@ -169,6 +182,7 @@ impl Conn {
                 r.shutdown();
             }
             ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
+            ClientMsg::Fetch(_) => bail!("send Hello first"),
             ClientMsg::Ping => self.out.push(ServerMsg::Pong),
         }
         Ok(())

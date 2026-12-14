@@ -202,6 +202,8 @@ pub enum ClientMsg {
     OuterColors(OuterColors),
     /// Text of the active pane of a session, without attaching
     Capture(SessionId),
+    /// Copy the branch of a DevVM session into the host repo
+    Fetch(SessionId),
     /// Stop the runner and all its sessions
     Shutdown,
     Ping,
@@ -231,6 +233,7 @@ pub enum ServerMsg {
     SetClipboard(String),
     /// Answer to Capture: one string per row
     Captured(Vec<String>),
+    Fetched(String),
     Error(String),
     Pong,
 }

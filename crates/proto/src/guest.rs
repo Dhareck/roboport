@@ -36,10 +36,16 @@ pub enum HostToGuest {
     Kill {
         id: ProcId,
     },
-    /// Write a file as the agent user, mode 0600 (config sync)
+    /// Write a file in the agent home, owned by the agent, mode 0600. Large files come in appended chunks
     WriteFile {
         path: String,
         data: Vec<u8>,
+        append: bool,
+    },
+    /// Read a file in the agent home; the answer is FileData chunks
+    ReadFile {
+        id: u64,
+        path: String,
     },
     Shutdown,
 }
@@ -56,6 +62,12 @@ pub enum GuestToHost {
     Exited {
         id: ProcId,
         code: i32,
+    },
+    FileData {
+        id: u64,
+        data: Vec<u8>,
+        last: bool,
+        error: Option<String>,
     },
     /// A guest program connected to the proxy port; the runner should dial GUEST_PROXY_PORT with this id
     ProxyOpen {

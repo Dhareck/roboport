@@ -54,6 +54,8 @@ enum Cmd {
     Kill { target: String },
     /// Print the screen of a session's active pane
     Capture { target: Option<String> },
+    /// Copy the branch of a DevVM session into your repo (roboport/<name>-<id>)
+    Fetch { target: String },
     /// Type text and keys into a session's active pane
     Send {
         target: String,
@@ -322,6 +324,18 @@ async fn run(cli: Cli) -> Result<()> {
             c.send(&ClientMsg::KillSession(id)).await?;
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
             println!("killed session {id}");
+        }
+        Some(Cmd::Fetch { target }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = resolve(&sessions, &target)?;
+            let msg = c
+                .request(&ClientMsg::Fetch(id), |m| match m {
+                    ServerMsg::Fetched(s) => Some(s),
+                    _ => None,
+                })
+                .await?;
+            println!("fetched {msg}");
         }
         Some(Cmd::Capture { target }) => {
             let mut c = connect().await?;

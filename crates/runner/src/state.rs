@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use roboport_core::config::Config;
 use roboport_core::layout::{self, Rect};
 use roboport_core::{policy, project};
+use roboport_devvm::repo::{self, RepoSetup};
 use roboport_devvm::vm::{self, StartSpec, VmEvent, VmHandle};
 use roboport_proto::*;
 use roboport_term::pty::{self, Pty, SpawnSpec};
@@ -172,36 +173,6 @@ fn vms_dir() -> PathBuf {
     roboport_core::paths::state_dir().join("vms")
 }
 
-const GUEST_HOME: &str = "/home/agent";
-
-/// Environment of programs in a DevVM
-fn guest_env() -> Vec<(String, String)> {
-    let proxy = format!("http://127.0.0.1:{}", roboport_proto::guest::PROXY_PORT);
-    [
-        ("HOME", GUEST_HOME),
-        ("USER", "agent"),
-        ("LOGNAME", "agent"),
-        ("SHELL", "/bin/sh"),
-        ("PATH", "/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
-        ("LANG", "C.UTF-8"),
-        ("TERM", "xterm-256color"),
-        ("COLORTERM", "truecolor"),
-        ("http_proxy", &proxy),
-        ("https_proxy", &proxy),
-        ("HTTP_PROXY", &proxy),
-        ("HTTPS_PROXY", &proxy),
-        ("no_proxy", "localhost,127.0.0.1"),
-        ("NO_PROXY", "localhost,127.0.0.1"),
-        // Claude Code on musl, and no traffic that the allowlist blocks anyway
-        ("USE_BUILTIN_RIPGREP", "0"),
-        ("DISABLE_AUTOUPDATER", "1"),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-    ]
-    .iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
-}
-
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -299,7 +270,7 @@ impl Runner {
         vm: Option<&Arc<VmHandle>>,
     ) -> Result<Arc<Pane>> {
         let (argv, extra, is_shell) = self.resolve(cmd, vm.is_some())?;
-        let mut env = if vm.is_some() { guest_env() } else { Vec::new() };
+        let mut env = if vm.is_some() { vm::guest_env() } else { Vec::new() };
         env.extend(extra);
         env.push(("ROBOPORT".into(), "1".into()));
         env.push(("ROBOPORT_SESSION".into(), session.to_string()));
@@ -307,7 +278,7 @@ impl Runner {
         let size = Size::new(size.cols.max(2), size.rows.max(1));
         let (backend, reader) = match vm {
             Some(vm) => {
-                vm.exec(id, argv, env, GUEST_HOME.into(), size);
+                vm.exec(id, argv, env, vm.workdir.clone(), size);
                 (Backend::Vm(Arc::clone(vm)), None)
             }
             None => {
@@ -470,7 +441,7 @@ impl Runner {
         vm::cleanup_stale(&self.vm_label, &vms_dir());
     }
 
-    fn start_vm(self: &Arc<Self>, sid: SessionId) -> Result<Arc<VmHandle>> {
+    fn start_vm(self: &Arc<Self>, sid: SessionId, repo: Option<RepoSetup>) -> Result<Arc<VmHandle>> {
         let nonce: u32 = rand_u32();
         let name = format!("roboport-vm-{sid}-{nonce:08x}");
         let (tx, rx) = mpsc::unbounded_channel();
@@ -481,12 +452,26 @@ impl Runner {
                 dir: vms_dir().join(&name),
                 name,
                 runner_label: self.vm_label.clone(),
+                repo,
+                files: Vec::new(),
             },
             tx,
         );
         let runner = Arc::downgrade(self);
         tokio::spawn(async move { route_vm_events(runner, sid, rx).await });
         Ok(handle)
+    }
+
+    /// Copies the session branch from its VM into the host repo
+    pub async fn fetch(&self, profile: Profile, sid: SessionId) -> Result<String> {
+        let vm = {
+            let st = self.state();
+            self.check_session(&st, profile, sid)?;
+            st.sessions[&sid].vm.clone().context("not a DevVM session")?
+        };
+        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let tip = repo::fetch_back(&vm, r).await?;
+        Ok(format!("{} in {}: {tip}", r.branch, r.host_root.display()))
     }
 
     fn session_panes(&self, sid: SessionId) -> Vec<Arc<Pane>> {
@@ -601,7 +586,17 @@ impl Runner {
             let mut st = self.state();
             (st.next(), st.next(), st.next())
         };
-        let vm = (req.isolation == Isolation::DevVm).then(|| self.start_vm(sid)).transpose()?;
+        let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
+        let vm = if req.isolation == Isolation::DevVm {
+            let repo = project::git_root(&cwd).map(|root| RepoSetup {
+                dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
+                host_root: root,
+                branch: format!("roboport/{}-{sid}", repo::branch_slug(&name)),
+            });
+            Some(self.start_vm(sid, repo)?)
+        } else {
+            None
+        };
         let pane = match self.spawn_pane(sid, pid, &req.command, &cwd, req.size, vm.as_ref()) {
             Ok(p) => p,
             Err(e) => {
@@ -612,7 +607,6 @@ impl Runner {
             }
         };
         let mut st = self.state();
-        let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
         st.panes.insert(pid, pane);
         st.sessions.insert(
             sid,

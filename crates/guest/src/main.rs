@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
@@ -324,7 +324,17 @@ fn safe_home_path(path: &str) -> Option<&Path> {
     inside.then_some(p)
 }
 
-fn write_file(path: &str, data: &[u8]) -> std::io::Result<()> {
+/// No directory on the way may be a symlink that the agent planted
+fn no_symlink_parents(p: &Path) -> std::io::Result<()> {
+    for dir in p.ancestors().skip(1).take_while(|d| d.starts_with(AGENT_HOME)) {
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::other("symlink in path"));
+        }
+    }
+    Ok(())
+}
+
+fn write_file(path: &str, data: &[u8], append: bool) -> std::io::Result<()> {
     let p = safe_home_path(path).ok_or_else(|| std::io::Error::other("path outside agent home"))?;
     let chown = |p: &Path| {
         let c = cstr(&p.to_string_lossy());
@@ -332,16 +342,48 @@ fn write_file(path: &str, data: &[u8]) -> std::io::Result<()> {
         unsafe { libc::lchown(c.as_ptr(), AGENT_UID, AGENT_UID) };
     };
     if let Some(parent) = p.parent() {
+        no_symlink_parents(p)?;
         std::fs::create_dir_all(parent)?;
         for dir in parent.ancestors().take_while(|d| d.starts_with(AGENT_HOME)) {
             chown(dir);
         }
     }
-    let _ = std::fs::remove_file(p);
-    std::fs::write(p, data)?;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))?;
+    if !append {
+        let _ = std::fs::remove_file(p);
+    }
+    let mut f =
+        std::fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(p)?;
+    f.write_all(data)?;
     chown(p);
     Ok(())
+}
+
+const CHUNK: usize = 4 * 1024 * 1024;
+
+fn read_file(id: u64, path: &str, out: &Sender<GuestToHost>) {
+    let res = (|| -> std::io::Result<()> {
+        let p = safe_home_path(path).ok_or_else(|| std::io::Error::other("path outside agent home"))?;
+        no_symlink_parents(p)?;
+        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(p)?;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let mut n = 0;
+            while n < CHUNK {
+                match f.read(&mut buf[n..])? {
+                    0 => break,
+                    k => n += k,
+                }
+            }
+            let last = n < CHUNK;
+            let _ = out.send(GuestToHost::FileData { id, data: buf[..n].to_vec(), last, error: None });
+            if last {
+                return Ok(());
+            }
+        }
+    })();
+    if let Err(e) = res {
+        let _ = out.send(GuestToHost::FileData { id, data: Vec::new(), last: true, error: Some(e.to_string()) });
+    }
 }
 
 fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
@@ -370,8 +412,12 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
                 unsafe { libc::kill(-p.pid, libc::SIGKILL) };
             }
         }
-        HostToGuest::WriteFile { path, data } => {
-            if let Err(e) = write_file(&path, &data) {
+        HostToGuest::ReadFile { id, path } => {
+            let out = out.clone();
+            std::thread::spawn(move || read_file(id, &path, &out));
+        }
+        HostToGuest::WriteFile { path, data, append } => {
+            if let Err(e) = write_file(&path, &data, append) {
                 let _ = out.send(GuestToHost::Error { id: None, msg: format!("write {path}: {e}") });
             }
         }
