@@ -128,6 +128,6 @@ The points that apply most to roboport:
   - Do not share the token, and do not share a runner with other people
 - The plan limits assume ordinary individual use, so many agents in parallel can hit rate limits
 - roboport runs the unmodified `claude` program, and sends the token only to your own VMs
-  - The roboport authors never receive your token, so the terms apply between you and Anthropic
+  - The roboport authors never receive your token, so the Anthropic terms above are an agreement between you and Anthropic only
 
 roboport has no connection to Anthropic.

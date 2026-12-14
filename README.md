@@ -1,8 +1,7 @@
 # roboport
 <p align="center">
-  <img src="https://wiki.factorio.com/images/Roboport_entity_anim.gif" alt="A Factorio roboport with its robots" width="200">
+  <img src="https://wiki.factorio.com/images/Roboport_entity_anim.gif" alt="A Factorio roboport with its bots" width="200">
   <br>
-  <sub>The name comes from the roboport in <a href="https://factorio.com">Factorio</a>: a home port for many busy robots.</sub>
 </p>
 
 roboport is a terminal multiplexer for coding agents, for example Claude Code, and works like tmux.
