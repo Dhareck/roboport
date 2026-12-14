@@ -45,12 +45,12 @@ fn modifier(f: u16) -> Modifier {
     m
 }
 
-const SPINNER: [char; 8] = ['⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'];
+const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
 fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
     match s {
         AgentStatus::Working => {
-            let i = (app.started.elapsed().as_millis() / 100) as usize % SPINNER.len();
+            let i = (app.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
             Span::styled(SPINNER[i].to_string(), Style::new().fg(Color::Indexed(6)))
         }
         AgentStatus::Waiting => Span::styled("●", Style::new().fg(Color::Indexed(3))),

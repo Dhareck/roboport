@@ -324,8 +324,10 @@ impl App {
             }
             ServerMsg::PaneUpdate(u) => self.screens.entry(u.pane).or_default().apply(u),
             ServerMsg::Notify { session, title, body, .. } => {
-                let text = if body.is_empty() { title } else { body };
-                self.notify_body.insert(session, text);
+                let text = if body.trim().is_empty() { title } else { body };
+                if !text.trim().is_empty() {
+                    self.notify_body.insert(session, text);
+                }
             }
             ServerMsg::SetClipboard(text) => self.clipboard.push(text),
             ServerMsg::Error(e) => {
@@ -364,9 +366,17 @@ impl App {
         let Some(s) = self.sessions.get(&id) else {
             return;
         };
-        let body = self.notify_body.remove(&id).unwrap_or_else(|| "needs your input".into());
+        let reason = match s.status {
+            AgentStatus::Question => "asks a question",
+            AgentStatus::Plan => "wants you to approve a plan",
+            AgentStatus::Permission => "needs a permission decision",
+            _ => "needs your input",
+        };
+        let stored = self.notify_body.remove(&id);
+        // The program text is only useful when no hook gave the reason
+        let body = if s.status == AgentStatus::Waiting { stored.unwrap_or_else(|| reason.into()) } else { reason.into() };
         let title = format!("roboport: {}", s.name);
-        self.say(format!("{} needs your input", s.name));
+        self.say(format!("{} {reason}", s.name));
         // Fire and forget, a missing notify-send is fine
         let _ = std::process::Command::new("notify-send")
             .args(["-a", "roboport", &title, &body])

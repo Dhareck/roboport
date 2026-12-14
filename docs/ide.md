@@ -158,6 +158,10 @@ If `mouse` is on in the configuration, you can use the mouse:
 When an agent waits for your input, roboport shows a message on the status line.
 roboport also sends a desktop notification with `notify-send`, if `notifications` is on.
 
+- The notification text gives the reason, for example "asks a question" or "needs a permission decision"
+- roboport sends no notification for the session that you look at
+- The IDE sends the notifications, so you get notifications only while an IDE is open
+
 ## Clipboard
 A program in a naked session can copy text to your clipboard (OSC 52).
 roboport blocks all clipboard reads, so a program cannot read your clipboard.
