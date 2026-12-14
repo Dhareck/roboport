@@ -1,9 +1,10 @@
 //! `roboport-agent`: asks the runner for actions from inside a DevVM.
 //! The runner checks each request; more access than this session has needs the approval of the user
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use roboport_proto::agent::*;
@@ -117,6 +118,9 @@ fn build_create(a: NewArgs, base: Option<&AccessInfo>) -> AgentCreate {
     }
 }
 
+/// Wait this long before telling that the request waits for the user
+const SLOW: Duration = Duration::from_millis(1500);
+
 fn socket_path() -> String {
     std::env::var("ROBOPORT_AGENT_SOCKET").unwrap_or_else(|_| AGENT_SOCKET.into())
 }
@@ -130,7 +134,20 @@ fn ask(req: &AgentRequest) -> Result<AgentReply, String> {
     msg.extend_from_slice(&data);
     s.write_all(&msg).map_err(|e| format!("send: {e}"))?;
     let mut len = [0u8; 4];
-    s.read_exact(&mut len).map_err(|e| format!("no answer: {e}"))?;
+    // Only a request that waits for the user takes longer than this
+    s.set_read_timeout(Some(SLOW)).map_err(|e| e.to_string())?;
+    match s.read(&mut len[..1]) {
+        Ok(1) => {}
+        Ok(_) => return Err("no answer: the connection closed".into()),
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+            eprintln!("roboport-agent: this request needs more access than this session has");
+            eprintln!("roboport-agent: waiting for the user to approve or deny it in the roboport IDE (max 5 minutes)");
+            s.set_read_timeout(None).map_err(|e| e.to_string())?;
+            s.read_exact(&mut len[..1]).map_err(|e| format!("no answer: {e}"))?;
+        }
+        Err(e) => return Err(format!("no answer: {e}")),
+    }
+    s.read_exact(&mut len[1..]).map_err(|e| format!("no answer: {e}"))?;
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_AGENT_MSG {
         return Err("answer too large".into());
@@ -182,9 +199,6 @@ fn run(cli: Cli) -> Result<AgentReply, String> {
             AgentRequest::CreateSession(build_create(a, base.as_ref()))
         }
     };
-    if matches!(req, AgentRequest::CreateSession(_)) {
-        eprintln!("roboport-agent: waiting for the runner (more access needs the approval of the user)");
-    }
     ask(&req)
 }
 

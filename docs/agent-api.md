@@ -32,6 +32,8 @@ Without network or secret options, the helper gets the same access as the sessio
 
 Exit codes: 0 for success, 1 for an error, 2 when roboport or you deny the request.
 
+A request that needs your approval makes `roboport-agent new` wait. After 1.5 seconds, the program tells the agent that it waits for you.
+
 Examples, in the VM:
 
 ```bash
