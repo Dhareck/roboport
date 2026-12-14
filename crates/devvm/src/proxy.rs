@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use roboport_core::config::Network;
+
+use crate::github::{self, Mitm};
 use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -37,12 +39,14 @@ pub const PRESET_REGISTRIES: &[&str] = &[
     "dl-cdn.alpinelinux.org",
 ];
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Policy {
     any: bool,
     exact: HashSet<String>,
     suffixes: Vec<String>,
     ports: Vec<u16>,
+    /// GitHub token swap, when a GitHub token is set
+    pub github: Option<Arc<Mitm>>,
 }
 
 impl Policy {
@@ -242,7 +246,7 @@ async fn deny<S: AsyncWrite + Unpin>(s: &mut S, why: &str) {
     let _ = s.write_all(msg.as_bytes()).await;
 }
 
-async fn handle<S: AsyncRead + AsyncWrite + Unpin>(mut client: S, policy: &Policy, log: &Logger) -> Result<()> {
+async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(mut client: S, policy: &Policy, log: &Logger) -> Result<()> {
     let head = read_head(&mut client).await?;
     let connect_mode = head.method.eq_ignore_ascii_case("CONNECT");
     let (host, port, path) = if connect_mode {
@@ -300,6 +304,14 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(mut client: S, policy: &Polic
                     return Ok(());
                 }
             }
+        }
+        if port == 443
+            && let Some(m) = policy.github.as_ref().filter(|_| github::HOSTS.contains(&host.as_str()))
+        {
+            ev.allowed = true;
+            ev.reason = "GitHub token swap".into();
+            log(ev);
+            return m.serve(client, first, &host, upstream).await;
         }
         upstream.write_all(&first).await?;
     } else {

@@ -590,6 +590,7 @@ impl Runner {
         let vm = if req.isolation == Isolation::DevVm {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
                 dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
+                origin: repo::origin_url(&root),
                 host_root: root,
                 branch: format!("roboport/{}-{sid}", repo::branch_slug(&name)),
             });

@@ -13,6 +13,7 @@ use roboport_proto::Size;
 use roboport_proto::guest::{Exec, GuestToHost, HostToGuest, ProcId};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::github::{self, GithubAuth, Mitm};
 use crate::guest::GuestWriter;
 use crate::proxy::{self, Policy};
 use crate::repo::{self, RepoSetup};
@@ -114,6 +115,21 @@ pub fn guest_env() -> Vec<(String, String)> {
 fn workdir_of(spec: &StartSpec) -> String {
     spec.repo.as_ref().map(|r| r.guest_dir()).unwrap_or_else(|| GUEST_HOME.into())
 }
+
+/// git uses the fake token for github.com; the proxy swaps it
+const GIT_CREDENTIALS: &str = r#"[credential "https://github.com"]
+	helper =
+	helper = "!f() { test \"$1\" = get && echo username=x-access-token && echo password=$GH_TOKEN; }; f"
+"#;
+
+/// System CAs plus the per-VM CA of the token swap
+const TRUST_SCRIPT: &str = r#"set -e
+d=$HOME/.config/roboport
+for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem; do
+  if [ -f "$f" ]; then cat "$f" "$d/ca.pem" > "$d/ca-bundle.pem"; exit 0; fi
+done
+echo "no system CA bundle found" >&2; exit 1
+"#;
 
 /// Starts the VM in the background. Messages sent before it is ready wait in a queue
 pub fn start(spec: StartSpec, events: mpsc::UnboundedSender<VmEvent>) -> Arc<VmHandle> {
@@ -239,7 +255,7 @@ async fn run(
     mut rx: mpsc::UnboundedReceiver<Cmd>,
     events: &mpsc::UnboundedSender<VmEvent>,
 ) -> Result<()> {
-    let policy = Arc::new(Policy::new(&spec.config.network)?);
+    let mut policy = Policy::new(&spec.config.network)?;
     let log_ev = events.clone();
     let log = move |l: &str| {
         let _ = log_ev.send(VmEvent::Log(l.to_string()));
@@ -247,8 +263,11 @@ async fn run(
     std::fs::create_dir_all(&spec.dir)?;
     std::fs::set_permissions(&spec.dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     // Slow host work runs while the VM starts
-    let secret_map = spec.config.secret_env.clone();
-    let secrets = tokio::task::spawn_blocking(move || load_secret_env(&secret_map));
+    let (secret_map, gh_name) = (spec.config.secret_env.clone(), spec.config.github_secret.clone());
+    let secrets = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (env, notes) = load_secret_env(&secret_map)?;
+        Ok((env, notes, secrets::get(&gh_name)?))
+    });
     let repo_prep = spec.repo.clone().map(|r| {
         let dir = spec.dir.clone();
         tokio::spawn(async move { repo::prepare(&r, &dir).await })
@@ -281,6 +300,33 @@ async fn run(
         st = child.wait() => Err(anyhow!("the VM exited at start ({:?}), see {}", st.ok(), spec.dir.join("vmm.log").display())),
     };
     let (mut reader, writer, _version) = connected?;
+    let (mut secret_env, notes, gh_token) = secrets.await??;
+    notes.iter().for_each(|n| log(n));
+    let mut gh_files = Vec::new();
+    if let Some(real) = gh_token {
+        let repos = spec.repo.as_ref().and_then(|r| r.origin.as_deref()).and_then(github::repo_of_url);
+        let mitm = Mitm::new(GithubAuth {
+            real_token: real.trim().to_string(),
+            fake_token: github::fake_token(),
+            repos: repos.iter().cloned().collect(),
+        })?;
+        let fake = mitm.fake_token().to_string();
+        for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
+            secret_env.push((var.into(), fake.clone()));
+        }
+        for var in ["SSL_CERT_FILE", "GIT_SSL_CAINFO", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"] {
+            secret_env.push((var.into(), format!("{GUEST_HOME}/.config/roboport/ca-bundle.pem")));
+        }
+        secret_env.push(("NODE_EXTRA_CA_CERTS".into(), format!("{GUEST_HOME}/.config/roboport/ca.pem")));
+        gh_files.push((format!("{GUEST_HOME}/.config/roboport/ca.pem"), mitm.ca_pem().as_bytes().to_vec()));
+        gh_files.push((format!("{GUEST_HOME}/.config/git/config"), GIT_CREDENTIALS.as_bytes().to_vec()));
+        log(&format!(
+            "GitHub token: the VM has a fake one; pushes allowed to {}",
+            repos.unwrap_or_else(|| "no repo (no GitHub origin)".into())
+        ));
+        policy.github = Some(Arc::new(mitm));
+    }
+    let policy = Arc::new(policy);
     let pending: Arc<Mutex<Pending>> = Arc::default();
 
     let proxy_log: proxy::Logger = {
@@ -347,8 +393,14 @@ async fn run(
         if !skipped.is_empty() {
             log(&format!("not copied into the VM: {}", skipped.join(", ")));
         }
-        for (path, data) in spec.files.iter().chain(&synced) {
+        for (path, data) in spec.files.iter().chain(&synced).chain(&gh_files) {
             link.write_file(path, data).await?;
+        }
+        if !gh_files.is_empty() {
+            let (code, out) = link.run(vec!["/bin/sh".into(), "-c".into(), TRUST_SCRIPT.into()]).await?;
+            if code != 0 {
+                bail!("CA setup failed: {}", String::from_utf8_lossy(&out).trim());
+            }
         }
         if let Some(prep) = repo_prep {
             let prep = prep.await??;
@@ -372,8 +424,6 @@ async fn run(
     if let Err(e) = setup.await {
         log(&format!("{e:#}"));
     }
-    let (secret_env, notes) = secrets.await??;
-    notes.iter().for_each(|n| log(n));
     let _ = events.send(VmEvent::Ready);
 
     while let Some(cmd) = rx.recv().await {

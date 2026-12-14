@@ -32,6 +32,8 @@ pub struct DevVm {
     pub secret_env: BTreeMap<String, String>,
     /// Files and dirs under the host home, copied into the VM home (one way)
     pub sync: Vec<String>,
+    /// Secret with a GitHub token; the VM gets a fake one that the proxy swaps
+    pub github_secret: String,
 }
 
 /// Egress from DevVMs: default deny, only these domains
@@ -78,6 +80,7 @@ impl Default for DevVm {
             ]
             .map(String::from)
             .to_vec(),
+            github_secret: "github".into(),
         }
     }
 }

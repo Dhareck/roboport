@@ -11,6 +11,11 @@ roboport-core.workspace = true
 libc = "0.2"
 sha2 = "0.10"
 serde_json = "1"
+base64 = "0.22"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+webpki-roots = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "process"] }
 
 [dev-dependencies]

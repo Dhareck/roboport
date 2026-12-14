@@ -18,6 +18,20 @@ pub struct RepoSetup {
     pub dir_name: String,
     /// Branch the session works on, in the VM and on the host
     pub branch: String,
+    /// HTTPS URL of the origin remote
+    pub origin: Option<String>,
+}
+
+/// HTTPS URL of the origin remote of a host repo
+pub fn origin_url(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["remote", "get-url", "origin"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    https_url(String::from_utf8_lossy(&out.stdout).trim())
 }
 
 impl RepoSetup {
@@ -122,8 +136,8 @@ pub async fn prepare(r: &RepoSetup, work: &Path) -> Result<Prepared> {
     } else {
         script += &format!("git init -q {d}\ncd {d}\n", d = sq(&dir));
     }
-    if let Some(url) = git_str(root, &["remote", "get-url", "origin"]).await.and_then(|u| https_url(&u)) {
-        script += &format!("git remote add origin {}\n", sq(&url));
+    if let Some(url) = &r.origin {
+        script += &format!("git remote add origin {}\n", sq(url));
     }
     for key in ["user.name", "user.email"] {
         if let Some(v) = git_str(root, &["config", key]).await {
