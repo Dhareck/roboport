@@ -112,8 +112,11 @@ async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn F
          mkfs.ext4 -q -L roboport -d /r /w/rootfs.img {}G",
         cfg.disk_gb
     );
-    podman::run(&["run", "--rm", "--network=none", "-v", &format!("{w}:/w:Z"), &cfg.vmm_image, "sh", "-c", &script], log)
-        .await?;
+    podman::run(
+        &["run", "--rm", "--network=none", "-v", &format!("{w}:/w:Z"), &cfg.vmm_image, "sh", "-c", &script],
+        log,
+    )
+    .await?;
     Ok(())
 }
 
@@ -122,11 +125,8 @@ pub fn session_disk(base: &Path, dest: &Path) -> Result<()> {
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
     }
-    let st = std::process::Command::new("cp")
-        .args(["--reflink=auto", "--sparse=always"])
-        .arg(base)
-        .arg(dest)
-        .status()?;
+    let st =
+        std::process::Command::new("cp").args(["--reflink=auto", "--sparse=always"]).arg(base).arg(dest).status()?;
     if !st.success() {
         bail!("copy of the VM disk failed");
     }

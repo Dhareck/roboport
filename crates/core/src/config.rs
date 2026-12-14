@@ -27,6 +27,24 @@ pub struct DevVm {
     pub disk_gb: u32,
     pub vmm_image: String,
     pub guest_image: String,
+    pub network: Network,
+}
+
+/// Egress from DevVMs: default deny, only these domains
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    /// Named domain lists: "agent", "github", "registries", "full" (any public host)
+    pub presets: Vec<String>,
+    /// Extra domains; "*.example.com" also allows subdomains
+    pub allow: Vec<String>,
+    pub ports: Vec<u16>,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self { presets: vec!["agent".into(), "github".into()], allow: Vec::new(), ports: vec![443, 80] }
+    }
 }
 
 pub const DEFAULT_DEVVM_SETUP: &str = r#"apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client
@@ -43,6 +61,7 @@ impl Default for DevVm {
             disk_gb: 8,
             vmm_image: "localhost/roboport-vmm:dev".into(),
             guest_image: "localhost/roboport-guest:dev".into(),
+            network: Network::default(),
         }
     }
 }
@@ -142,11 +161,7 @@ impl Config {
     }
 
     pub fn shell(&self) -> String {
-        self.runner
-            .shell
-            .clone()
-            .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/sh".into())
+        self.runner.shell.clone().or_else(|| std::env::var("SHELL").ok()).unwrap_or_else(|| "/bin/sh".into())
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -20,7 +20,6 @@ use roboport_proto::{FrameDecoder, PROTOCOL_VERSION, Size, encode};
 
 const AGENT_UID: u32 = 1000;
 const AGENT_HOME: &str = "/home/agent";
-const HOST_CID: u32 = 2;
 
 fn log(msg: &str) {
     eprintln!("roboport-guest: {msg}");
@@ -122,9 +121,8 @@ fn vsock_listen(port: u32) -> std::io::Result<OwnedFd> {
 
 fn vsock_accept(listener: &OwnedFd) -> std::io::Result<File> {
     // SAFETY: accept on a listening socket, peer address not needed
-    let fd = unsafe {
-        libc::accept4(listener.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC)
-    };
+    let fd =
+        unsafe { libc::accept4(listener.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_CLOEXEC) };
     if fd < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -132,24 +130,7 @@ fn vsock_accept(listener: &OwnedFd) -> std::io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn vsock_connect(cid: u32, port: u32) -> std::io::Result<File> {
-    // SAFETY: standard socket/connect with a correct address size
-    unsafe {
-        let fd = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let file = File::from_raw_fd(fd);
-        let addr = vsock_addr(cid, port);
-        let len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
-        if libc::connect(fd, (&addr as *const libc::sockaddr_vm).cast(), len) != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(file)
-    }
-}
-
-// ---- egress: guest 127.0.0.1:3128 -> host proxy over vsock ----
+// ---- egress: guest 127.0.0.1:3128 -> runner, which dials back over vsock ----
 
 fn pipe(mut from: impl Read, mut to: impl Write) {
     let mut buf = [0u8; 32 * 1024];
@@ -165,21 +146,67 @@ fn pipe(mut from: impl Read, mut to: impl Write) {
     }
 }
 
-fn proxy_forwarder() {
-    let listener = match TcpListener::bind(("127.0.0.1", PROXY_PORT as u16)) {
+fn random_id() -> u64 {
+    let mut b = [0u8; 8];
+    // SAFETY: valid buffer and length
+    unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), 0) };
+    u64::from_ne_bytes(b)
+}
+
+type Pending = Arc<Mutex<HashMap<u64, TcpStream>>>;
+type Control = Arc<Mutex<Option<Sender<GuestToHost>>>>;
+
+fn proxy_listener(pending: Pending, control: Control) {
+    let listener = match TcpListener::bind(("127.0.0.1", PROXY_PORT)) {
         Ok(l) => l,
         Err(e) => return log(&format!("proxy listen: {e}")),
     };
     for stream in listener.incoming().flatten() {
+        let id = random_id();
+        let Some(tx) = control.lock().unwrap().clone() else {
+            continue;
+        };
+        pending.lock().unwrap().insert(id, stream);
+        if tx.send(GuestToHost::ProxyOpen { id }).is_err() {
+            pending.lock().unwrap().remove(&id);
+            continue;
+        }
+        // Drop the client if the runner does not dial back in time
+        let pending = Arc::clone(&pending);
         std::thread::spawn(move || {
-            let Ok(host) = vsock_connect(HOST_CID, PROXY_PORT) else { return };
-            let (Ok(s2), Ok(h2)) = (stream.try_clone(), host.try_clone()) else { return };
+            std::thread::sleep(Duration::from_secs(10));
+            pending.lock().unwrap().remove(&id);
+        });
+    }
+}
+
+fn proxy_pickup(pending: Pending) {
+    let listener = match vsock_listen(GUEST_PROXY_PORT) {
+        Ok(l) => l,
+        Err(e) => return log(&format!("proxy vsock listen: {e}")),
+    };
+    loop {
+        let Ok(mut host) = vsock_accept(&listener) else {
+            continue;
+        };
+        let pending = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let mut id = [0u8; 8];
+            if host.read_exact(&mut id).is_err() {
+                return;
+            }
+            let Some(client) = pending.lock().unwrap().remove(&u64::from_le_bytes(id)) else {
+                return;
+            };
+            let (Ok(c2), Ok(h2)) = (client.try_clone(), host.try_clone()) else {
+                return;
+            };
             let t = std::thread::spawn(move || {
-                pipe(&stream, &host);
-                let _ = stream.shutdown(std::net::Shutdown::Read);
+                pipe(&client, &host);
+                let _ = client.shutdown(std::net::Shutdown::Read);
             });
-            pipe(&h2, &s2);
-            let _ = s2.shutdown(std::net::Shutdown::Write);
+            pipe(&h2, &c2);
+            let _ = c2.shutdown(std::net::Shutdown::Write);
             let _ = t.join();
         });
     }
@@ -245,9 +272,7 @@ fn exec(state: &Shared, out: &Sender<GuestToHost>, e: Exec) -> std::io::Result<(
             if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            if libc::setgroups(0, std::ptr::null()) != 0
-                || libc::setgid(AGENT_UID) != 0
-                || libc::setuid(AGENT_UID) != 0
+            if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(AGENT_UID) != 0 || libc::setuid(AGENT_UID) != 0
             {
                 return Err(std::io::Error::last_os_error());
             }
@@ -294,7 +319,8 @@ fn exec(state: &Shared, out: &Sender<GuestToHost>, e: Exec) -> std::io::Result<(
 /// Only plain paths inside the agent home
 fn safe_home_path(path: &str) -> Option<&Path> {
     let p = Path::new(path);
-    let inside = p.starts_with(AGENT_HOME) && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    let inside =
+        p.starts_with(AGENT_HOME) && p.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
     inside.then_some(p)
 }
 
@@ -353,7 +379,7 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
     }
 }
 
-fn serve(state: &Shared, conn: File) {
+fn serve(state: &Shared, control: &Control, conn: File) {
     let (tx, rx) = channel::<GuestToHost>();
     let mut writer = match conn.try_clone() {
         Ok(w) => w,
@@ -367,6 +393,7 @@ fn serve(state: &Shared, conn: File) {
         }
     });
     let _ = tx.send(GuestToHost::Ready { version: PROTOCOL_VERSION });
+    *control.lock().unwrap() = Some(tx.clone());
     let mut reader = conn;
     let mut dec = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
@@ -387,6 +414,7 @@ fn serve(state: &Shared, conn: File) {
             }
         }
     }
+    *control.lock().unwrap() = None;
     drop(tx);
     let _ = writer_thread.join();
 }
@@ -401,7 +429,13 @@ fn main() {
         let s = Arc::clone(&state);
         std::thread::spawn(move || reaper(s));
     }
-    std::thread::spawn(proxy_forwarder);
+    let control: Control = Arc::default();
+    let pending: Pending = Arc::default();
+    {
+        let (p, c) = (Arc::clone(&pending), Arc::clone(&control));
+        std::thread::spawn(move || proxy_listener(p, c));
+        std::thread::spawn(move || proxy_pickup(pending));
+    }
     let listener = match vsock_listen(GUEST_PORT) {
         Ok(l) => l,
         Err(e) => {
@@ -416,7 +450,7 @@ fn main() {
     // One runner connection at a time; processes survive a reconnect
     loop {
         match vsock_accept(&listener) {
-            Ok(conn) => serve(&state, conn),
+            Ok(conn) => serve(&state, &control, conn),
             Err(e) => {
                 log(&format!("accept: {e}"));
                 std::thread::sleep(Duration::from_millis(100));

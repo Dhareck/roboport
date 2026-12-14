@@ -19,18 +19,26 @@ pub struct GuestWriter {
     inner: OwnedWriteHalf,
 }
 
-/// Cloud Hypervisor handshake: "CONNECT <port>\n" -> "OK <port>\n"
-async fn connect_once(socket: &Path) -> Result<(GuestReader, GuestWriter)> {
-    let stream = UnixStream::connect(socket).await?;
-    let (r, mut w) = stream.into_split();
-    w.write_all(format!("CONNECT {GUEST_PORT}\n").as_bytes()).await?;
-    let mut r = BufReader::new(r);
+/// Opens a stream to a guest vsock port. Cloud Hypervisor handshake: "CONNECT <port>\n" -> "OK <port>\n"
+pub async fn dial(socket: &Path, port: u32) -> Result<BufReader<UnixStream>> {
+    let mut stream = BufReader::new(UnixStream::connect(socket).await?);
+    stream.get_mut().write_all(format!("CONNECT {port}\n").as_bytes()).await?;
     let mut line = String::new();
-    r.read_line(&mut line).await?;
+    stream.read_line(&mut line).await?;
     if !line.starts_with("OK ") {
         bail!("vsock handshake failed: {line:?}");
     }
-    Ok((GuestReader { inner: r, dec: FrameDecoder::new() }, GuestWriter { inner: w }))
+    Ok(stream)
+}
+
+async fn connect_once(socket: &Path) -> Result<(GuestReader, GuestWriter)> {
+    let stream = dial(socket, GUEST_PORT).await?;
+    // The BufReader may hold bytes after the handshake line, so keep it on the read side
+    let buffered = stream.buffer().to_vec();
+    let (r, w) = stream.into_inner().into_split();
+    let mut dec = FrameDecoder::new();
+    dec.push(&buffered);
+    Ok((GuestReader { inner: BufReader::new(r), dec }, GuestWriter { inner: w }))
 }
 
 /// Retries until the guest agent listens, then waits for its Ready message
