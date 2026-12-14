@@ -98,4 +98,4 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 ## Limits
 
 - The agent can read its own Claude token. It can send it only to allowed domains. Keep the allowlist small.
-- Mount mode (your folder shared live into the VM) is not built.
+- No mount mode (your folder shared live into the VM): the VM could plant `.git` or other files that run code on the host. Use clone mode and `roboport fetch`. A read-only view from the VM to the host is a possible later option.
