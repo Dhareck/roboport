@@ -131,6 +131,6 @@
     <circle cx="216" cy="516" r="4" class="dot"/>
     <path d="M 216 516 L 216 552 L 770 552 L 782 500" class="lead"/>
     <text x="790" y="496" class="lbl">Sidebar footer</text>
-    <text x="790" y="514" class="sub">messages, or the menu key</text>
+    <text x="790" y="514" class="sub">messages, or the roboport name</text>
   </g>
 </svg>

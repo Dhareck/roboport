@@ -349,14 +349,17 @@ fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
     }
 }
 
-/// Last sidebar row: the latest message, or the menu key
+/// Last sidebar row: the latest message, or the roboport name
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
     let line = match &app.message {
-        Some((m, _)) => Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(ACCENT)),
-        None => Span::styled(format!(" {} menu", app.prefix.label()), Style::new().fg(DIM)),
+        Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(ACCENT))),
+        None => Line::from(vec![
+            Span::styled(" ◈ ", Style::new().fg(ACCENT)),
+            Span::styled("roboport", Style::new().fg(DIM).add_modifier(Modifier::BOLD)),
+        ]),
     };
-    f.render_widget(Paragraph::new(Line::from(line)), area);
+    f.render_widget(Paragraph::new(line), area);
 }
 
 fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {

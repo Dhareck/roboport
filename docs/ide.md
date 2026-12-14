@@ -9,7 +9,7 @@ After you close the IDE, all sessions continue to run in the runner.
 - **Sidebar** (left): projects, and the sessions of each project, with a status icon
 - **Tab bar** (top right): the tabs of the active session, each with a status icon
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
-- **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the menu key
+- **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the roboport name
 
 The sidebar:
 - groups sessions by project, which is the name of the git repository of the session folder
