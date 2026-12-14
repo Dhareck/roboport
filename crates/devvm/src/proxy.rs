@@ -289,11 +289,13 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(mut client: S, policy:
     } else {
         let mut out = format!("{} {} {}\r\n", head.method, path, head.version);
         for (k, v) in &head.headers {
-            if !k.to_ascii_lowercase().starts_with("proxy-") {
+            let k_low = k.to_ascii_lowercase();
+            if !k_low.starts_with("proxy-") && k_low != "connection" && k_low != "keep-alive" {
                 out.push_str(&format!("{k}: {v}\r\n"));
             }
         }
-        out.push_str("\r\n");
+        // Only this request was checked, so the server must not take more on this connection
+        out.push_str("Connection: close\r\n\r\n");
         upstream.write_all(out.as_bytes()).await?;
         upstream.write_all(&head.rest).await?;
     }
