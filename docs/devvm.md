@@ -207,6 +207,13 @@ flowchart TD
 
 The runner log `~/.local/state/roboport/runner.log` shows each allowed and blocked request.
 
+The log can show a blocked request to `downloads.claude.ai`.
+Claude Code uses that domain for updates, the official plugin marketplace and a model catalog.
+Claude works in the VM without that domain, so roboport keeps the domain blocked:
+- The domain gives the VM new code, for example plugins
+- DevVMs disable the Claude updates, because the VM image installs Claude
+- To use plugins from the official marketplace in a DevVM, add `"downloads.claude.ai"` to `allow`
+
 ## Change the VM image
 The default image is Alpine with bash, git, curl, ripgrep and Claude Code.
 To add tools, change `setup` in the [configuration](config.md#devvm), for example:
