@@ -284,6 +284,8 @@ fn agent_listener(state: Shared, control: Control) {
 struct Proc {
     pid: i32,
     master: File,
+    /// Input for the program; a thread writes it, so a full PTY never blocks the link
+    input: Sender<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -353,8 +355,17 @@ fn exec(state: &Shared, out: &Sender<GuestToHost>, e: Exec) -> std::io::Result<(
     let child = cmd.spawn()?;
     let pid = child.id() as i32;
     let reader = master.try_clone()?;
-    st.procs.insert(e.id, Proc { pid, master });
+    let mut writer = master.try_clone()?;
+    let (input, input_rx) = channel::<Vec<u8>>();
+    st.procs.insert(e.id, Proc { pid, master, input });
     drop(st);
+    std::thread::spawn(move || {
+        for data in input_rx {
+            if writer.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
 
     let (state, out, id) = (Arc::clone(state), out.clone(), e.id);
     std::thread::spawn(move || {
@@ -465,9 +476,8 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
             }
         }
         HostToGuest::Input { id, data } => {
-            let st = state.lock().unwrap();
-            if let Some(p) = st.procs.get(&id) {
-                let _ = (&p.master).write_all(&data);
+            if let Some(p) = state.lock().unwrap().procs.get(&id) {
+                let _ = p.input.send(data);
             }
         }
         HostToGuest::Resize { id, size } => {
