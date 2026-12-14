@@ -1,0 +1,153 @@
+//! TOML config at `~/.config/roboport/config.toml`
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub ui: Ui,
+    pub runner: Runner,
+    pub harness: BTreeMap<String, Harness>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ui {
+    /// Prefix key, e.g. "ctrl+space", "ctrl+b"
+    pub prefix: String,
+    pub sidebar: bool,
+    pub sidebar_width: u16,
+    /// Sessions idle for longer than this many seconds collapse under "N more..."
+    pub collapse_idle_after: u64,
+    /// Desktop notifications when an agent waits for input
+    pub notifications: bool,
+    pub mouse: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Runner {
+    /// Default: $SHELL
+    pub shell: Option<String>,
+    pub scrollback: usize,
+    /// Keep panes of non-shell commands open after the command exits
+    pub keep_exited: bool,
+    /// Allow OSC 52 clipboard writes from naked sessions
+    pub clipboard_write: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    pub command: Vec<String>,
+    /// Append the first prompt as the last argument
+    #[serde(default = "yes")]
+    pub prompt_arg: bool,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Ui {
+    fn default() -> Self {
+        Self {
+            prefix: "ctrl+space".into(),
+            sidebar: true,
+            sidebar_width: 30,
+            collapse_idle_after: 3600,
+            notifications: true,
+            mouse: true,
+        }
+    }
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self { shell: None, scrollback: 10_000, keep_exited: true, clipboard_write: true }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut harness = BTreeMap::new();
+        harness.insert(
+            "claude".into(),
+            Harness { command: vec!["claude".into()], prompt_arg: true, env: BTreeMap::new() },
+        );
+        Self { ui: Ui::default(), runner: Runner::default(), harness }
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<Self> {
+        Self::load_from(&crate::paths::config_file())
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
+        };
+        Self::parse(&text).with_context(|| format!("parse {}", path.display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut cfg: Config = toml::from_str(text)?;
+        // Built-in harnesses stay available unless the user overrides them
+        for (name, h) in Config::default().harness {
+            cfg.harness.entry(name).or_insert(h);
+        }
+        Ok(cfg)
+    }
+
+    pub fn shell(&self) -> String {
+        self.runner
+            .shell
+            .clone()
+            .or_else(|| std::env::var("SHELL").ok())
+            .unwrap_or_else(|| "/bin/sh".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_config_has_defaults() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.ui.prefix, "ctrl+space");
+        assert!(c.harness.contains_key("claude"));
+    }
+
+    #[test]
+    fn user_harness_merges_with_builtins() {
+        let c = Config::parse(
+            r#"
+            [ui]
+            prefix = "ctrl+b"
+            [harness.qwen]
+            command = ["qwen-code"]
+            env = { FOO = "1" }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(c.ui.prefix, "ctrl+b");
+        assert!(c.harness.contains_key("claude"));
+        assert_eq!(c.harness["qwen"].env["FOO"], "1");
+        assert!(c.harness["qwen"].prompt_arg);
+    }
+
+    #[test]
+    fn unknown_keys_are_errors() {
+        assert!(Config::parse("[ui]\nprefixx = 1").is_err());
+    }
+}

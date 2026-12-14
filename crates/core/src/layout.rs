@@ -1,0 +1,222 @@
+//! Pane layout tree math. A split leaves a 1-cell separator between its children
+
+use roboport_proto::{Layout, PaneId, SplitDir};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
+impl Rect {
+    pub const fn new(x: u16, y: u16, w: u16, h: u16) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(&self, x: u16, y: u16) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    fn center2(&self) -> (i32, i32) {
+        (2 * self.x as i32 + self.w as i32, 2 * self.y as i32 + self.h as i32)
+    }
+}
+
+/// A separator line between two split children
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Separator {
+    pub x: u16,
+    pub y: u16,
+    pub len: u16,
+    /// Vertical line (between left and right children)
+    pub vertical: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+fn share(avail: u16, ratio: u16) -> u16 {
+    let a = ((avail as u32 * ratio as u32) / 1000) as u16;
+    if avail >= 2 { a.clamp(1, avail - 1) } else { a.min(avail) }
+}
+
+fn split_area(dir: SplitDir, ratio: u16, area: Rect) -> (Rect, Rect, Separator) {
+    match dir {
+        SplitDir::Horizontal => {
+            let avail = area.w.saturating_sub(1);
+            let a = share(avail, ratio);
+            let b = avail - a;
+            (
+                Rect::new(area.x, area.y, a, area.h),
+                Rect::new(area.x + a + 1, area.y, b, area.h),
+                Separator { x: area.x + a, y: area.y, len: area.h, vertical: true },
+            )
+        }
+        SplitDir::Vertical => {
+            let avail = area.h.saturating_sub(1);
+            let a = share(avail, ratio);
+            let b = avail - a;
+            (
+                Rect::new(area.x, area.y, area.w, a),
+                Rect::new(area.x, area.y + a + 1, area.w, b),
+                Separator { x: area.x, y: area.y + a, len: area.w, vertical: false },
+            )
+        }
+    }
+}
+
+pub fn rects(layout: &Layout, area: Rect) -> Vec<(PaneId, Rect)> {
+    let mut out = Vec::new();
+    walk(layout, area, &mut |l, r| {
+        if let Layout::Pane(id) = l {
+            out.push((*id, r));
+        }
+    });
+    out
+}
+
+pub fn separators(layout: &Layout, area: Rect) -> Vec<Separator> {
+    let mut out = Vec::new();
+    collect_seps(layout, area, &mut out);
+    out
+}
+
+fn collect_seps(layout: &Layout, area: Rect, out: &mut Vec<Separator>) {
+    if let Layout::Split { dir, ratio, first, second } = layout {
+        let (a, b, sep) = split_area(*dir, *ratio, area);
+        out.push(sep);
+        collect_seps(first, a, out);
+        collect_seps(second, b, out);
+    }
+}
+
+fn walk(layout: &Layout, area: Rect, f: &mut impl FnMut(&Layout, Rect)) {
+    f(layout, area);
+    if let Layout::Split { dir, ratio, first, second } = layout {
+        let (a, b, _) = split_area(*dir, *ratio, area);
+        walk(first, a, f);
+        walk(second, b, f);
+    }
+}
+
+pub fn panes(layout: &Layout) -> Vec<PaneId> {
+    match layout {
+        Layout::Pane(id) => vec![*id],
+        Layout::Split { first, second, .. } => {
+            let mut v = panes(first);
+            v.extend(panes(second));
+            v
+        }
+    }
+}
+
+/// Replace `target` with a split of `target` and `new`
+pub fn split(layout: &mut Layout, target: PaneId, dir: SplitDir, new: PaneId) -> bool {
+    match layout {
+        Layout::Pane(id) if *id == target => {
+            *layout = Layout::Split {
+                dir,
+                ratio: 500,
+                first: Box::new(Layout::Pane(target)),
+                second: Box::new(Layout::Pane(new)),
+            };
+            true
+        }
+        Layout::Pane(_) => false,
+        Layout::Split { first, second, .. } => {
+            split(first, target, dir, new) || split(second, target, dir, new)
+        }
+    }
+}
+
+/// Remove a pane. Returns None when the layout becomes empty
+pub fn remove(layout: Layout, target: PaneId) -> Option<Layout> {
+    match layout {
+        Layout::Pane(id) if id == target => None,
+        Layout::Pane(_) => Some(layout),
+        Layout::Split { dir, ratio, first, second } => {
+            match (remove(*first, target), remove(*second, target)) {
+                (Some(a), Some(b)) => {
+                    Some(Layout::Split { dir, ratio, first: Box::new(a), second: Box::new(b) })
+                }
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+/// Closest pane in a direction, by distance between centers
+pub fn neighbor(rects: &[(PaneId, Rect)], from: PaneId, dir: Direction) -> Option<PaneId> {
+    let (_, cur) = rects.iter().find(|(id, _)| *id == from)?;
+    let (cx, cy) = cur.center2();
+    rects
+        .iter()
+        .filter(|(id, r)| {
+            *id != from
+                && match dir {
+                    Direction::Left => r.x + r.w <= cur.x,
+                    Direction::Right => r.x >= cur.x + cur.w,
+                    Direction::Up => r.y + r.h <= cur.y,
+                    Direction::Down => r.y >= cur.y + cur.h,
+                }
+        })
+        .min_by_key(|(_, r)| {
+            let (x, y) = r.center2();
+            let (main, cross) = match dir {
+                Direction::Left | Direction::Right => ((x - cx).abs(), (y - cy).abs()),
+                Direction::Up | Direction::Down => ((y - cy).abs(), (x - cx).abs()),
+            };
+            // Prefer panes that overlap on the cross axis
+            main + 2 * cross
+        })
+        .map(|(id, _)| *id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_pane_fills_area() {
+        let l = Layout::Pane(1);
+        assert_eq!(rects(&l, Rect::new(0, 0, 80, 24)), vec![(1, Rect::new(0, 0, 80, 24))]);
+        assert!(separators(&l, Rect::new(0, 0, 80, 24)).is_empty());
+    }
+
+    #[test]
+    fn split_and_remove() {
+        let mut l = Layout::Pane(1);
+        assert!(split(&mut l, 1, SplitDir::Horizontal, 2));
+        assert!(split(&mut l, 2, SplitDir::Vertical, 3));
+        let r = rects(&l, Rect::new(0, 0, 81, 25));
+        assert_eq!(r[0], (1, Rect::new(0, 0, 40, 25)));
+        assert_eq!(r[1], (2, Rect::new(41, 0, 40, 12)));
+        assert_eq!(r[2], (3, Rect::new(41, 13, 40, 12)));
+        assert_eq!(neighbor(&r, 1, Direction::Right), Some(2));
+        assert_eq!(neighbor(&r, 3, Direction::Up), Some(2));
+        assert_eq!(neighbor(&r, 1, Direction::Left), None);
+        let l = remove(l, 2).unwrap();
+        assert_eq!(panes(&l), vec![1, 3]);
+        let l = remove(l, 1).unwrap();
+        assert_eq!(l, Layout::Pane(3));
+        assert_eq!(remove(l, 3), None);
+    }
+
+    #[test]
+    fn tiny_area_does_not_panic() {
+        let mut l = Layout::Pane(1);
+        split(&mut l, 1, SplitDir::Horizontal, 2);
+        for w in 0..4 {
+            let _ = rects(&l, Rect::new(0, 0, w, w));
+        }
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "roboport-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+roboport-proto.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+anyhow = "1"
+libc = "0.2"
