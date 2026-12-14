@@ -227,7 +227,10 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
                 };
                 let edited = tokio::task::block_in_place(|| edit_in_editor(&text));
                 guard.resume()?;
-                terminal.clear()?;
+                // Terminal::clear asks for the cursor position, and the reply can get lost after the editor
+                execute!(stdout(), terminal::Clear(terminal::ClearType::All))?;
+                // An empty frame makes the next draw write every cell
+                terminal.draw(|_| {})?;
                 events = EventStream::new();
                 match edited {
                     Ok(t) => {
