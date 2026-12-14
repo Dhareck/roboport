@@ -179,8 +179,10 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 
 ## Links
 A program can show links (OSC 8), for example `ls --hyperlink` or links in Claude output.
-roboport sends a link to your terminal only if the link starts with `http://`, `https://` or `mailto:`.
-If you point at a link, your terminal shows the real address, so check the address before you open the link.
+
+- roboport sends a link to your terminal only if the link starts with `http://`, `https://` or `mailto:`
+- If you point at a link, your terminal shows the real address, so check the address before you open the link
+- To open a link, push `ctrl` and click the link; roboport opens the link with `xdg-open`
 
 ## Clipboard
 A program in a naked session can copy text to your clipboard (OSC 52).

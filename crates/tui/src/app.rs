@@ -800,6 +800,27 @@ impl App {
         self.focus = Focus::Panes;
     }
 
+    fn link_at(&self, pane: PaneId, col: u16, row: u16) -> Option<String> {
+        self.screens.get(&pane)?.lines.get(row as usize)?.get(col as usize)?.link.clone()
+    }
+
+    fn open_link(&mut self, url: &str) {
+        let lower = url.to_ascii_lowercase();
+        if !["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s)) || url.chars().any(char::is_control) {
+            return;
+        }
+        // The runner only passes http, https and mailto links; the URL goes as one argument, never through a shell
+        let ok = std::process::Command::new("xdg-open")
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|mut c| std::thread::spawn(move || c.wait()))
+            .is_ok();
+        self.say(if ok { format!("opened {url}") } else { "xdg-open failed".into() });
+    }
+
     fn on_mouse(&mut self, m: CME) {
         if self.overlay.is_some() {
             return;
@@ -853,7 +874,18 @@ impl App {
                     self.focus = Focus::Panes;
                     self.focus_pane(pane);
                 }
-                let ev = MouseEvent { kind, col: m.column - rect.x, row: m.row - rect.y, mods };
+                let (col, row) = (m.column - rect.x, m.row - rect.y);
+                // ctrl+click on a link opens the link; the mouse capture stops the terminal from doing it
+                if m.modifiers.contains(CM::CONTROL)
+                    && matches!(m.kind, MouseEventKind::Down(CMB::Left) | MouseEventKind::Up(CMB::Left))
+                    && let Some(url) = self.link_at(pane, col, row)
+                {
+                    if matches!(m.kind, MouseEventKind::Down(_)) {
+                        self.open_link(&url);
+                    }
+                    return;
+                }
+                let ev = MouseEvent { kind, col, row, mods };
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
             None => {}
