@@ -30,6 +30,8 @@ pub struct DevVm {
     pub network: Network,
     /// Env var in the VM -> name of a secret from `roboport secret set`
     pub secret_env: BTreeMap<String, String>,
+    /// Files and dirs under the host home, copied into the VM home (one way)
+    pub sync: Vec<String>,
 }
 
 /// Egress from DevVMs: default deny, only these domains
@@ -65,6 +67,17 @@ impl Default for DevVm {
             guest_image: "localhost/roboport-guest:dev".into(),
             network: Network::default(),
             secret_env: [("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "claude".to_string())].into(),
+            sync: [
+                ".claude/settings.json",
+                ".claude/CLAUDE.md",
+                ".claude/agents",
+                ".claude/skills",
+                ".claude/commands",
+                ".bashrc",
+                ".inputrc",
+            ]
+            .map(String::from)
+            .to_vec(),
         }
     }
 }

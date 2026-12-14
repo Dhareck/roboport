@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::guest::GuestWriter;
 use crate::proxy::{self, Policy};
 use crate::repo::{self, RepoSetup};
-use crate::{guest, image, podman};
+use crate::{guest, image, podman, sync};
 
 /// Label that marks containers of one runner, for cleanup after a crash
 pub const LABEL: &str = "roboport.runner";
@@ -111,10 +111,14 @@ pub fn guest_env() -> Vec<(String, String)> {
     .collect()
 }
 
+fn workdir_of(spec: &StartSpec) -> String {
+    spec.repo.as_ref().map(|r| r.guest_dir()).unwrap_or_else(|| GUEST_HOME.into())
+}
+
 /// Starts the VM in the background. Messages sent before it is ready wait in a queue
 pub fn start(spec: StartSpec, events: mpsc::UnboundedSender<VmEvent>) -> Arc<VmHandle> {
     let (tx, rx) = mpsc::unbounded_channel();
-    let workdir = spec.repo.as_ref().map(|r| r.guest_dir()).unwrap_or_else(|| GUEST_HOME.into());
+    let workdir = workdir_of(&spec);
     let handle =
         Arc::new(VmHandle { name: spec.name.clone(), workdir, repo: spec.repo.clone(), dir: spec.dir.clone(), tx });
     tokio::spawn(async move {
@@ -249,6 +253,15 @@ async fn run(
         let dir = spec.dir.clone();
         tokio::spawn(async move { repo::prepare(&r, &dir).await })
     });
+    let sync_files = {
+        let (list, workdir) = (spec.config.sync.clone(), workdir_of(&spec));
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
+            let (mut files, skipped) = sync::collect(&list, &home);
+            files.push(sync::claude_state(&home, &workdir)?);
+            Ok((files, skipped))
+        })
+    };
     let base = image::ensure_rootfs(&spec.config, &log).await?;
     image::session_disk(&base, &spec.dir.join("rootfs.img"))?;
 
@@ -330,7 +343,11 @@ async fn run(
 
     let mut link = Link { writer, pending: Arc::clone(&pending), next: 0 };
     let setup = async {
-        for (path, data) in &spec.files {
+        let (synced, skipped) = sync_files.await??;
+        if !skipped.is_empty() {
+            log(&format!("not copied into the VM: {}", skipped.join(", ")));
+        }
+        for (path, data) in spec.files.iter().chain(&synced) {
             link.write_file(path, data).await?;
         }
         if let Some(prep) = repo_prep {

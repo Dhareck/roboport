@@ -1,0 +1,120 @@
+//! One-way copy of agent config from the host home into the VM. Nothing comes back
+
+use std::path::{Component, Path};
+
+use anyhow::Result;
+
+use crate::vm::GUEST_HOME;
+
+const MAX_FILE: u64 = 10 * 1024 * 1024;
+const MAX_TOTAL: u64 = 100 * 1024 * 1024;
+const MAX_FILES: usize = 5000;
+
+/// Names that must never leave the host
+fn forbidden(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("credential")
+        || n.contains("secret")
+        || n == ".claude.json"
+        || n.ends_with(".pem")
+        || n.ends_with(".key")
+}
+
+fn relative_ok(rel: &str) -> bool {
+    let p = Path::new(rel);
+    !rel.is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+struct Collector {
+    files: Vec<(String, Vec<u8>)>,
+    total: u64,
+    skipped: Vec<String>,
+}
+
+impl Collector {
+    fn add(&mut self, host: &Path, rel: &Path, depth: usize) {
+        let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if forbidden(&name) || self.files.len() >= MAX_FILES {
+            self.skipped.push(rel.display().to_string());
+            return;
+        }
+        // Follows symlinks: dotfile managers link files into the home
+        let Ok(meta) = std::fs::metadata(host) else { return };
+        if meta.is_dir() {
+            if depth > 8 {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(host) else { return };
+            for e in entries.flatten() {
+                self.add(&e.path(), &rel.join(e.file_name()), depth + 1);
+            }
+        } else if meta.is_file() {
+            if meta.len() > MAX_FILE || self.total + meta.len() > MAX_TOTAL {
+                self.skipped.push(rel.display().to_string());
+                return;
+            }
+            if let Ok(data) = std::fs::read(host) {
+                self.total += data.len() as u64;
+                self.files.push((format!("{GUEST_HOME}/{}", rel.display()), data));
+            }
+        }
+    }
+}
+
+/// Files for the VM, and the entries that were skipped
+pub fn collect(list: &[String], host_home: &Path) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let mut c = Collector { files: Vec::new(), total: 0, skipped: Vec::new() };
+    for rel in list {
+        let rel = rel.trim_start_matches("~/");
+        if !relative_ok(rel) {
+            c.skipped.push(rel.to_string());
+            continue;
+        }
+        c.add(&host_home.join(rel), Path::new(rel), 0);
+    }
+    (c.files, c.skipped)
+}
+
+/// Minimal `~/.claude.json`: onboarding done, the work dir trusted, the host theme
+pub fn claude_state(host_home: &Path, workdir: &str) -> Result<(String, Vec<u8>)> {
+    let theme = std::fs::read(host_home.join(".claude.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("theme").and_then(|t| t.as_str()).map(String::from));
+    let mut state = serde_json::json!({
+        "hasCompletedOnboarding": true,
+        "projects": { workdir: { "hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true } },
+    });
+    if let Some(t) = theme {
+        state["theme"] = serde_json::Value::String(t);
+    }
+    Ok((format!("{GUEST_HOME}/.claude.json"), serde_json::to_vec_pretty(&state)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_copies_credentials() {
+        let home = std::env::temp_dir().join(format!("roboport-sync-test-{}", std::process::id()));
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(claude.join("agents")).unwrap();
+        std::fs::write(claude.join("settings.json"), "{}").unwrap();
+        std::fs::write(claude.join(".credentials.json"), "TOKEN").unwrap();
+        std::fs::write(claude.join("agents/a.md"), "agent").unwrap();
+        std::fs::write(home.join(".claude.json"), r#"{"theme":"dark","oauthAccount":{"x":1}}"#).unwrap();
+        let list = vec![".claude".to_string(), "../etc/passwd".to_string(), ".claude.json".to_string()];
+        let (files, skipped) = collect(&list, &home);
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains(&"/home/agent/.claude/settings.json"));
+        assert!(paths.contains(&"/home/agent/.claude/agents/a.md"));
+        assert!(!paths.iter().any(|p| p.contains("credentials") || p.ends_with(".claude.json")));
+        assert!(skipped.iter().any(|s| s.contains("credentials")));
+        assert!(skipped.iter().any(|s| s.contains("passwd")));
+        let (_, state) = claude_state(&home, "/home/agent/proj").unwrap();
+        let s = String::from_utf8(state).unwrap();
+        assert!(s.contains("\"theme\": \"dark\"") && !s.contains("oauthAccount"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+}

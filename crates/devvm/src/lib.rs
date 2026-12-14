@@ -5,4 +5,5 @@ pub mod image;
 pub mod podman;
 pub mod proxy;
 pub mod repo;
+pub mod sync;
 pub mod vm;
