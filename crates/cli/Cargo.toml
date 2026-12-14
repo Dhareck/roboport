@@ -1,0 +1,20 @@
+[package]
+name = "roboport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "roboport"
+path = "src/main.rs"
+
+[dependencies]
+roboport-proto.workspace = true
+roboport-core.workspace = true
+roboport-runner.workspace = true
+roboport-tui.workspace = true
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

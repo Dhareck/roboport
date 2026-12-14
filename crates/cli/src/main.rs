@@ -1,0 +1,349 @@
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use roboport_core::config::Config;
+use roboport_proto::*;
+use roboport_runner::conn::{self, Connection};
+use roboport_tui::{Options, Outcome};
+
+/// A multiplexer for coding agents
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start a new session and attach to it
+    New {
+        /// First prompt for the agent
+        prompt: Vec<String>,
+        /// Harness preset from the config
+        #[arg(short = 'H', long, default_value = "claude")]
+        harness: String,
+        /// Start a plain shell instead of an agent
+        #[arg(short, long, conflicts_with = "harness")]
+        shell: bool,
+        /// Run this command instead of a harness (after --)
+        #[arg(last = true)]
+        command: Vec<String>,
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Working directory (default: current directory)
+        #[arg(short = 'C', long)]
+        cwd: Option<PathBuf>,
+        /// Do not attach, print the session id
+        #[arg(short, long)]
+        detach: bool,
+    },
+    /// Attach to a session (default: the most recently active one)
+    #[command(alias = "a")]
+    Attach { target: Option<String> },
+    /// List sessions
+    #[command(alias = "list")]
+    Ls,
+    /// Kill a session and its processes
+    Kill { target: String },
+    /// Print the screen of a session's active pane
+    Capture { target: Option<String> },
+    /// Type text and keys into a session's active pane
+    Send {
+        target: String,
+        /// Text to type
+        text: Option<String>,
+        /// Keys to press after the text, like "enter" or "ctrl+c" (repeatable)
+        #[arg(short, long = "key")]
+        keys: Vec<String>,
+    },
+    /// Manage the runner daemon
+    Runner {
+        #[command(subcommand)]
+        cmd: RunnerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum RunnerCmd {
+    /// Run the runner in the foreground
+    Start,
+    /// Stop the runner and all its sessions
+    Stop,
+    /// Show whether the runner is running
+    Status,
+    /// Pipe stdin/stdout to the runner (SSH forced command)
+    Stdio {
+        #[arg(long, value_enum)]
+        profile: Option<ProfileArg>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    Owner,
+    Remote,
+}
+
+fn exe() -> Result<PathBuf> {
+    std::env::current_exe().context("find own executable")
+}
+
+async fn connect() -> Result<Connection> {
+    conn::connect_local(&exe()?, "cli").await
+}
+
+async fn list(c: &mut Connection) -> Result<Vec<SessionInfo>> {
+    c.request(&ClientMsg::ListSessions, |m| match m {
+        ServerMsg::Sessions(s) => Some(s),
+        _ => None,
+    })
+    .await
+}
+
+fn resolve(sessions: &[SessionInfo], target: &str) -> Result<SessionId> {
+    if let Ok(id) = target.parse::<u64>()
+        && sessions.iter().any(|s| s.id == id)
+    {
+        return Ok(id);
+    }
+    let t = target.to_lowercase();
+    if let Some(s) = sessions.iter().find(|s| s.name.to_lowercase() == t) {
+        return Ok(s.id);
+    }
+    let matches: Vec<&SessionInfo> = sessions.iter().filter(|s| s.name.to_lowercase().starts_with(&t)).collect();
+    match matches.as_slice() {
+        [one] => Ok(one.id),
+        [] => bail!("no session matches '{target}'"),
+        many => bail!(
+            "'{target}' matches {} sessions: {}",
+            many.len(),
+            many.iter().map(|s| format!("{} ({})", s.name, s.id)).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+fn age(secs: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let d = now.saturating_sub(secs);
+    match d {
+        0..60 => format!("{d}s"),
+        60..3600 => format!("{}m", d / 60),
+        3600..86400 => format!("{}h", d / 3600),
+        _ => format!("{}d", d / 86400),
+    }
+}
+
+fn status_word(s: AgentStatus) -> &'static str {
+    match s {
+        AgentStatus::Idle => "idle",
+        AgentStatus::Working => "working",
+        AgentStatus::Waiting => "waiting",
+        AgentStatus::Exited => "exited",
+    }
+}
+
+fn own_session() -> Option<SessionId> {
+    std::env::var("ROBOPORT_SESSION").ok()?.parse().ok()
+}
+
+async fn attach(c: Connection, config: Config, id: SessionId) -> Result<()> {
+    if !std::io::stdout().is_terminal() {
+        bail!("attach needs a terminal");
+    }
+    if own_session() == Some(id) {
+        bail!("this shell runs inside session {id}, it cannot attach to itself");
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let outcome = roboport_tui::run(c, Options { config, cwd, attach: Some(id), open_composer: false }).await?;
+    match outcome {
+        Outcome::Detached => eprintln!("[detached from session {id}]"),
+        Outcome::SessionEnded => eprintln!("[session {id} ended]"),
+        Outcome::Quit => {}
+    }
+    Ok(())
+}
+
+async fn run(cli: Cli) -> Result<()> {
+    let config = Config::load()?;
+    match cli.cmd {
+        None => {
+            if !std::io::stdout().is_terminal() {
+                bail!("the IDE needs a terminal");
+            }
+            let c = connect().await?;
+            let cwd = std::env::current_dir().unwrap_or_default();
+            roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
+        }
+        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach }) => {
+            let command = if !command.is_empty() {
+                CommandSpec::Argv(command)
+            } else if shell {
+                CommandSpec::Shell
+            } else {
+                let p = prompt.join(" ");
+                CommandSpec::Harness { name: harness, prompt: (!p.trim().is_empty()).then_some(p) }
+            };
+            let cwd = match cwd {
+                Some(d) => Some(std::fs::canonicalize(&d).with_context(|| format!("directory {}", d.display()))?),
+                None => std::env::current_dir().ok(),
+            };
+            let mut c = connect().await?;
+            let req = CreateSession { name, cwd, command, isolation: Isolation::Naked, size: roboport_tui::term_size() };
+            let id = c
+                .request(&ClientMsg::CreateSession(req), |m| match m {
+                    ServerMsg::Created(id) => Some(id),
+                    _ => None,
+                })
+                .await?;
+            if detach || !std::io::stdout().is_terminal() {
+                println!("{id}");
+            } else {
+                attach(c, config, id).await?;
+            }
+        }
+        Some(Cmd::Attach { target }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = match target {
+                Some(t) => resolve(&sessions, &t)?,
+                None => sessions
+                    .iter()
+                    .filter(|s| Some(s.id) != own_session())
+                    .max_by_key(|s| s.last_activity)
+                    .context("no sessions")?
+                    .id,
+            };
+            attach(c, config, id).await?;
+        }
+        Some(Cmd::Ls) => {
+            let Some(stream) = conn::try_connect_local().await else {
+                println!("runner is not running");
+                return Ok(());
+            };
+            let (rd, wr) = stream.into_split();
+            let mut c = Connection::from_stream(rd, wr, "cli").await?;
+            let mut sessions = list(&mut c).await?;
+            sessions.sort_by_key(|s| s.id);
+            if sessions.is_empty() {
+                println!("no sessions");
+            }
+            let name_w = sessions.iter().map(|s| s.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
+            let proj_w = sessions.iter().map(|s| s.project.as_deref().unwrap_or("-").len()).max().unwrap_or(7).max(7);
+            if !sessions.is_empty() {
+                println!("{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  TITLE", "ID", "STATUS", "PROJECT", "NAME", "IDLE");
+            }
+            for s in sessions {
+                let name: String = s.name.chars().take(name_w).collect();
+                println!(
+                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  {}",
+                    s.id,
+                    status_word(s.status),
+                    s.project.as_deref().unwrap_or("-"),
+                    name,
+                    age(s.last_activity),
+                    s.title
+                );
+            }
+        }
+        Some(Cmd::Kill { target }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = resolve(&sessions, &target)?;
+            c.send(&ClientMsg::KillSession(id)).await?;
+            c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
+            println!("killed session {id}");
+        }
+        Some(Cmd::Capture { target }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = match target {
+                Some(t) => resolve(&sessions, &t)?,
+                None => sessions.iter().max_by_key(|s| s.last_activity).context("no sessions")?.id,
+            };
+            let lines = c
+                .request(&ClientMsg::Capture(id), |m| match m {
+                    ServerMsg::Captured(l) => Some(l),
+                    _ => None,
+                })
+                .await?;
+            let end = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+            for l in &lines[..end] {
+                println!("{l}");
+            }
+        }
+        Some(Cmd::Send { target, text, keys }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = resolve(&sessions, &target)?;
+            let s = sessions.iter().find(|s| s.id == id).unwrap();
+            let pane = s.active_tab().context("session has no tab")?.active_pane;
+            let mut events = Vec::new();
+            for ch in text.unwrap_or_default().chars() {
+                let code = if ch == '\n' { KeyCode::Enter } else { KeyCode::Char(ch) };
+                events.push(KeyEvent::new(code, 0));
+            }
+            for k in &keys {
+                events.push(roboport_tui::parse_key(k)?);
+            }
+            for ev in events {
+                c.send(&ClientMsg::Input { pane, event: InputEvent::Key(ev) }).await?;
+            }
+            c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
+        }
+        Some(Cmd::Runner { cmd }) => match cmd {
+            RunnerCmd::Start => unreachable!("handled before the async runtime"),
+            RunnerCmd::Stop => match conn::try_connect_local().await {
+                Some(stream) => {
+                    let (rd, wr) = stream.into_split();
+                    let mut c = Connection::from_stream(rd, wr, "cli").await?;
+                    c.send(&ClientMsg::Shutdown).await?;
+                    // The runner closes the connection when it stops
+                    while c.recv().await.ok().flatten().is_some() {}
+                    println!("runner stopped");
+                }
+                None => println!("runner is not running"),
+            },
+            RunnerCmd::Status => match conn::try_connect_local().await {
+                Some(stream) => {
+                    let (rd, wr) = stream.into_split();
+                    let mut c = Connection::from_stream(rd, wr, "cli").await?;
+                    let n = list(&mut c).await?.len();
+                    println!(
+                        "runner is running: {} sessions, socket {}",
+                        n,
+                        roboport_core::paths::socket_path().display()
+                    );
+                }
+                None => println!("runner is not running"),
+            },
+            RunnerCmd::Stdio { profile } => {
+                let p = profile.map(|p| match p {
+                    ProfileArg::Owner => Profile::Owner,
+                    ProfileArg::Remote => Profile::Remote,
+                });
+                conn::stdio_bridge(&exe()?, p).await?;
+            }
+        },
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    if let Some(Cmd::Runner { cmd: RunnerCmd::Start }) = &cli.cmd {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            )
+            .with_writer(std::io::stderr)
+            .init();
+        // The daemon builds its own runtime
+        return roboport_runner::daemon::run(Config::load()?);
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    rt.block_on(run(cli))
+}
