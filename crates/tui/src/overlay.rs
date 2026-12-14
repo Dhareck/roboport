@@ -1,0 +1,161 @@
+//! Modal popups: composer, fuzzy picker, rename, confirm, help
+
+use std::path::Path;
+
+use roboport_core::config::Config;
+use roboport_proto::{CommandSpec, Isolation, SessionId, SessionInfo};
+
+use crate::textbuf::TextBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Prompt,
+    Harness,
+    Isolation,
+    Dir,
+    Name,
+}
+
+pub const FIELDS: [Field; 5] = [Field::Prompt, Field::Harness, Field::Isolation, Field::Dir, Field::Name];
+
+pub struct Composer {
+    pub field: Field,
+    pub prompt: TextBuf,
+    pub harnesses: Vec<String>,
+    pub harness: usize,
+    pub isolation: Isolation,
+    pub dir: TextBuf,
+    pub name: TextBuf,
+    pub error: Option<String>,
+}
+
+pub const SHELL: &str = "shell";
+
+impl Composer {
+    pub fn new(config: &Config, cwd: &Path) -> Self {
+        let mut harnesses: Vec<String> = config.harness.keys().cloned().collect();
+        harnesses.push(SHELL.into());
+        let harness = harnesses.iter().position(|h| h == "claude").unwrap_or(0);
+        Self {
+            field: Field::Prompt,
+            prompt: TextBuf::new("", true),
+            harnesses,
+            harness,
+            isolation: Isolation::Naked,
+            dir: TextBuf::new(&cwd.to_string_lossy(), false),
+            name: TextBuf::new("", false),
+            error: None,
+        }
+    }
+
+    pub fn move_field(&mut self, delta: isize) {
+        let i = FIELDS.iter().position(|f| *f == self.field).unwrap() as isize;
+        let n = FIELDS.len() as isize;
+        self.field = FIELDS[((i + delta).rem_euclid(n)) as usize];
+    }
+
+    pub fn cycle(&mut self, delta: isize) {
+        match self.field {
+            Field::Harness => {
+                let n = self.harnesses.len() as isize;
+                self.harness = ((self.harness as isize + delta).rem_euclid(n)) as usize;
+            }
+            Field::Isolation => {
+                self.isolation = match self.isolation {
+                    Isolation::Naked => Isolation::DevVm,
+                    Isolation::DevVm => Isolation::Naked,
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn command(&self) -> CommandSpec {
+        let h = &self.harnesses[self.harness];
+        if h == SHELL {
+            CommandSpec::Shell
+        } else {
+            let p = self.prompt.text.trim();
+            CommandSpec::Harness { name: h.clone(), prompt: (!p.is_empty()).then(|| p.to_owned()) }
+        }
+    }
+
+    pub fn active_buf(&mut self) -> Option<&mut TextBuf> {
+        match self.field {
+            Field::Prompt => Some(&mut self.prompt),
+            Field::Dir => Some(&mut self.dir),
+            Field::Name => Some(&mut self.name),
+            _ => None,
+        }
+    }
+}
+
+pub struct Picker {
+    pub query: TextBuf,
+    pub selected: usize,
+}
+
+impl Picker {
+    pub fn new() -> Self {
+        Self { query: TextBuf::new("", false), selected: 0 }
+    }
+}
+
+pub fn label(s: &SessionInfo) -> String {
+    match &s.project {
+        Some(p) => format!("{p} / {}", s.name),
+        None => s.name.clone(),
+    }
+}
+
+/// Subsequence match score, higher is better. None when not all query chars appear in order
+pub fn fuzzy(query: &str, text: &str) -> Option<i64> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let mut score = 0i64;
+    let mut ti = 0;
+    let mut last: Option<usize> = None;
+    for qc in query.to_lowercase().chars().filter(|c| !c.is_whitespace()) {
+        let pos = text[ti..].iter().position(|&c| c == qc)? + ti;
+        score += match last {
+            Some(l) if l + 1 == pos => 10,
+            _ => 1,
+        };
+        if pos == 0 || !text[pos - 1].is_alphanumeric() {
+            score += 5;
+        }
+        last = Some(pos);
+        ti = pos + 1;
+    }
+    Some(score - text.len() as i64 / 10)
+}
+
+pub fn filter<'a>(sessions: impl Iterator<Item = &'a SessionInfo>, query: &str) -> Vec<&'a SessionInfo> {
+    let mut v: Vec<(i64, &SessionInfo)> = sessions
+        .filter_map(|s| fuzzy(query, &format!("{} {}", label(s), s.title)).map(|sc| (sc, s)))
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.last_activity.cmp(&a.1.last_activity)));
+    v.into_iter().map(|(_, s)| s).collect()
+}
+
+pub enum Overlay {
+    Composer(Box<Composer>),
+    Picker(Picker),
+    Rename(SessionId, TextBuf),
+    ConfirmKill(SessionId),
+    Help,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_order() {
+        assert!(fuzzy("rbp", "roboport").is_some());
+        assert!(fuzzy("xyz", "roboport").is_none());
+        assert!(fuzzy("robo", "roboport").unwrap() > fuzzy("robo", "r o b o").unwrap());
+    }
+}

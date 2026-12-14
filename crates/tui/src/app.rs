@@ -1,0 +1,861 @@
+//! IDE and attach client state and input handling
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crossterm::event::{
+    Event, KeyCode as CK, KeyEvent as CKE, KeyModifiers as CM, MouseButton as CMB, MouseEvent as CME,
+    MouseEventKind,
+};
+use ratatui::layout::Rect;
+use roboport_core::config::Config;
+use roboport_core::layout::{self, Direction};
+use roboport_proto::*;
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::keys::{KeySpec, to_proto};
+use crate::overlay::{self, Composer, Field, Overlay, Picker};
+use crate::screen::PaneScreen;
+use crate::textbuf::TextBuf;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Ide,
+    Attach,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Panes,
+    Sidebar,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Project(String),
+    Session(SessionId),
+    More { project: String, count: usize },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Hit {
+    Sidebar(usize),
+    Pane(PaneId, Rect),
+    Tab(usize),
+}
+
+/// Work the event loop must do outside of `App`
+pub enum Effect {
+    None,
+    /// Open $EDITOR on the composer prompt
+    Editor,
+    Quit,
+}
+
+pub struct App {
+    pub mode: Mode,
+    pub config: Config,
+    pub prefix: KeySpec,
+    pub cwd: PathBuf,
+    pub tx: UnboundedSender<ClientMsg>,
+    pub sessions: BTreeMap<SessionId, SessionInfo>,
+    pub attached: Option<SessionId>,
+    /// Session to attach once it appears (after create)
+    pub pending_attach: Option<SessionId>,
+    pub screens: HashMap<PaneId, PaneScreen>,
+    pub viewport: Size,
+    pub term_size: Size,
+    pub sidebar_visible: bool,
+    pub focus: Focus,
+    pub selected: usize,
+    pub expanded: HashSet<String>,
+    pub prefix_pending: bool,
+    pub overlay: Option<Overlay>,
+    pub message: Option<(String, Instant)>,
+    pub hits: Vec<(Rect, Hit)>,
+    pub term_focused: bool,
+    pub notify_body: HashMap<SessionId, String>,
+    pub clipboard: Vec<String>,
+    pub dirty: bool,
+    pub started: Instant,
+    /// The attached session ended (attach mode exits)
+    pub ended: bool,
+    /// The session this client runs inside, when nested. Attaching to it would loop
+    pub own_session: Option<SessionId>,
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+impl App {
+    pub fn new(mode: Mode, config: Config, cwd: PathBuf, tx: UnboundedSender<ClientMsg>) -> anyhow::Result<Self> {
+        let prefix = KeySpec::parse(&config.ui.prefix)?;
+        Ok(Self {
+            mode,
+            sidebar_visible: mode == Mode::Ide && config.ui.sidebar,
+            config,
+            prefix,
+            cwd,
+            tx,
+            sessions: BTreeMap::new(),
+            attached: None,
+            pending_attach: None,
+            screens: HashMap::new(),
+            viewport: Size::default(),
+            term_size: Size::default(),
+            focus: Focus::Panes,
+            selected: 0,
+            expanded: HashSet::new(),
+            prefix_pending: false,
+            overlay: None,
+            message: None,
+            hits: Vec::new(),
+            term_focused: true,
+            notify_body: HashMap::new(),
+            clipboard: Vec::new(),
+            dirty: true,
+            started: Instant::now(),
+            ended: false,
+            own_session: std::env::var("ROBOPORT_SESSION").ok().and_then(|v| v.parse().ok()),
+        })
+    }
+
+    pub fn send(&self, msg: ClientMsg) {
+        let _ = self.tx.send(msg);
+    }
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.message = Some((text.into(), Instant::now()));
+        self.dirty = true;
+    }
+
+    pub fn session(&self) -> Option<&SessionInfo> {
+        self.attached.and_then(|id| self.sessions.get(&id))
+    }
+
+    pub fn active_pane(&self) -> Option<PaneId> {
+        self.session()?.active_tab().map(|t| t.active_pane)
+    }
+
+    // ---- layout ----
+
+    /// Areas of the screen: sidebar, tab bar, panes, status line
+    pub fn areas(&self, full: Rect) -> Areas {
+        let mut main = full;
+        let mut status = None;
+        let mut sidebar = None;
+        if self.mode == Mode::Ide && full.height > 2 {
+            status = Some(Rect::new(full.x, full.y + full.height - 1, full.width, 1));
+            main.height -= 1;
+        }
+        if self.sidebar_visible && main.width > self.config.ui.sidebar_width + 20 {
+            let w = self.config.ui.sidebar_width;
+            sidebar = Some(Rect::new(main.x, main.y, w, main.height));
+            main.x += w + 1;
+            main.width -= w + 1;
+        }
+        let mut tabbar = None;
+        if self.session().is_some_and(|s| s.tabs.len() > 1) && main.height > 2 {
+            tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
+            main.y += 1;
+            main.height -= 1;
+        }
+        Areas { sidebar, tabbar, panes: main, status }
+    }
+
+    /// Tell the runner the pane area size when it changes
+    pub fn sync_viewport(&mut self) {
+        let full = Rect::new(0, 0, self.term_size.cols, self.term_size.rows);
+        let p = self.areas(full).panes;
+        let vp = Size::new(p.width, p.height);
+        if vp != self.viewport {
+            self.viewport = vp;
+            if self.attached.is_some() {
+                self.send(ClientMsg::Resize { viewport: vp });
+            }
+        }
+    }
+
+    pub fn attach(&mut self, id: SessionId) {
+        if self.attached == Some(id) {
+            return;
+        }
+        if self.own_session == Some(id) {
+            self.say("this client runs inside that session, it cannot show itself");
+            return;
+        }
+        self.attached = Some(id);
+        self.screens.clear();
+        // Viewport depends on the tab bar, which depends on the session
+        let full = Rect::new(0, 0, self.term_size.cols, self.term_size.rows);
+        let p = self.areas(full).panes;
+        self.viewport = Size::new(p.width, p.height);
+        self.send(ClientMsg::Attach { session: id, viewport: self.viewport });
+        if let Some(i) = self.items().iter().position(|it| *it == Item::Session(id)) {
+            self.selected = i;
+        }
+        self.dirty = true;
+    }
+
+    // ---- sidebar ----
+
+    fn quiet(&self, s: &SessionInfo) -> bool {
+        Some(s.id) != self.attached
+            && matches!(s.status, AgentStatus::Idle | AgentStatus::Exited)
+            && now().saturating_sub(s.last_activity) > self.config.ui.collapse_idle_after
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        let mut groups: BTreeMap<String, Vec<&SessionInfo>> = BTreeMap::new();
+        for s in self.sessions.values() {
+            groups.entry(s.project.clone().unwrap_or_else(|| "~".into())).or_default().push(s);
+        }
+        let mut out = Vec::new();
+        for (project, list) in groups {
+            out.push(Item::Project(project.clone()));
+            let expanded = self.expanded.contains(&project);
+            let mut hidden = 0;
+            for s in list {
+                if !expanded && self.quiet(s) {
+                    hidden += 1;
+                } else {
+                    out.push(Item::Session(s.id));
+                }
+            }
+            if hidden > 0 {
+                out.push(Item::More { project, count: hidden });
+            }
+        }
+        out
+    }
+
+    /// Sessions in sidebar order, including collapsed ones
+    fn ordered_sessions(&self) -> Vec<SessionId> {
+        let mut v: Vec<&SessionInfo> = self.sessions.values().collect();
+        v.sort_by(|a, b| a.project.cmp(&b.project).then(a.id.cmp(&b.id)));
+        v.into_iter().map(|s| s.id).collect()
+    }
+
+    fn cycle_session(&mut self, delta: isize) {
+        let order = self.ordered_sessions();
+        if order.is_empty() {
+            return;
+        }
+        let cur = self.attached.and_then(|a| order.iter().position(|&s| s == a)).unwrap_or(0) as isize;
+        let next = order[((cur + delta).rem_euclid(order.len() as isize)) as usize];
+        self.attach(next);
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        let items = self.items();
+        let selectable: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| !matches!(it, Item::Project(_)))
+            .map(|(i, _)| i)
+            .collect();
+        if selectable.is_empty() {
+            return;
+        }
+        let cur = selectable.iter().position(|&i| i == self.selected).unwrap_or(0) as isize;
+        let n = selectable.len() as isize;
+        self.selected = selectable[((cur + delta).clamp(0, n - 1)) as usize];
+    }
+
+    fn activate_item(&mut self, idx: usize) {
+        match self.items().get(idx).cloned() {
+            Some(Item::Session(id)) => {
+                self.selected = idx;
+                self.attach(id);
+                self.focus = Focus::Panes;
+            }
+            Some(Item::More { project, .. }) => {
+                self.expanded.insert(project);
+            }
+            Some(Item::Project(p)) if !self.expanded.remove(&p) => {
+                self.expanded.insert(p);
+            }
+            Some(Item::Project(_)) => {}
+            None => {}
+        }
+    }
+
+    // ---- server messages ----
+
+    pub fn on_server(&mut self, msg: ServerMsg) {
+        self.dirty = true;
+        match msg {
+            ServerMsg::Sessions(list) => {
+                self.sessions = list.into_iter().map(|s| (s.id, s)).collect();
+                if self.attached.is_none_or(|a| !self.sessions.contains_key(&a))
+                    && self.mode == Mode::Ide
+                    && let Some(s) = self.most_recent()
+                {
+                    let id = s.id;
+                    self.attach(id);
+                }
+            }
+            ServerMsg::SessionUpdated(info) => {
+                let id = info.id;
+                let old = self.sessions.insert(id, info);
+                let became_waiting = self.sessions[&id].status == AgentStatus::Waiting
+                    && old.as_ref().is_none_or(|o| o.status != AgentStatus::Waiting);
+                if became_waiting && (Some(id) != self.attached || !self.term_focused) {
+                    self.notify(id);
+                }
+                if self.pending_attach == Some(id) {
+                    self.pending_attach = None;
+                    self.attach(id);
+                }
+                if Some(id) == self.attached {
+                    self.sync_viewport();
+                }
+            }
+            ServerMsg::SessionRemoved(id) => {
+                self.sessions.remove(&id);
+                if self.attached == Some(id) {
+                    self.session_gone();
+                }
+            }
+            ServerMsg::Detached => self.session_gone(),
+            ServerMsg::Created(id) => {
+                if self.sessions.contains_key(&id) {
+                    self.attach(id);
+                } else {
+                    self.pending_attach = Some(id);
+                }
+            }
+            ServerMsg::PaneUpdate(u) => self.screens.entry(u.pane).or_default().apply(u),
+            ServerMsg::Notify { session, title, body, .. } => {
+                let text = if body.is_empty() { title } else { body };
+                self.notify_body.insert(session, text);
+            }
+            ServerMsg::SetClipboard(text) => self.clipboard.push(text),
+            ServerMsg::Error(e) => {
+                if let Some(Overlay::Composer(c)) = &mut self.overlay {
+                    c.error = Some(e);
+                } else {
+                    self.say(format!("error: {e}"));
+                }
+            }
+            ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) => {}
+        }
+    }
+
+    fn session_gone(&mut self) {
+        self.attached = None;
+        self.screens.clear();
+        if self.mode == Mode::Attach {
+            self.ended = true;
+            return;
+        }
+        if let Some(s) = self.most_recent() {
+            let id = s.id;
+            self.attach(id);
+        }
+    }
+
+    fn most_recent(&self) -> Option<&SessionInfo> {
+        self.sessions.values().filter(|s| Some(s.id) != self.own_session).max_by_key(|s| s.last_activity)
+    }
+
+    fn notify(&mut self, id: SessionId) {
+        if !self.config.ui.notifications {
+            return;
+        }
+        let Some(s) = self.sessions.get(&id) else { return };
+        let body = self.notify_body.remove(&id).unwrap_or_else(|| "needs your input".into());
+        let title = format!("roboport: {}", s.name);
+        self.say(format!("{} needs your input", s.name));
+        // Fire and forget, a missing notify-send is fine
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "roboport", &title, &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+
+    // ---- terminal events ----
+
+    pub fn on_event(&mut self, ev: Event) -> Effect {
+        self.dirty = true;
+        match ev {
+            Event::Key(k) => {
+                if k.kind == crossterm::event::KeyEventKind::Release {
+                    return Effect::None;
+                }
+                self.on_key(k)
+            }
+            Event::Paste(text) => {
+                if let Some(ov) = &mut self.overlay {
+                    match ov {
+                        Overlay::Composer(c) => {
+                            if let Some(b) = c.active_buf() {
+                                b.insert(&text);
+                            }
+                        }
+                        Overlay::Picker(p) => p.query.insert(&text),
+                        Overlay::Rename(_, b) => b.insert(&text),
+                        _ => {}
+                    }
+                } else if let Some(p) = self.active_pane() {
+                    self.send(ClientMsg::Input { pane: p, event: InputEvent::Paste(text) });
+                }
+                Effect::None
+            }
+            Event::Mouse(m) => {
+                self.on_mouse(m);
+                Effect::None
+            }
+            Event::Resize(w, h) => {
+                self.term_size = Size::new(w, h);
+                self.sync_viewport();
+                Effect::None
+            }
+            Event::FocusGained | Event::FocusLost => {
+                let f = matches!(ev, Event::FocusGained);
+                self.term_focused = f;
+                if let Some(p) = self.active_pane() {
+                    self.send(ClientMsg::Input { pane: p, event: InputEvent::Focus(f) });
+                }
+                Effect::None
+            }
+        }
+    }
+
+    fn on_key(&mut self, k: CKE) -> Effect {
+        if self.overlay.is_some() {
+            return self.overlay_key(k);
+        }
+        if self.prefix_pending {
+            self.prefix_pending = false;
+            return self.prefix_action(k);
+        }
+        if self.prefix.matches(&k) {
+            self.prefix_pending = true;
+            return Effect::None;
+        }
+        let alt = k.modifiers == CM::ALT;
+        if alt {
+            match k.code {
+                CK::Char('h') => return self.focus_dir(Direction::Left),
+                CK::Char('j') => return self.focus_dir(Direction::Down),
+                CK::Char('k') => return self.focus_dir(Direction::Up),
+                CK::Char('l') => return self.focus_dir(Direction::Right),
+                CK::Char('n') => {
+                    self.cycle_session(1);
+                    return Effect::None;
+                }
+                CK::Char('p') => {
+                    self.cycle_session(-1);
+                    return Effect::None;
+                }
+                CK::Char(c @ '1'..='9') => {
+                    self.select_tab(c as usize - '1' as usize);
+                    return Effect::None;
+                }
+                _ => {}
+            }
+        }
+        if self.focus == Focus::Sidebar {
+            return self.sidebar_key(k);
+        }
+        if let (Some(p), Some(key)) = (self.active_pane(), to_proto(&k)) {
+            self.send(ClientMsg::Input { pane: p, event: InputEvent::Key(key) });
+        }
+        Effect::None
+    }
+
+    fn sidebar_key(&mut self, k: CKE) -> Effect {
+        match k.code {
+            CK::Char('j') | CK::Down => self.move_selection(1),
+            CK::Char('k') | CK::Up => self.move_selection(-1),
+            CK::Enter | CK::Char('o') => self.activate_item(self.selected),
+            CK::Char('l') | CK::Esc | CK::Right => self.focus = Focus::Panes,
+            CK::Char('x') | CK::Char('d') => {
+                if let Some(Item::Session(id)) = self.items().get(self.selected) {
+                    self.overlay = Some(Overlay::ConfirmKill(*id));
+                }
+            }
+            CK::Char('r') => {
+                if let Some(Item::Session(id)) = self.items().get(self.selected)
+                    && let Some(s) = self.sessions.get(id)
+                {
+                    self.overlay = Some(Overlay::Rename(*id, TextBuf::new(&s.name, false)));
+                }
+            }
+            CK::Char('c') | CK::Char('n') => self.open_composer(),
+            CK::Char('/') => self.overlay = Some(Overlay::Picker(Picker::new())),
+            _ => {}
+        }
+        Effect::None
+    }
+
+    fn focus_dir(&mut self, dir: Direction) -> Effect {
+        if self.focus == Focus::Sidebar {
+            if dir == Direction::Right {
+                self.focus = Focus::Panes;
+            } else if dir == Direction::Down {
+                self.move_selection(1);
+            } else if dir == Direction::Up {
+                self.move_selection(-1);
+            }
+            return Effect::None;
+        }
+        let Some(s) = self.session() else {
+            if self.sidebar_visible && dir == Direction::Left {
+                self.focus = Focus::Sidebar;
+            }
+            return Effect::None;
+        };
+        let Some(tab) = s.active_tab() else { return Effect::None };
+        let area = roboport_core::Rect::new(0, 0, self.viewport.cols, self.viewport.rows);
+        let rects = layout::rects(&tab.layout, area);
+        match layout::neighbor(&rects, tab.active_pane, dir) {
+            Some(p) => self.focus_pane(p),
+            None if dir == Direction::Left && self.sidebar_visible => self.focus = Focus::Sidebar,
+            None => {}
+        }
+        Effect::None
+    }
+
+    fn focus_pane(&mut self, pane: PaneId) {
+        let Some(id) = self.attached else { return };
+        let old = self.active_pane();
+        if old == Some(pane) {
+            return;
+        }
+        if let Some(s) = self.sessions.get_mut(&id)
+            && let Some(t) = s.tabs.get_mut(s.active_tab)
+        {
+            t.active_pane = pane;
+        }
+        if let Some(o) = old {
+            self.send(ClientMsg::Input { pane: o, event: InputEvent::Focus(false) });
+        }
+        self.send(ClientMsg::FocusPane(pane));
+        self.send(ClientMsg::Input { pane, event: InputEvent::Focus(true) });
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        if let Some(id) = self.attached {
+            self.send(ClientMsg::SelectTab { session: id, index });
+        }
+    }
+
+    pub fn open_composer(&mut self) {
+        let dir = self.session().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
+        self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));
+    }
+
+    /// The which-key entries: (key, label)
+    pub fn prefix_menu(&self) -> Vec<(&'static str, &'static str)> {
+        let mut v = vec![
+            ("c", "new session"),
+            ("t", "new tab"),
+            ("v", "split right"),
+            ("s", "split down"),
+            ("x", "close pane"),
+            ("h/j/k/l", "focus pane"),
+            ("[ / ]", "prev/next tab"),
+            ("n / p", "next/prev session"),
+            ("f", "find session"),
+            ("r", "rename session"),
+            ("X", "kill session"),
+            ("PgUp/PgDn", "scroll"),
+        ];
+        if self.mode == Mode::Ide {
+            v.push(("b", "toggle sidebar"));
+            v.push(("e", "focus sidebar"));
+            v.push(("q", "quit (sessions keep running)"));
+        } else {
+            v.push(("d", "detach"));
+        }
+        v.push(("?", "help"));
+        v
+    }
+
+    fn prefix_action(&mut self, k: CKE) -> Effect {
+        if self.prefix.matches(&k) {
+            // Prefix twice sends the prefix key itself to the pane
+            if let (Some(p), Some(key)) = (self.active_pane(), to_proto(&k)) {
+                self.send(ClientMsg::Input { pane: p, event: InputEvent::Key(key) });
+            }
+            return Effect::None;
+        }
+        let pane = self.active_pane();
+        let sid = self.attached;
+        match k.code {
+            CK::Esc => {}
+            CK::Char('c') => self.open_composer(),
+            CK::Char('t') => {
+                if let Some(id) = sid {
+                    self.send(ClientMsg::NewTab { session: id, command: None });
+                }
+            }
+            CK::Char('v') | CK::Char('%') | CK::Char('|') => {
+                if let Some(p) = pane {
+                    self.send(ClientMsg::Split { pane: p, dir: SplitDir::Horizontal, command: None });
+                }
+            }
+            CK::Char('s') | CK::Char('"') | CK::Char('-') => {
+                if let Some(p) = pane {
+                    self.send(ClientMsg::Split { pane: p, dir: SplitDir::Vertical, command: None });
+                }
+            }
+            CK::Char('x') => {
+                if let Some(p) = pane {
+                    self.send(ClientMsg::ClosePane(p));
+                }
+            }
+            CK::Char('X') => {
+                if let Some(id) = sid {
+                    self.overlay = Some(Overlay::ConfirmKill(id));
+                }
+            }
+            CK::Char('h') => return self.focus_dir(Direction::Left),
+            CK::Char('j') => return self.focus_dir(Direction::Down),
+            CK::Char('k') => return self.focus_dir(Direction::Up),
+            CK::Char('l') => return self.focus_dir(Direction::Right),
+            CK::Char(']') => self.step_tab(1),
+            CK::Char('[') => self.step_tab(-1),
+            CK::Char(c @ '1'..='9') => self.select_tab(c as usize - '1' as usize),
+            CK::Char('n') => self.cycle_session(1),
+            CK::Char('p') => self.cycle_session(-1),
+            CK::Char('f') | CK::Char('w') => self.overlay = Some(Overlay::Picker(Picker::new())),
+            CK::Char('r') => {
+                if let Some(s) = self.session() {
+                    let (id, name) = (s.id, s.name.clone());
+                    self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
+                }
+            }
+            CK::Char('b') if self.mode == Mode::Ide => {
+                self.sidebar_visible = !self.sidebar_visible;
+                if !self.sidebar_visible {
+                    self.focus = Focus::Panes;
+                }
+                self.sync_viewport();
+            }
+            CK::Char('e') if self.mode == Mode::Ide => {
+                self.sidebar_visible = true;
+                self.focus = Focus::Sidebar;
+                self.sync_viewport();
+            }
+            CK::PageUp | CK::Char('u') => {
+                if let Some(p) = pane {
+                    let d = (self.viewport.rows / 2).max(1) as i32;
+                    self.send(ClientMsg::Scroll { pane: p, delta: d });
+                }
+            }
+            CK::PageDown => {
+                if let Some(p) = pane {
+                    let d = (self.viewport.rows / 2).max(1) as i32;
+                    self.send(ClientMsg::Scroll { pane: p, delta: -d });
+                }
+            }
+            CK::Char('?') => self.overlay = Some(Overlay::Help),
+            CK::Char('q') | CK::Char('d') => return Effect::Quit,
+            _ => self.say(format!("no action for that key after {}", self.prefix.label())),
+        }
+        Effect::None
+    }
+
+    fn step_tab(&mut self, delta: isize) {
+        if let Some(s) = self.session() {
+            let n = s.tabs.len() as isize;
+            if n > 0 {
+                let i = ((s.active_tab as isize + delta).rem_euclid(n)) as usize;
+                self.select_tab(i);
+            }
+        }
+    }
+
+    fn overlay_key(&mut self, k: CKE) -> Effect {
+        let ctrl = k.modifiers.contains(CM::CONTROL);
+        let Some(ov) = self.overlay.take() else { return Effect::None };
+        if k.code == CK::Esc || (ctrl && k.code == CK::Char('c')) {
+            return Effect::None;
+        }
+        match ov {
+            Overlay::Help => {}
+            Overlay::ConfirmKill(id) => {
+                if matches!(k.code, CK::Char('y') | CK::Char('Y')) {
+                    self.send(ClientMsg::KillSession(id));
+                }
+            }
+            Overlay::Rename(id, mut buf) => {
+                if k.code == CK::Enter {
+                    self.send(ClientMsg::RenameSession { id, name: buf.text.clone() });
+                } else {
+                    buf.key(&k);
+                    self.overlay = Some(Overlay::Rename(id, buf));
+                }
+            }
+            Overlay::Picker(mut p) => {
+                let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                match k.code {
+                    CK::Enter => {
+                        let list = overlay::filter(self.sessions.values(), &p.query.text);
+                        if let Some(s) = list.get(p.selected) {
+                            let id = s.id;
+                            self.attach(id);
+                            self.focus = Focus::Panes;
+                        }
+                        return Effect::None;
+                    }
+                    CK::Down | CK::Tab => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
+                    CK::Char('n') | CK::Char('j') if ctrl => {
+                        p.selected = (p.selected + 1).min(n.saturating_sub(1))
+                    }
+                    CK::Up | CK::BackTab => p.selected = p.selected.saturating_sub(1),
+                    CK::Char('p') | CK::Char('k') if ctrl => p.selected = p.selected.saturating_sub(1),
+                    _ => {
+                        if p.query.key(&k) {
+                            p.selected = 0;
+                        }
+                    }
+                }
+                self.overlay = Some(Overlay::Picker(p));
+            }
+            Overlay::Composer(mut c) => {
+                let newline = k.code == CK::Enter
+                    && (k.modifiers.contains(CM::SHIFT) || k.modifiers.contains(CM::ALT));
+                match k.code {
+                    CK::Char('g') if ctrl => {
+                        c.field = Field::Prompt;
+                        self.overlay = Some(Overlay::Composer(c));
+                        return Effect::Editor;
+                    }
+                    CK::Enter if newline && c.field == Field::Prompt => c.prompt.insert("\n"),
+                    CK::Enter => {
+                        if c.isolation == Isolation::DevVm {
+                            c.error = Some("DevVM sessions are not available yet".into());
+                        } else {
+                            self.submit_composer(&c);
+                            return Effect::None;
+                        }
+                    }
+                    CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => {
+                        c.move_field(1)
+                    }
+                    CK::BackTab | CK::Up if !(c.field == Field::Prompt && k.code == CK::Up) => {
+                        c.move_field(-1)
+                    }
+                    CK::Left | CK::Char('h') if matches!(c.field, Field::Harness | Field::Isolation) => {
+                        c.cycle(-1)
+                    }
+                    CK::Right | CK::Char('l') | CK::Char(' ')
+                        if matches!(c.field, Field::Harness | Field::Isolation) =>
+                    {
+                        c.cycle(1)
+                    }
+                    _ => {
+                        if let Some(b) = c.active_buf() {
+                            b.key(&k);
+                        }
+                    }
+                }
+                self.overlay = Some(Overlay::Composer(c));
+            }
+        }
+        Effect::None
+    }
+
+    fn submit_composer(&mut self, c: &Composer) {
+        let dir = c.dir.text.trim();
+        let cwd = if dir.is_empty() { None } else { Some(PathBuf::from(dir)) };
+        let name = c.name.text.trim();
+        self.send(ClientMsg::CreateSession(CreateSession {
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            cwd,
+            command: c.command(),
+            isolation: c.isolation,
+            size: if self.viewport.cols > 0 { self.viewport } else { Size::new(80, 24) },
+        }));
+        self.focus = Focus::Panes;
+    }
+
+    fn on_mouse(&mut self, m: CME) {
+        if self.overlay.is_some() {
+            return;
+        }
+        let hit = self
+            .hits
+            .iter()
+            .find(|(r, _)| r.contains(ratatui::layout::Position::new(m.column, m.row)))
+            .map(|(_, h)| *h);
+        let mods = {
+            let mut v = 0;
+            if m.modifiers.contains(CM::SHIFT) {
+                v |= mods::SHIFT;
+            }
+            if m.modifiers.contains(CM::ALT) {
+                v |= mods::ALT;
+            }
+            if m.modifiers.contains(CM::CONTROL) {
+                v |= mods::CTRL;
+            }
+            v
+        };
+        let btn = |b: CMB| match b {
+            CMB::Left => MouseButton::Left,
+            CMB::Middle => MouseButton::Middle,
+            CMB::Right => MouseButton::Right,
+        };
+        match hit {
+            Some(Hit::Sidebar(i)) => match m.kind {
+                MouseEventKind::Down(CMB::Left) => self.activate_item(i),
+                MouseEventKind::ScrollDown => self.move_selection(1),
+                MouseEventKind::ScrollUp => self.move_selection(-1),
+                _ => {}
+            },
+            Some(Hit::Tab(i)) => {
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    self.select_tab(i);
+                }
+            }
+            Some(Hit::Pane(pane, rect)) => {
+                let kind = match m.kind {
+                    MouseEventKind::Down(b) => MouseKind::Down(btn(b)),
+                    MouseEventKind::Up(b) => MouseKind::Up(btn(b)),
+                    MouseEventKind::Drag(b) => MouseKind::Drag(btn(b)),
+                    MouseEventKind::Moved => MouseKind::Moved,
+                    MouseEventKind::ScrollUp => MouseKind::ScrollUp,
+                    MouseEventKind::ScrollDown => MouseKind::ScrollDown,
+                    _ => return,
+                };
+                if let MouseKind::Down(_) = kind {
+                    self.focus = Focus::Panes;
+                    self.focus_pane(pane);
+                }
+                let ev = MouseEvent { kind, col: m.column - rect.x, row: m.row - rect.y, mods };
+                self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
+            }
+            None => {}
+        }
+    }
+
+    /// Something animates (spinner) or a message must expire
+    pub fn needs_tick(&self) -> bool {
+        self.sessions.values().any(|s| s.status == AgentStatus::Working) || self.message.is_some()
+    }
+
+    pub fn tick(&mut self) {
+        if let Some((_, t)) = &self.message
+            && t.elapsed() > Duration::from_secs(4)
+        {
+            self.message = None;
+        }
+        self.dirty = true;
+    }
+}
+
+pub struct Areas {
+    pub sidebar: Option<Rect>,
+    pub tabbar: Option<Rect>,
+    pub panes: Rect,
+    pub status: Option<Rect>,
+}

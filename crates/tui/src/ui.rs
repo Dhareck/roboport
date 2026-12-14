@@ -1,0 +1,493 @@
+//! Drawing
+
+use ratatui::Frame;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use roboport_core::layout;
+use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, Focus, Hit, Item};
+use crate::overlay::{self, Field, Overlay};
+
+const ACCENT: Color = Color::Indexed(5);
+const DIM: Color = Color::Indexed(8);
+
+fn color(c: proto::Color) -> Color {
+    match c {
+        proto::Color::Default => Color::Reset,
+        proto::Color::Indexed(i) => Color::Indexed(i),
+        proto::Color::Rgb(rgb) => Color::Rgb(rgb.r, rgb.g, rgb.b),
+    }
+}
+
+fn modifier(f: u16) -> Modifier {
+    let mut m = Modifier::empty();
+    let pairs = [
+        (flags::BOLD, Modifier::BOLD),
+        (flags::DIM, Modifier::DIM),
+        (flags::ITALIC, Modifier::ITALIC),
+        (flags::UNDERLINE | flags::DOUBLE_UNDERLINE | flags::UNDERCURL, Modifier::UNDERLINED),
+        (flags::INVERSE, Modifier::REVERSED),
+        (flags::HIDDEN, Modifier::HIDDEN),
+        (flags::STRIKE, Modifier::CROSSED_OUT),
+    ];
+    for (a, b) in pairs {
+        if f & a != 0 {
+            m |= b;
+        }
+    }
+    m
+}
+
+const SPINNER: [char; 8] = ['⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'];
+
+fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
+    match s {
+        AgentStatus::Working => {
+            let i = (app.started.elapsed().as_millis() / 100) as usize % SPINNER.len();
+            Span::styled(SPINNER[i].to_string(), Style::new().fg(Color::Indexed(6)))
+        }
+        AgentStatus::Waiting => Span::styled("●", Style::new().fg(Color::Indexed(3))),
+        AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(Color::Indexed(1))),
+        AgentStatus::Exited => Span::styled("✓", Style::new().fg(Color::Indexed(2))),
+        AgentStatus::Idle => Span::styled("○", Style::new().fg(DIM)),
+    }
+}
+
+pub fn draw(f: &mut Frame, app: &mut App) {
+    let full = f.area();
+    app.hits.clear();
+    let areas = app.areas(full);
+    if let Some(r) = areas.sidebar {
+        draw_sidebar(f, app, r);
+        let sep = Rect::new(r.x + r.width, r.y, 1, r.height);
+        let style = if app.focus == Focus::Sidebar { Style::new().fg(ACCENT) } else { Style::new().fg(DIM) };
+        for y in sep.y..sep.y + sep.height {
+            f.buffer_mut()[(sep.x, y)].set_symbol("│").set_style(style);
+        }
+    }
+    if let Some(r) = areas.tabbar {
+        draw_tabbar(f, app, r);
+    }
+    draw_panes(f, app, areas.panes);
+    if let Some(r) = areas.status {
+        draw_status(f, app, r);
+    }
+    if app.prefix_pending {
+        draw_which_key(f, app, full);
+    }
+    match &app.overlay {
+        Some(Overlay::Composer(_)) => draw_composer(f, app, full),
+        Some(Overlay::Picker(_)) => draw_picker(f, app, full),
+        Some(Overlay::Rename(_, buf)) => {
+            let r = centered(full, 50, 3);
+            f.render_widget(Clear, r);
+            let block = popup_block(" Rename session ");
+            let inner = block.inner(r);
+            f.render_widget(block, r);
+            f.render_widget(Paragraph::new(buf.text.as_str()), inner);
+            f.set_cursor_position(Position::new(inner.x + buf.cursor_pos().1, inner.y));
+        }
+        Some(Overlay::ConfirmKill(id)) => {
+            let name = app.sessions.get(id).map(|s| s.name.clone()).unwrap_or_default();
+            let r = centered(full, 50, 4);
+            f.render_widget(Clear, r);
+            let text = vec![Line::from(format!("Kill session '{name}'?")), Line::from("y: kill   any other key: cancel")];
+            f.render_widget(Paragraph::new(text).block(popup_block(" Confirm ")), r);
+        }
+        Some(Overlay::Help) => draw_help(f, app, full),
+        None => {}
+    }
+}
+
+fn popup_block(title: &str) -> Block<'_> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT))
+        .title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)))
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 3, w, h)
+}
+
+fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
+    let items = app.items();
+    let sidebar_focused = app.focus == Focus::Sidebar;
+    // Keep the selection visible
+    let skip = app.selected.saturating_sub(area.height.saturating_sub(1) as usize);
+    for (row, (idx, item)) in items.iter().enumerate().skip(skip).enumerate() {
+        if row as u16 >= area.height {
+            break;
+        }
+        let y = area.y + row as u16;
+        let line_area = Rect::new(area.x, y, area.width, 1);
+        let last_in_group = !matches!(items.get(idx + 1), Some(Item::Session(_)) | Some(Item::More { .. }));
+        let branch = if last_in_group { "└ " } else { "├ " };
+        let line = match item {
+            Item::Project(p) => Line::from(Span::styled(
+                format!(" {p}"),
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )),
+            Item::Session(id) => {
+                let Some(s) = app.sessions.get(id) else { continue };
+                let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
+                let mut style = Style::new();
+                if Some(*id) == app.attached {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
+                let name_w = area.width.saturating_sub(6 + vm.len() as u16) as usize;
+                let name: String = truncate(&s.name, name_w);
+                Line::from(vec![
+                    Span::styled(format!(" {branch}"), Style::new().fg(DIM)),
+                    Span::styled(name, style),
+                    Span::styled(vm.to_string(), Style::new().fg(DIM)),
+                    Span::raw(" "),
+                    status_glyph(app, s.status, exit),
+                ])
+            }
+            Item::More { count, .. } => Line::from(vec![
+                Span::styled(format!(" {branch}"), Style::new().fg(DIM)),
+                Span::styled(format!("{count} more..."), Style::new().fg(DIM).add_modifier(Modifier::ITALIC)),
+            ]),
+        };
+        let mut line_style = Style::new();
+        if idx == app.selected && sidebar_focused {
+            line_style = line_style.bg(Color::Indexed(8)).fg(Color::Indexed(15));
+        } else if matches!(item, Item::Session(id) if Some(*id) == app.attached) {
+            line_style = line_style.add_modifier(Modifier::BOLD);
+        }
+        f.render_widget(Paragraph::new(line).style(line_style), line_area);
+        app.hits.push((line_area, Hit::Sidebar(idx)));
+    }
+    if items.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(" no sessions", Style::new().fg(DIM)))),
+            Rect::new(area.x, area.y, area.width, 1),
+        );
+    }
+}
+
+fn truncate(s: &str, w: usize) -> String {
+    if s.width() <= w {
+        return s.to_owned();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        if out.width() + 1 >= w {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(s) = app.session() else { return };
+    let mut x = area.x;
+    let mut hits = Vec::new();
+    let mut spans = Vec::new();
+    for (i, t) in s.tabs.iter().enumerate() {
+        let title = t.panes.iter().find(|p| p.id == t.active_pane).map(|p| p.title.as_str()).unwrap_or("");
+        let label = format!(" {} {} ", i + 1, truncate(title, 20));
+        let w = label.width() as u16;
+        let style = if i == s.active_tab {
+            Style::new().fg(Color::Indexed(0)).bg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(DIM)
+        };
+        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
+        x += w;
+        spans.push(Span::styled(label, style));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    app.hits.extend(hits);
+}
+
+fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
+    let Some(s) = app.session().cloned() else {
+        let text = vec![
+            Line::from(""),
+            Line::from(Span::styled("roboport", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))),
+            Line::from(""),
+            Line::from(format!("{} c   start a new session", app.prefix.label())),
+            Line::from(format!("{} ?   all keys", app.prefix.label())),
+        ];
+        let r = centered(area, 40, 6);
+        f.render_widget(Paragraph::new(text).centered(), r);
+        return;
+    };
+    let Some(tab) = s.active_tab() else { return };
+    let base = roboport_core::Rect::new(0, 0, area.width, area.height);
+    let rects = layout::rects(&tab.layout, base);
+    let to_screen = |r: roboport_core::Rect| Rect::new(area.x + r.x, area.y + r.y, r.w, r.h);
+    let active = tab.active_pane;
+    let active_rect = rects.iter().find(|(id, _)| *id == active).map(|(_, r)| to_screen(*r));
+    let panes_focused = app.focus == Focus::Panes && app.overlay.is_none() && !app.prefix_pending;
+
+    let buf = f.buffer_mut();
+    for (id, r) in &rects {
+        let r = to_screen(*r);
+        if let Some(screen) = app.screens.get(id) {
+            draw_screen(buf, screen, r);
+            if screen.display_offset > 0 {
+                let tag = format!("[+{}]", screen.display_offset);
+                let x = r.x + r.width.saturating_sub(tag.len() as u16);
+                buf.set_string(x, r.y, tag, Style::new().fg(Color::Indexed(0)).bg(Color::Indexed(3)));
+            }
+        }
+        if let Some(p) = tab.panes.iter().find(|p| p.id == *id)
+            && let Some(code) = p.exit_code
+        {
+            let tag = format!(" exited ({code}) - {} x to close ", app.prefix.label());
+            let y = r.y + r.height.saturating_sub(1);
+            buf.set_string(r.x, y, tag, Style::new().add_modifier(Modifier::REVERSED));
+        }
+        app.hits.push((r, Hit::Pane(*id, r)));
+    }
+
+    // Separators, highlighted next to the active pane
+    for sep in layout::separators(&tab.layout, base) {
+        for i in 0..sep.len {
+            let (x, y) = if sep.vertical { (sep.x, sep.y + i) } else { (sep.x + i, sep.y) };
+            let (x, y) = (area.x + x, area.y + y);
+            let near = active_rect.is_some_and(|a| {
+                let grown = Rect::new(a.x.saturating_sub(1), a.y.saturating_sub(1), a.width + 2, a.height + 2);
+                grown.contains(Position::new(x, y))
+            });
+            let style = if near && rects.len() > 1 { Style::new().fg(ACCENT) } else { Style::new().fg(DIM) };
+            let sym = if sep.vertical { "│" } else { "─" };
+            buf[(x, y)].set_symbol(sym).set_style(style);
+        }
+    }
+
+    if panes_focused
+        && let (Some(r), Some(screen)) = (active_rect, app.screens.get(&active))
+        && screen.cursor.visible
+        && screen.cursor.col < r.width
+        && screen.cursor.row < r.height
+    {
+        f.set_cursor_position(Position::new(r.x + screen.cursor.col, r.y + screen.cursor.row));
+    }
+}
+
+fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
+    for (row, line) in screen.lines.iter().enumerate() {
+        if row as u16 >= r.height {
+            break;
+        }
+        let y = r.y + row as u16;
+        for (col, cell) in line.iter().enumerate() {
+            if col as u16 >= r.width {
+                break;
+            }
+            let x = r.x + col as u16;
+            let out = &mut buf[(x, y)];
+            if cell.flags & flags::WIDE_SPACER != 0 {
+                out.set_symbol(" ");
+                continue;
+            }
+            if cell.flags & flags::WIDE != 0 && col as u16 + 1 >= r.width {
+                // A wide char cut at the pane edge would spill into the neighbor
+                out.set_symbol(" ");
+            } else if let Some(extra) = &cell.extra {
+                let mut s = String::from(cell.ch);
+                s.push_str(extra);
+                out.set_symbol(&s);
+            } else {
+                out.set_char(cell.ch);
+            }
+            out.fg = color(cell.fg);
+            out.bg = color(cell.bg);
+            out.modifier = modifier(cell.flags);
+        }
+    }
+}
+
+fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+    let left = match app.session() {
+        Some(s) => {
+            let proj = s.project.as_deref().map(|p| format!("{p} / ")).unwrap_or_default();
+            let iso = if s.isolation == Isolation::DevVm { " [vm]" } else { "" };
+            format!(" {proj}{}{iso}", s.name)
+        }
+        None => " roboport".into(),
+    };
+    let right = match &app.message {
+        Some((m, _)) => format!("{m} "),
+        None if app.prefix_pending => "waiting for key... ".into(),
+        None => format!("{} menu ", app.prefix.label()),
+    };
+    let width = area.width as usize;
+    let pad = width.saturating_sub(left.width() + right.width());
+    let line = Line::from(vec![
+        Span::styled(left, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right, Style::new().fg(DIM)),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
+    let items = app.prefix_menu();
+    let key_w = items.iter().map(|(k, _)| k.len()).max().unwrap_or(1);
+    let lines: Vec<Line> = items
+        .iter()
+        .map(|(k, l)| {
+            Line::from(vec![
+                Span::styled(format!("{k:>key_w$}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::raw("  "),
+                Span::raw(*l),
+            ])
+        })
+        .collect();
+    let w = (key_w + 2 + items.iter().map(|(_, l)| l.len()).max().unwrap_or(0) + 4) as u16;
+    let h = lines.len() as u16 + 2;
+    let w = w.min(full.width);
+    let h = h.min(full.height);
+    let r = Rect::new(full.width - w, full.height.saturating_sub(h + 1), w, h);
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(popup_block(&format!(" {} ", app.prefix.label()))), r);
+}
+
+fn draw_help(f: &mut Frame, app: &App, full: Rect) {
+    let p = app.prefix.label();
+    let mut lines = vec![Line::from(Span::styled(
+        format!("After {p}:"),
+        Style::new().add_modifier(Modifier::BOLD),
+    ))];
+    for (k, l) in app.prefix_menu() {
+        lines.push(Line::from(format!("  {k:<10} {l}")));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled("Direct keys:", Style::new().add_modifier(Modifier::BOLD))));
+    for (k, l) in [
+        ("alt+h/j/k/l", "focus pane (left of the first pane: sidebar)"),
+        ("alt+n / alt+p", "next / previous session"),
+        ("alt+1..9", "select tab"),
+        ("sidebar", "j/k move, enter open, r rename, x kill, c new, / find"),
+        ("mouse", "click to focus, wheel to scroll"),
+    ] {
+        lines.push(Line::from(format!("  {k:<14} {l}")));
+    }
+    let r = centered(full, 70, lines.len() as u16 + 2);
+    f.render_widget(Clear, r);
+    f.render_widget(Paragraph::new(lines).block(popup_block(" Keys ")), r);
+}
+
+fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
+    let Some(Overlay::Composer(c)) = &app.overlay else { return };
+    let w = (full.width * 7 / 10).clamp(40, 100).min(full.width);
+    let prompt_h = 6u16;
+    let h = (prompt_h + 2 + 4 + 3 + 2).min(full.height);
+    let r = centered(full, w, h);
+    f.render_widget(Clear, r);
+    let block = popup_block(" New session ");
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+
+    let label = |name: &str, field: Field| {
+        let style = if c.field == field {
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(DIM)
+        };
+        Span::styled(format!("{name:<11}"), style)
+    };
+    let mut y = inner.y;
+    // Prompt
+    let prompt_area = Rect::new(inner.x, y + 1, inner.width, prompt_h);
+    f.render_widget(Paragraph::new(Line::from(label("Prompt", Field::Prompt))), Rect::new(inner.x, y, inner.width, 1));
+    let pblock = Block::bordered().border_type(BorderType::Rounded).border_style(if c.field == Field::Prompt {
+        Style::new().fg(ACCENT)
+    } else {
+        Style::new().fg(DIM)
+    });
+    let pin = pblock.inner(prompt_area);
+    f.render_widget(pblock, prompt_area);
+    let (crow, ccol) = c.prompt.cursor_pos();
+    let scroll = crow.saturating_sub(pin.height.saturating_sub(1));
+    f.render_widget(Paragraph::new(c.prompt.text.as_str()).scroll((scroll, 0)), pin);
+    if c.prompt.text.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled("What should the agent do? (optional)", Style::new().fg(DIM))),
+            pin,
+        );
+    }
+    y += 1 + prompt_h;
+
+    let choice = |v: &str, active: bool| {
+        if active {
+            Span::styled(format!("< {v} >"), Style::new().add_modifier(Modifier::BOLD))
+        } else {
+            Span::raw(format!("  {v}  "))
+        }
+    };
+    let iso = match c.isolation {
+        Isolation::Naked => "naked",
+        Isolation::DevVm => "devvm (not available yet)",
+    };
+    let rows = vec![
+        Line::from(vec![label("Harness", Field::Harness), choice(&c.harnesses[c.harness], c.field == Field::Harness)]),
+        Line::from(vec![label("Isolation", Field::Isolation), choice(iso, c.field == Field::Isolation)]),
+        Line::from(vec![Span::styled(format!("{:<11}", "Runner"), Style::new().fg(DIM)), Span::raw("  local")]),
+        Line::from(vec![label("Directory", Field::Dir), Span::raw("  "), Span::raw(c.dir.text.as_str())]),
+        Line::from(vec![label("Name", Field::Name), Span::raw("  "), Span::raw(c.name.text.as_str())]),
+    ];
+    f.render_widget(Paragraph::new(rows), Rect::new(inner.x, y, inner.width, 5));
+    let footer_y = inner.y + inner.height.saturating_sub(1);
+    let footer = match &c.error {
+        Some(e) => Line::from(Span::styled(e.clone(), Style::new().fg(Color::Indexed(1)))),
+        None => Line::from(Span::styled(
+            "enter start  tab field  ←/→ choose  alt+enter newline  ctrl+g $EDITOR  esc cancel",
+            Style::new().fg(DIM),
+        )),
+    };
+    f.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), Rect::new(inner.x, footer_y, inner.width, 1));
+
+    match c.field {
+        Field::Prompt => {
+            let row = crow - scroll;
+            f.set_cursor_position(Position::new(pin.x + ccol.min(pin.width.saturating_sub(1)), pin.y + row));
+        }
+        Field::Dir => f.set_cursor_position(Position::new(inner.x + 13 + c.dir.cursor_pos().1, y + 3)),
+        Field::Name => f.set_cursor_position(Position::new(inner.x + 13 + c.name.cursor_pos().1, y + 4)),
+        _ => {}
+    }
+}
+
+fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
+    let Some(Overlay::Picker(p)) = &app.overlay else { return };
+    let list = overlay::filter(app.sessions.values(), &p.query.text);
+    let h = (list.len() as u16 + 4).clamp(6, full.height.saturating_sub(4).max(6));
+    let r = centered(full, 70, h);
+    f.render_widget(Clear, r);
+    let block = popup_block(" Find session ");
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![Span::styled("> ", Style::new().fg(ACCENT)), Span::raw(p.query.text.as_str())])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    f.set_cursor_position(Position::new(inner.x + 2 + p.query.cursor_pos().1, inner.y));
+    let rows = inner.height.saturating_sub(1) as usize;
+    let skip = p.selected.saturating_sub(rows.saturating_sub(1));
+    for (i, s) in list.iter().enumerate().skip(skip).take(rows) {
+        let y = inner.y + 1 + (i - skip) as u16;
+        let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
+        let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
+        if !s.title.is_empty() {
+            spans.push(Span::styled(format!("  {}", s.title), Style::new().fg(DIM)));
+        }
+        let style = if i == p.selected { Style::new().bg(Color::Indexed(8)) } else { Style::new() };
+        f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
+    }
+}
