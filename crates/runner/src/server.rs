@@ -1,0 +1,226 @@
+//! One task per client connection
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, bail};
+use roboport_core::policy;
+use roboport_proto::*;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::time::Instant;
+
+use crate::state::{Runner, RunnerEvent, View};
+
+/// Minimum time between two screen updates to one client
+const FRAME: Duration = Duration::from_millis(8);
+
+struct Conn {
+    runner: Arc<Runner>,
+    id: u64,
+    profile: Profile,
+    hello: bool,
+    subscribed: bool,
+    view: Option<View>,
+    /// The view changed and needs a render now
+    dirty: bool,
+    out: Vec<ServerMsg>,
+}
+
+pub async fn serve<R, W>(runner: Arc<Runner>, mut rd: R, mut wr: W, profile: Profile) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut events = runner.subscribe();
+    let mut generation = runner.generation();
+    let mut shutdown = runner.shutdown_signal();
+    let mut conn = Conn {
+        id: runner.next_conn(),
+        runner,
+        profile,
+        hello: false,
+        subscribed: false,
+        view: None,
+        dirty: false,
+        out: Vec::new(),
+    };
+    let mut dec = FrameDecoder::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut last_frame = Instant::now() - FRAME;
+
+    loop {
+        tokio::select! {
+            n = rd.read(&mut buf) => {
+                let n = n?;
+                if n == 0 {
+                    break;
+                }
+                dec.push(&buf[..n]);
+                while let Some(msg) = dec.next_msg::<ClientMsg>()? {
+                    if let Err(e) = conn.handle(msg) {
+                        conn.out.push(ServerMsg::Error(e.to_string()));
+                    }
+                }
+            }
+            ev = events.recv() => match ev {
+                Ok(ev) => conn.on_event(ev),
+                Err(RecvError::Lagged(_)) => {
+                    if conn.subscribed {
+                        conn.out.push(ServerMsg::Sessions(conn.runner.list(conn.profile)));
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            },
+            _ = generation.changed(), if conn.view.is_some() => {
+                tokio::time::sleep_until(last_frame + FRAME).await;
+                conn.dirty = true;
+            }
+            _ = shutdown.changed() => break,
+        }
+        if conn.dirty {
+            conn.dirty = false;
+            conn.render();
+            last_frame = Instant::now();
+        }
+        if !conn.out.is_empty() {
+            let mut bytes = Vec::new();
+            for m in conn.out.drain(..) {
+                bytes.extend(encode(&m));
+            }
+            wr.write_all(&bytes).await?;
+            wr.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+impl Conn {
+    fn handle(&mut self, msg: ClientMsg) -> Result<()> {
+        let r = Arc::clone(&self.runner);
+        let p = self.profile;
+        match msg {
+            ClientMsg::Hello { version, .. } => {
+                if version != PROTOCOL_VERSION {
+                    bail!("protocol version {version} is not supported, the runner uses {PROTOCOL_VERSION}");
+                }
+                self.hello = true;
+                self.out.push(ServerMsg::Hello {
+                    version: PROTOCOL_VERSION,
+                    runner_version: env!("CARGO_PKG_VERSION").into(),
+                    profile: p,
+                });
+                return Ok(());
+            }
+            ClientMsg::DeclareProfile(req) => {
+                self.profile = policy::lower(p, req);
+                return Ok(());
+            }
+            _ if !self.hello => bail!("send Hello first"),
+            _ => {}
+        }
+        match msg {
+            ClientMsg::Hello { .. } | ClientMsg::DeclareProfile(_) => {}
+            ClientMsg::ListSessions => self.out.push(ServerMsg::Sessions(r.list(p))),
+            ClientMsg::Subscribe => {
+                self.subscribed = true;
+                self.out.push(ServerMsg::Sessions(r.list(p)));
+            }
+            ClientMsg::CreateSession(req) => {
+                let id = r.create_session(p, req)?;
+                self.out.push(ServerMsg::Created(id));
+            }
+            ClientMsg::KillSession(id) => r.kill_session(p, id)?,
+            ClientMsg::RenameSession { id, name } => r.rename(p, id, &name)?,
+            ClientMsg::Attach { session, viewport } => {
+                let view = View { conn: self.id, session, viewport, seen: HashMap::new() };
+                r.attach(p, &view)?;
+                if let Some(info) = r.session_info(p, session) {
+                    self.out.push(ServerMsg::SessionUpdated(info));
+                }
+                self.view = Some(view);
+                self.dirty = true;
+            }
+            ClientMsg::Detach => self.view = None,
+            ClientMsg::Resize { viewport } => {
+                if let Some(v) = &mut self.view {
+                    v.viewport = viewport;
+                    r.attach(p, v)?;
+                    self.dirty = true;
+                }
+            }
+            ClientMsg::Input { pane, event } => r.input(p, pane, event)?,
+            ClientMsg::NewTab { session, command } => r.new_tab(p, session, command)?,
+            ClientMsg::SelectTab { session, index } => r.select_tab(p, session, index)?,
+            ClientMsg::Split { pane, dir, command } => r.split(p, pane, dir, command)?,
+            ClientMsg::ClosePane(pane) => r.close_pane(p, pane)?,
+            ClientMsg::FocusPane(pane) => r.focus_pane(p, pane)?,
+            ClientMsg::Scroll { pane, delta } => r.scroll(p, pane, delta)?,
+            ClientMsg::OuterColors(c) => {
+                if p == Profile::Owner {
+                    r.set_outer_colors(c);
+                }
+            }
+            ClientMsg::Shutdown => {
+                if p != Profile::Owner {
+                    bail!("only the owner can stop the runner");
+                }
+                r.shutdown();
+            }
+            ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
+            ClientMsg::Ping => self.out.push(ServerMsg::Pong),
+        }
+        Ok(())
+    }
+
+    fn attached_to(&self, session: SessionId) -> bool {
+        self.view.as_ref().is_some_and(|v| v.session == session)
+    }
+
+    fn on_event(&mut self, ev: RunnerEvent) {
+        if !self.hello {
+            return;
+        }
+        match ev {
+            RunnerEvent::Session(id) => {
+                if (self.subscribed || self.attached_to(id))
+                    && let Some(info) = self.runner.session_info(self.profile, id)
+                {
+                    self.out.push(ServerMsg::SessionUpdated(info));
+                }
+            }
+            RunnerEvent::Removed(id) => {
+                if self.subscribed {
+                    self.out.push(ServerMsg::SessionRemoved(id));
+                }
+                if self.attached_to(id) {
+                    self.view = None;
+                    self.out.push(ServerMsg::Detached);
+                }
+            }
+            RunnerEvent::Notify { session, pane, title, body } => {
+                let visible = self.runner.session_info(self.profile, session).is_some();
+                if visible && (self.subscribed || self.attached_to(session)) {
+                    self.out.push(ServerMsg::Notify { session, pane, title, body });
+                }
+            }
+            RunnerEvent::Clipboard { session, text } => {
+                if self.attached_to(session) {
+                    self.out.push(ServerMsg::SetClipboard(text));
+                }
+            }
+        }
+    }
+
+    fn render(&mut self) {
+        let Some(view) = &mut self.view else { return };
+        match self.runner.render(view) {
+            Some(updates) => self.out.extend(updates.into_iter().map(ServerMsg::PaneUpdate)),
+            None => {
+                self.view = None;
+                self.out.push(ServerMsg::Detached);
+            }
+        }
+    }
+}

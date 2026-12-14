@@ -1,0 +1,757 @@
+//! Sessions, tabs and panes. Lock order: `Runner::state` before `Pane::inner`
+
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use roboport_core::config::Config;
+use roboport_core::layout::{self, Rect};
+use roboport_core::{policy, project};
+use roboport_proto::*;
+use roboport_term::pty::{self, Pty, SpawnSpec};
+use roboport_term::vt::VtOptions;
+use roboport_term::{PaneTerm, TermEvent};
+use tokio::sync::{broadcast, watch};
+
+#[derive(Debug, Clone)]
+pub enum RunnerEvent {
+    Session(SessionId),
+    Removed(SessionId),
+    Notify { session: SessionId, pane: PaneId, title: String, body: String },
+    Clipboard { session: SessionId, text: String },
+}
+
+pub struct PaneInner {
+    pub term: PaneTerm,
+    pub pty: Pty,
+    pub generation: u64,
+    pub exit_code: Option<i32>,
+    pub is_shell: bool,
+    pub closed: bool,
+}
+
+pub struct Pane {
+    pub id: PaneId,
+    pub session: SessionId,
+    pub inner: Mutex<PaneInner>,
+    pub last_activity: AtomicU64,
+}
+
+impl Pane {
+    pub fn lock(&self) -> MutexGuard<'_, PaneInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct Tab {
+    id: TabId,
+    name: String,
+    layout: Layout,
+    active_pane: PaneId,
+}
+
+struct Session {
+    id: SessionId,
+    name: String,
+    project: Option<String>,
+    cwd: PathBuf,
+    isolation: Isolation,
+    harness: Option<String>,
+    tabs: Vec<Tab>,
+    active_tab: usize,
+    created_at: u64,
+    /// Connection whose viewport decides pane sizes
+    size_owner: Option<u64>,
+}
+
+#[derive(Default)]
+struct State {
+    sessions: BTreeMap<SessionId, Session>,
+    panes: HashMap<PaneId, Arc<Pane>>,
+    next_id: u64,
+}
+
+impl State {
+    fn next(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn find_pane(&self, pane: PaneId) -> Option<(SessionId, usize)> {
+        self.sessions.values().find_map(|s| {
+            s.tabs
+                .iter()
+                .position(|t| layout::panes(&t.layout).contains(&pane))
+                .map(|i| (s.id, i))
+        })
+    }
+}
+
+/// What a connection has already seen of one pane
+#[derive(Default)]
+pub struct Seen {
+    generation: u64,
+    size: Size,
+    hashes: Vec<u64>,
+    cursor: Cursor,
+    offset: u32,
+}
+
+pub struct View {
+    pub conn: u64,
+    pub session: SessionId,
+    pub viewport: Size,
+    pub seen: HashMap<PaneId, Seen>,
+}
+
+pub struct Runner {
+    pub config: Config,
+    state: Mutex<State>,
+    events: broadcast::Sender<RunnerEvent>,
+    generation: watch::Sender<u64>,
+    shutdown: watch::Sender<bool>,
+    outer: Mutex<OuterColors>,
+    next_conn: AtomicU64,
+}
+
+/// argv, extra env, is a shell
+type Resolved = (Vec<String>, Vec<(String, String)>, bool);
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn hash_line(cells: &[Cell]) -> u64 {
+    let mut h = DefaultHasher::new();
+    cells.hash(&mut h);
+    h.finish()
+}
+
+fn short_name(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().take(5).collect();
+    let mut name = words.join(" ");
+    if name.chars().count() > 32 {
+        name = name.chars().take(31).collect::<String>() + "...";
+    }
+    name
+}
+
+impl Runner {
+    pub fn new(config: Config) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            state: Mutex::new(State::default()),
+            events: broadcast::channel(1024).0,
+            generation: watch::channel(0).0,
+            shutdown: watch::channel(false).0,
+            outer: Mutex::new(OuterColors::default()),
+            next_conn: AtomicU64::new(1),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn next_conn(&self) -> u64 {
+        self.next_conn.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<RunnerEvent> {
+        self.events.subscribe()
+    }
+
+    pub fn generation(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+
+    pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
+
+    fn emit(&self, ev: RunnerEvent) {
+        let _ = self.events.send(ev);
+    }
+
+    fn bump(&self) {
+        self.generation.send_modify(|g| *g += 1);
+    }
+
+    // ---- spawning ----
+
+    fn resolve(&self, cmd: &CommandSpec) -> Result<Resolved> {
+        Ok(match cmd {
+            CommandSpec::Shell => (vec![self.config.shell()], Vec::new(), true),
+            CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
+            CommandSpec::Argv(_) => bail!("empty command"),
+            CommandSpec::Harness { name, prompt } => {
+                let h = self
+                    .config
+                    .harness
+                    .get(name)
+                    .with_context(|| format!("unknown harness '{name}'"))?;
+                let mut argv = h.command.clone();
+                if h.prompt_arg
+                    && let Some(p) = prompt.as_ref().filter(|p| !p.trim().is_empty())
+                {
+                    argv.push(p.clone());
+                }
+                let env = h.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                (argv, env, false)
+            }
+        })
+    }
+
+    fn spawn_pane(
+        self: &Arc<Self>,
+        session: SessionId,
+        id: PaneId,
+        cmd: &CommandSpec,
+        cwd: &Path,
+        size: Size,
+    ) -> Result<Arc<Pane>> {
+        let (argv, mut env, is_shell) = self.resolve(cmd)?;
+        env.push(("ROBOPORT".into(), "1".into()));
+        env.push(("ROBOPORT_SESSION".into(), session.to_string()));
+        env.push(("ROBOPORT_PANE".into(), id.to_string()));
+        let size = Size::new(size.cols.max(2), size.rows.max(1));
+        let (pty, reader) = pty::spawn(SpawnSpec { argv: &argv, cwd, env: &env, size })?;
+        let mut term = PaneTerm::new(
+            size,
+            VtOptions {
+                scrollback: self.config.runner.scrollback,
+                clipboard_write: self.config.runner.clipboard_write,
+            },
+        );
+        term.set_outer_colors(*self.outer.lock().unwrap());
+        let pane = Arc::new(Pane {
+            id,
+            session,
+            inner: Mutex::new(PaneInner {
+                term,
+                pty,
+                generation: 1,
+                exit_code: None,
+                is_shell,
+                closed: false,
+            }),
+            last_activity: AtomicU64::new(now()),
+        });
+        let runner = Arc::clone(self);
+        let p = Arc::clone(&pane);
+        std::thread::Builder::new()
+            .name(format!("pane-{id}"))
+            .spawn(move || runner.read_loop(p, reader))
+            .context("spawn reader thread")?;
+        Ok(pane)
+    }
+
+    fn read_loop(self: Arc<Self>, pane: Arc<Pane>, mut reader: Box<dyn Read + Send>) {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let (events, changed) = {
+                let mut p = pane.lock();
+                let before = (p.term.status(), p.term.title().to_owned());
+                let events = p.term.feed(&buf[..n]);
+                for ev in &events {
+                    if let TermEvent::PtyWrite(bytes) = ev {
+                        let _ = p.pty.writer.write_all(bytes);
+                        let _ = p.pty.writer.flush();
+                    }
+                }
+                p.generation += 1;
+                let after = (p.term.status(), p.term.title().to_owned());
+                (events, before != after)
+            };
+            pane.last_activity.store(now(), Ordering::Relaxed);
+            for ev in events {
+                match ev {
+                    TermEvent::Notify { title, body } => self.emit(RunnerEvent::Notify {
+                        session: pane.session,
+                        pane: pane.id,
+                        title,
+                        body,
+                    }),
+                    TermEvent::ClipboardStore(text) => {
+                        self.emit(RunnerEvent::Clipboard { session: pane.session, text })
+                    }
+                    TermEvent::PtyWrite(_) => {}
+                }
+            }
+            if changed {
+                self.emit(RunnerEvent::Session(pane.session));
+            }
+            self.bump();
+        }
+        self.pane_exited(&pane);
+    }
+
+    fn pane_exited(&self, pane: &Arc<Pane>) {
+        let mut code = None;
+        // The child can still be alive for a moment after the PTY closes
+        for _ in 0..40 {
+            let mut p = pane.lock();
+            if p.closed {
+                return;
+            }
+            if let Ok(Some(status)) = p.pty.child.try_wait() {
+                code = Some(status.exit_code() as i32);
+                break;
+            }
+            drop(p);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let is_shell = {
+            let mut p = pane.lock();
+            p.exit_code = Some(code.unwrap_or(-1));
+            p.term.on_exit();
+            p.generation += 1;
+            p.is_shell
+        };
+        if is_shell || !self.config.runner.keep_exited {
+            self.remove_pane(pane.id);
+        } else {
+            self.emit(RunnerEvent::Session(pane.session));
+            self.bump();
+        }
+    }
+
+    /// Remove a pane from its tab; drops empty tabs and sessions
+    fn remove_pane(&self, pane_id: PaneId) {
+        let mut st = self.state();
+        let Some(pane) = st.panes.remove(&pane_id) else { return };
+        {
+            let mut p = pane.lock();
+            p.closed = true;
+            let _ = p.pty.child.kill();
+        }
+        let Some((sid, tab_idx)) = st.find_pane(pane_id) else { return };
+        let session = st.sessions.get_mut(&sid).unwrap();
+        let tab = session.tabs.remove(tab_idx);
+        match layout::remove(tab.layout, pane_id) {
+            Some(new_layout) => {
+                let active = if tab.active_pane == pane_id {
+                    layout::panes(&new_layout)[0]
+                } else {
+                    tab.active_pane
+                };
+                session.tabs.insert(
+                    tab_idx,
+                    Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active },
+                );
+            }
+            None => {
+                if session.active_tab >= session.tabs.len() {
+                    session.active_tab = session.tabs.len().saturating_sub(1);
+                }
+            }
+        }
+        if session.tabs.is_empty() {
+            st.sessions.remove(&sid);
+            self.emit(RunnerEvent::Removed(sid));
+        } else {
+            self.emit(RunnerEvent::Session(sid));
+        }
+        drop(st);
+        self.bump();
+    }
+
+    // ---- queries ----
+
+    fn info(&self, st: &State, s: &Session) -> SessionInfo {
+        let mut status = AgentStatus::Idle;
+        let mut any = false;
+        let mut last_activity = s.created_at;
+        let mut tabs = Vec::new();
+        for t in &s.tabs {
+            let mut panes = Vec::new();
+            for id in layout::panes(&t.layout) {
+                let Some(pane) = st.panes.get(&id) else { continue };
+                last_activity = last_activity.max(pane.last_activity.load(Ordering::Relaxed));
+                let p = pane.lock();
+                let ps = p.term.status();
+                status = if any { status.max(ps) } else { ps };
+                any = true;
+                panes.push(PaneInfo {
+                    id,
+                    title: p.term.title().to_owned(),
+                    status: ps,
+                    exit_code: p.exit_code,
+                });
+            }
+            tabs.push(TabInfo {
+                id: t.id,
+                name: t.name.clone(),
+                layout: t.layout.clone(),
+                active_pane: t.active_pane,
+                panes,
+            });
+        }
+        let title = tabs
+            .get(s.active_tab)
+            .and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane))
+            .map(|p| p.title.clone())
+            .unwrap_or_default();
+        SessionInfo {
+            id: s.id,
+            name: s.name.clone(),
+            project: s.project.clone(),
+            cwd: s.cwd.clone(),
+            isolation: s.isolation,
+            harness: s.harness.clone(),
+            status,
+            title,
+            created_at: s.created_at,
+            last_activity,
+            tabs,
+            active_tab: s.active_tab,
+        }
+    }
+
+    pub fn session_info(&self, profile: Profile, id: SessionId) -> Option<SessionInfo> {
+        let st = self.state();
+        let s = st.sessions.get(&id)?;
+        policy::may_access(profile, s.isolation).then(|| self.info(&st, s))
+    }
+
+    pub fn list(&self, profile: Profile) -> Vec<SessionInfo> {
+        let st = self.state();
+        st.sessions
+            .values()
+            .filter(|s| policy::may_access(profile, s.isolation))
+            .map(|s| self.info(&st, s))
+            .collect()
+    }
+
+    fn check_session(&self, st: &State, profile: Profile, id: SessionId) -> Result<()> {
+        match st.sessions.get(&id) {
+            Some(s) if policy::may_access(profile, s.isolation) => Ok(()),
+            _ => bail!("no such session"),
+        }
+    }
+
+    fn pane_checked(&self, profile: Profile, pane: PaneId) -> Result<Arc<Pane>> {
+        let st = self.state();
+        let p = st.panes.get(&pane).context("no such pane")?.clone();
+        self.check_session(&st, profile, p.session)?;
+        Ok(p)
+    }
+
+    // ---- commands ----
+
+    pub fn create_session(self: &Arc<Self>, profile: Profile, req: CreateSession) -> Result<SessionId> {
+        policy::may_create(profile, req.isolation).map_err(anyhow::Error::msg)?;
+        if req.isolation == Isolation::DevVm {
+            bail!("DevVM sessions are not available yet");
+        }
+        let cwd = req
+            .cwd
+            .filter(|d| d.is_dir())
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let project = project::project_name(&cwd);
+        let (harness, default_name) = match &req.command {
+            CommandSpec::Harness { name, prompt: Some(p) } if !p.trim().is_empty() => {
+                (Some(name.clone()), short_name(p))
+            }
+            CommandSpec::Harness { name, .. } => (Some(name.clone()), name.clone()),
+            CommandSpec::Shell => (None, "shell".into()),
+            CommandSpec::Argv(argv) => (
+                None,
+                argv.first()
+                    .and_then(|a| Path::new(a).file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "command".into()),
+            ),
+        };
+        let (sid, tid, pid) = {
+            let mut st = self.state();
+            (st.next(), st.next(), st.next())
+        };
+        let pane = self.spawn_pane(sid, pid, &req.command, &cwd, req.size)?;
+        let mut st = self.state();
+        let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
+        st.panes.insert(pid, pane);
+        st.sessions.insert(
+            sid,
+            Session {
+                id: sid,
+                name: roboport_term::sanitize(&name),
+                project,
+                cwd,
+                isolation: req.isolation,
+                harness,
+                tabs: vec![Tab { id: tid, name: "1".into(), layout: Layout::Pane(pid), active_pane: pid }],
+                active_tab: 0,
+                created_at: now(),
+                size_owner: None,
+            },
+        );
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(sid)
+    }
+
+    pub fn kill_session(&self, profile: Profile, id: SessionId) -> Result<()> {
+        let panes: Vec<PaneId> = {
+            let st = self.state();
+            self.check_session(&st, profile, id)?;
+            st.sessions[&id].tabs.iter().flat_map(|t| layout::panes(&t.layout)).collect()
+        };
+        for p in panes {
+            self.remove_pane(p);
+        }
+        Ok(())
+    }
+
+    pub fn rename(&self, profile: Profile, id: SessionId, name: &str) -> Result<()> {
+        let mut st = self.state();
+        self.check_session(&st, profile, id)?;
+        let name = roboport_term::sanitize(name.trim());
+        if name.is_empty() {
+            bail!("empty name");
+        }
+        st.sessions.get_mut(&id).unwrap().name = name;
+        drop(st);
+        self.emit(RunnerEvent::Session(id));
+        Ok(())
+    }
+
+    pub fn new_tab(self: &Arc<Self>, profile: Profile, sid: SessionId, cmd: Option<CommandSpec>) -> Result<()> {
+        let (tid, pid, cmd, cwd, size) = {
+            let mut st = self.state();
+            self.check_session(&st, profile, sid)?;
+            let (tid, pid) = (st.next(), st.next());
+            let s = &st.sessions[&sid];
+            let size = s
+                .tabs
+                .get(s.active_tab)
+                .and_then(|t| st.panes.get(&t.active_pane))
+                .map(|p| p.lock().term.vt().size())
+                .unwrap_or(Size::new(80, 24));
+            (tid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), size)
+        };
+        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size)?;
+        let mut st = self.state();
+        st.panes.insert(pid, pane);
+        let Some(s) = st.sessions.get_mut(&sid) else { bail!("session is gone") };
+        let n = s.tabs.len() + 1;
+        s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid });
+        s.active_tab = s.tabs.len() - 1;
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn split(
+        self: &Arc<Self>,
+        profile: Profile,
+        target: PaneId,
+        dir: SplitDir,
+        cmd: Option<CommandSpec>,
+    ) -> Result<()> {
+        let (sid, pid, cmd, cwd, size) = {
+            let mut st = self.state();
+            let (sid, _) = st.find_pane(target).context("no such pane")?;
+            self.check_session(&st, profile, sid)?;
+            let pid = st.next();
+            let s = &st.sessions[&sid];
+            let size = st.panes[&target].lock().term.vt().size();
+            let half = match dir {
+                SplitDir::Horizontal => Size::new(size.cols / 2, size.rows),
+                SplitDir::Vertical => Size::new(size.cols, size.rows / 2),
+            };
+            (sid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), half)
+        };
+        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size)?;
+        let mut st = self.state();
+        st.panes.insert(pid, pane);
+        let (sid2, tab_idx) = st.find_pane(target).context("pane is gone")?;
+        let tab = &mut st.sessions.get_mut(&sid2).unwrap().tabs[tab_idx];
+        layout::split(&mut tab.layout, target, dir, pid);
+        tab.active_pane = pid;
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn close_pane(&self, profile: Profile, pane: PaneId) -> Result<()> {
+        self.pane_checked(profile, pane)?;
+        self.remove_pane(pane);
+        Ok(())
+    }
+
+    pub fn select_tab(&self, profile: Profile, sid: SessionId, index: usize) -> Result<()> {
+        let mut st = self.state();
+        self.check_session(&st, profile, sid)?;
+        let s = st.sessions.get_mut(&sid).unwrap();
+        if index < s.tabs.len() {
+            s.active_tab = index;
+        }
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn focus_pane(&self, profile: Profile, pane: PaneId) -> Result<()> {
+        let mut st = self.state();
+        let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
+        self.check_session(&st, profile, sid)?;
+        let s = st.sessions.get_mut(&sid).unwrap();
+        s.active_tab = tab_idx;
+        s.tabs[tab_idx].active_pane = pane;
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn input(&self, profile: Profile, pane: PaneId, ev: InputEvent) -> Result<()> {
+        let pane = self.pane_checked(profile, pane)?;
+        let changed = {
+            let mut p = pane.lock();
+            let before = p.term.status();
+            let bytes = p.term.input(ev);
+            if !bytes.is_empty() {
+                p.pty.writer.write_all(&bytes).context("write to pane")?;
+                p.pty.writer.flush().ok();
+            }
+            p.generation += 1;
+            before != p.term.status()
+        };
+        if changed {
+            self.emit(RunnerEvent::Session(pane.session));
+        }
+        self.bump();
+        Ok(())
+    }
+
+    pub fn scroll(&self, profile: Profile, pane: PaneId, delta: i32) -> Result<()> {
+        let pane = self.pane_checked(profile, pane)?;
+        let mut p = pane.lock();
+        p.term.scroll(delta);
+        p.generation += 1;
+        drop(p);
+        self.bump();
+        Ok(())
+    }
+
+    pub fn capture(&self, profile: Profile, sid: SessionId) -> Result<Vec<String>> {
+        let st = self.state();
+        self.check_session(&st, profile, sid)?;
+        let s = &st.sessions[&sid];
+        let tab = s.tabs.get(s.active_tab).context("session has no tab")?;
+        let pane = st.panes.get(&tab.active_pane).context("no active pane")?;
+        let p = pane.lock();
+        let vt = p.term.vt();
+        let lines = (0..vt.size().rows)
+            .map(|r| {
+                vt.line(r)
+                    .iter()
+                    .filter(|c| c.flags & flags::WIDE_SPACER == 0)
+                    .map(|c| match &c.extra {
+                        Some(x) => format!("{}{x}", c.ch),
+                        None => c.ch.to_string(),
+                    })
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        Ok(lines)
+    }
+
+    pub fn set_outer_colors(&self, colors: OuterColors) {
+        *self.outer.lock().unwrap() = colors;
+        let st = self.state();
+        for pane in st.panes.values() {
+            pane.lock().term.set_outer_colors(colors);
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let ids: Vec<PaneId> = self.state().panes.keys().copied().collect();
+        for id in ids {
+            self.remove_pane(id);
+        }
+        let _ = self.shutdown.send(true);
+    }
+
+    // ---- rendering ----
+
+    pub fn attach(&self, profile: Profile, view: &View) -> Result<()> {
+        let mut st = self.state();
+        self.check_session(&st, profile, view.session)?;
+        st.sessions.get_mut(&view.session).unwrap().size_owner = Some(view.conn);
+        drop(st);
+        self.bump();
+        Ok(())
+    }
+
+    /// Changed lines of the visible panes. None when the session is gone
+    pub fn render(&self, view: &mut View) -> Option<Vec<PaneUpdate>> {
+        let st = self.state();
+        let s = st.sessions.get(&view.session)?;
+        let tab = s.tabs.get(s.active_tab)?;
+        let owner = s.size_owner == Some(view.conn);
+        let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);
+        let mut out = Vec::new();
+        for (id, rect) in layout::rects(&tab.layout, area) {
+            let Some(pane) = st.panes.get(&id) else { continue };
+            let mut p = pane.lock();
+            let want = Size::new(rect.w, rect.h);
+            if owner && rect.w >= 2 && rect.h >= 1 && p.term.vt().size() != want {
+                p.term.resize(want);
+                let _ = p.pty.resize(want);
+                p.generation += 1;
+            }
+            let seen = view.seen.entry(id).or_default();
+            if seen.generation == p.generation && seen.size == p.term.vt().size() {
+                continue;
+            }
+            let vt = p.term.vt();
+            let size = vt.size();
+            if seen.size != size {
+                seen.hashes.clear();
+            }
+            seen.hashes.resize(size.rows as usize, 0);
+            let mut lines = Vec::new();
+            for row in 0..size.rows {
+                let cells = vt.line(row);
+                let h = hash_line(&cells);
+                if seen.hashes[row as usize] != h || seen.size != size {
+                    seen.hashes[row as usize] = h;
+                    lines.push((row, cells));
+                }
+            }
+            let cursor = vt.cursor();
+            let offset = vt.display_offset();
+            if lines.is_empty() && cursor == seen.cursor && offset == seen.offset && seen.size == size {
+                seen.generation = p.generation;
+                continue;
+            }
+            seen.generation = p.generation;
+            seen.size = size;
+            seen.cursor = cursor;
+            seen.offset = offset;
+            out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset });
+        }
+        // Forget panes that are no longer visible so they redraw fully when shown again
+        let visible = layout::panes(&tab.layout);
+        view.seen.retain(|id, _| visible.contains(id));
+        Some(out)
+    }
+}

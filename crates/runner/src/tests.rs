@@ -1,0 +1,152 @@
+//! Runner and client over an in-memory pipe
+
+use std::time::Duration;
+
+use roboport_core::config::Config;
+use roboport_proto::*;
+
+use crate::conn::Connection;
+use crate::state::Runner;
+
+async fn connect(runner: &std::sync::Arc<Runner>, profile: Profile) -> Connection {
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let (srd, swr) = tokio::io::split(server);
+    tokio::spawn(crate::server::serve(runner.clone(), srd, swr, profile));
+    let (crd, cwr) = tokio::io::split(client);
+    Connection::from_stream(crd, cwr, "test").await.unwrap()
+}
+
+fn argv(cmd: &str) -> CommandSpec {
+    CommandSpec::Argv(vec!["sh".into(), "-c".into(), cmd.into()])
+}
+
+fn create(cmd: &str, isolation: Isolation) -> ClientMsg {
+    ClientMsg::CreateSession(CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv(cmd),
+        isolation,
+        size: Size::new(40, 10),
+    })
+}
+
+/// Collect screen text of a pane until `pred` matches or time runs out
+async fn screen_until(conn: &mut Connection, pred: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let mut screen = vec![String::new(); 50];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let msg = tokio::time::timeout_at(deadline, conn.recv()).await;
+        let Ok(Ok(Some(msg))) = msg else { return screen };
+        if let ServerMsg::PaneUpdate(u) = msg {
+            for (row, cells) in u.lines {
+                screen[row as usize] = cells.iter().map(|c| c.ch).collect::<String>().trim_end().into();
+            }
+            if pred(&screen) {
+                return screen;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn create_attach_type_and_see_output() {
+    let runner = Runner::new(Config::default());
+    let mut c = connect(&runner, Profile::Owner).await;
+    let id = c
+        .request(&create("read x; echo got:$x; sleep 5", Isolation::Naked), |m| match m {
+            ServerMsg::Created(id) => Some(id),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(30, 8) }).await.unwrap();
+    let info = runner.list(Profile::Owner).into_iter().find(|s| s.id == id).unwrap();
+    let pane = info.tabs[0].active_pane;
+    for ch in "hi".chars() {
+        let ev = InputEvent::Key(KeyEvent::new(KeyCode::Char(ch), 0));
+        c.send(&ClientMsg::Input { pane, event: ev }).await.unwrap();
+    }
+    let ev = InputEvent::Key(KeyEvent::new(KeyCode::Enter, 0));
+    c.send(&ClientMsg::Input { pane, event: ev }).await.unwrap();
+    let screen = screen_until(&mut c, |s| s.iter().any(|l| l == "got:hi")).await;
+    assert!(screen.iter().any(|l| l == "got:hi"), "screen: {screen:?}");
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn pane_is_resized_to_viewport() {
+    let runner = Runner::new(Config::default());
+    let mut c = connect(&runner, Profile::Owner).await;
+    let id = c
+        .request(&create("sleep 0.3; stty size; sleep 5", Isolation::Naked), |m| match m {
+            ServerMsg::Created(id) => Some(id),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(33, 7) }).await.unwrap();
+    let screen = screen_until(&mut c, |s| s.iter().any(|l| l == "7 33")).await;
+    assert!(screen.iter().any(|l| l == "7 33"), "screen: {screen:?}");
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn remote_profile_cannot_go_naked_or_see_naked() {
+    let runner = Runner::new(Config::default());
+    let mut owner = connect(&runner, Profile::Owner).await;
+    owner
+        .request(&create("sleep 5", Isolation::Naked), |m| matches!(m, ServerMsg::Created(_)).then_some(()))
+        .await
+        .unwrap();
+    let mut remote = connect(&runner, Profile::Remote).await;
+    let err = remote
+        .request(&create("true", Isolation::Naked), |m| matches!(m, ServerMsg::Created(_)).then_some(()))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("naked"), "{err}");
+    let list = remote
+        .request(&ClientMsg::ListSessions, |m| match m {
+            ServerMsg::Sessions(s) => Some(s),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    assert!(list.is_empty());
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn profile_can_only_be_lowered() {
+    let runner = Runner::new(Config::default());
+    let (client, server) = tokio::io::duplex(1 << 16);
+    let (srd, swr) = tokio::io::split(server);
+    tokio::spawn(crate::server::serve(runner.clone(), srd, swr, Profile::Remote));
+    let (crd, mut cwr) = tokio::io::split(client);
+    use tokio::io::AsyncWriteExt;
+    cwr.write_all(&encode(&ClientMsg::DeclareProfile(Profile::Owner))).await.unwrap();
+    let c = Connection::from_stream(crd, cwr, "test").await.unwrap();
+    assert_eq!(c.profile, Profile::Remote);
+}
+
+#[tokio::test]
+async fn shell_session_ends_when_command_exits() {
+    let runner = Runner::new(Config {
+        runner: roboport_core::config::Runner { keep_exited: false, ..Default::default() },
+        ..Config::default()
+    });
+    let mut c = connect(&runner, Profile::Owner).await;
+    c.send(&ClientMsg::Subscribe).await.unwrap();
+    let id = c
+        .request(&create("exit 3", Isolation::Naked), |m| match m {
+            ServerMsg::Created(id) => Some(id),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let removed = tokio::time::timeout(
+        Duration::from_secs(5),
+        c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::SessionRemoved(x) if x == id).then_some(())),
+    )
+    .await;
+    assert!(removed.is_ok());
+}
