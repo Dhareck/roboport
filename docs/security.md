@@ -26,6 +26,20 @@ command="roboport runner stdio --profile remote",no-port-forwarding,no-agent-for
 
 The IDE side of remote runners does not exist yet.
 
+The picture shows who can reach what:
+
+```mermaid
+flowchart LR
+    you["you (local terminal)"] -- "Unix socket: owner profile" --> runner
+    ssh["you over SSH"] -- "forced command: remote profile" --> runner
+    other["other users"] -. "refused" .-> runner
+    runner --> naked["naked sessions"]
+    runner --> vms["DevVM sessions"]
+    ssh -. "no access" .-> naked
+    vms -- "vsock: own guest agent only" --> runner
+    vms -. "no access" .-> naked
+```
+
 ## What an agent in a DevVM cannot do
 - **Reach your files**: the VM has its own disk; roboport copies in only the repo and the `sync` files
 - **Reach your network**: the VM has no network card; the proxy refuses private and local addresses, also through DNS
@@ -45,6 +59,23 @@ The IDE side of remote runners does not exist yet.
 4. The container has no network, no capabilities, a read-only root, a process limit, and `no-new-privileges`
 5. SELinux keeps the container in its own label, so the container cannot connect to your processes
 6. Each VM gets only its own folder: its disk, its vsock socket and its logs
+
+The same layers as a picture, from the outer layer to the agent:
+
+```mermaid
+flowchart TB
+    subgraph user["your user, no root"]
+        subgraph selinux["SELinux container label"]
+            subgraph podman["podman container: no network, no capabilities, read-only"]
+                subgraph ch["Cloud Hypervisor with seccomp"]
+                    subgraph vm["KVM virtual machine"]
+                        agent["agent as user agent (uid 1000)"]
+                    end
+                end
+            end
+        end
+    end
+```
 
 ## Terminal output
 A program can send control sequences to the terminal, so roboport does not pass program output directly to your terminal.

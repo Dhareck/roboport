@@ -4,6 +4,8 @@ The IDE shows all sessions in a sidebar, and the active session in panes on the 
 After you close the IDE, all sessions continue to run in the runner.
 
 ## Screen parts
+![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](img/ide-screen.svg)
+
 - **Sidebar** (left): projects, and the sessions of each project, with a status icon
 - **Tab bar** (top right): the tabs of the active session
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
@@ -23,6 +25,28 @@ A DevVM session has `vm` after its name.
 Idle sessions that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
 Change the time with `collapse_idle_after` in the [configuration](config.md).
 
+The status changes as the agent works:
+
+```mermaid
+stateDiagram-v2
+    state "Working (spinner)" as Working
+    state "Waiting (yellow dot)" as Waiting
+    state "Idle (dim circle)" as Idle
+    state "In the N more... line" as Collapsed
+    state "Exited OK (green check)" as ExitedOK
+    state "Exited with error (red x)" as ExitedError
+    [*] --> Working: the session starts
+    Working --> Waiting: the agent asks a question
+    Waiting --> Working: you answer
+    Working --> Idle: the agent stops work
+    Idle --> Working: you send a prompt
+    Idle --> Collapsed: 1 hour with no activity
+    Collapsed --> Working: new activity
+    Working --> ExitedOK: exit code 0
+    Working --> ExitedError: exit code not 0
+    Idle --> ExitedOK: exit code 0
+```
+
 ## The prefix key
 Most roboport commands start with the prefix key.
 The default prefix key is `ctrl+space`.
@@ -30,6 +54,15 @@ Push the prefix key, release the prefix key, then push the command key.
 After the prefix key, a small menu shows all command keys.
 
 To send `ctrl+space` to the program in the pane, push the prefix key 2 times.
+
+```mermaid
+flowchart LR
+    prefix["push ctrl+space"] --> menu["the menu shows the command keys"]
+    menu --> cmd["push a command key, for example v"]
+    cmd --> action["roboport does the command"]
+    menu --> again["push ctrl+space again"]
+    again --> pane["ctrl+space goes to the program in the pane"]
+```
 
 ### Commands after the prefix key
 | Key | Action |

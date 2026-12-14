@@ -3,6 +3,16 @@ roboport is a terminal multiplexer for coding agents, for example Claude Code, a
 Sessions continue to run after you close the window, and you can attach to the sessions again later.
 A session can run directly on your machine, or in a small virtual machine (a _DevVM_) that keeps the agent away from your files.
 
+The picture shows the main parts:
+
+```mermaid
+flowchart LR
+    ide["IDE (roboport)"] --> runner
+    cli["CLI (roboport new, ls, ...)"] --> runner
+    runner["runner (background)"] --> naked["naked sessions<br/>on your machine"]
+    runner --> vm["DevVM sessions<br/>each in its own VM"]
+```
+
 ## Start here
 - [First steps](getting-started.md): build roboport and start your first session in 5 minutes
 - [The IDE](ide.md): the full-screen view with the sidebar, panes, tabs and keys
@@ -27,3 +37,14 @@ A session can run directly on your machine, or in a small virtual machine (a _De
 - _DevVM session_: a session that runs in its own microVM
 - _Harness_: the agent program that a session starts, for example `claude`
 - _Prefix key_: the key that starts a roboport command in the IDE; the default is `ctrl+space`
+
+A session holds tabs, and a tab holds panes:
+
+```mermaid
+flowchart TD
+    session["session: fix the login bug"] --> tab1["tab 1"]
+    session --> tab2["tab 2"]
+    tab1 --> p1["pane: claude"]
+    tab1 --> p2["pane: shell"]
+    tab2 --> p3["pane: test watcher"]
+```

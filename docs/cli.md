@@ -12,6 +12,17 @@ roboport finds the session in the order that follows:
 Use quotes for names with spaces, for example `"fix the bug"`.
 `roboport ls` shows the ids and names.
 
+```mermaid
+flowchart LR
+    t["TARGET"] --> id{"a session id?"}
+    id -- yes --> found["session found"]
+    id -- no --> full{"a full session name?"}
+    full -- yes --> found
+    full -- no --> prefix{"the start of exactly 1 name?"}
+    prefix -- yes --> found
+    prefix -- no --> err["error"]
+```
+
 ## roboport
 ```bash
 roboport

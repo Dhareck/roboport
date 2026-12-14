@@ -53,6 +53,26 @@ The mapping from secret to variable is in `[devvm.secret_env]`; the default maps
 roboport never sends a secret to another machine.
 Each runner uses the secrets of its own machine.
 
+The full path of the Claude token:
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant C as claude setup-token
+    participant S as roboport secret set
+    participant F as claude.cred file
+    participant R as runner
+    participant VM
+    You->>C: run the command, log in
+    C-->>You: token
+    You->>S: paste the token
+    S->>F: systemd-creds encrypt (TPM and host key)
+    Note over R: a DevVM session starts
+    R->>F: systemd-creds decrypt
+    R->>VM: token over vsock, kept in memory only
+    VM->>VM: CLAUDE_CODE_OAUTH_TOKEN for each program
+```
+
 ## The GitHub token is special
 The VM never gets the real GitHub token.
 - The VM gets a fake token in `GH_TOKEN` and `GITHUB_TOKEN`, and a git setting that uses the fake token
@@ -63,6 +83,23 @@ The VM never gets the real GitHub token.
 For GitHub, the proxy must read the HTTPS traffic, so each VM gets its own short-lived certificate authority.
 The proxy uses the authority for `github.com` and `api.github.com` only.
 The private key of the authority stays in the memory of the runner.
+
+The token swap for one request:
+
+```mermaid
+sequenceDiagram
+    participant A as git or gh in the VM
+    participant P as egress proxy
+    participant G as github.com
+    A->>P: request with the fake token
+    P->>P: check the request: push to the session repo, fetch, API read, ...
+    alt allowed request
+        P->>G: same request with the real token
+    else other request
+        P->>G: same request with no token
+    end
+    G-->>A: answer
+```
 
 ## Manage secrets
 ```bash

@@ -15,6 +15,30 @@ After the agent commits its work, you copy its branch into your repository with 
 - The VM has no access to your files; the runner copies in only the repo and the config that you choose
 - When the session ends, roboport deletes the VM and its disk
 
+The picture shows what goes into the VM, and what comes back:
+
+```mermaid
+flowchart LR
+    subgraph host["your machine"]
+        repo["your repository"]
+        home["your home folder"]
+        secrets["secrets"]
+        proxy["egress proxy"]
+    end
+    subgraph vm["DevVM"]
+        clone["repo clone on branch roboport/name-id"]
+        cfg["config copies"]
+        env["environment variables"]
+        agent["agent"]
+    end
+    repo -- "bundle and patch" --> clone
+    home -- "sync list only" --> cfg
+    secrets -- "at VM start" --> env
+    clone -- "roboport fetch: commits only" --> repo
+    agent -- "all network traffic" --> proxy
+    proxy -- "allowed domains only" --> internet["internet"]
+```
+
 ## One-time setup
 You need rootless podman and `/dev/kvm`.
 Your machine gets no new packages; all tools run in podman.
@@ -61,6 +85,26 @@ roboport: uncommitted changes applied (untracked files are not copied)
 
 Then `claude` or the shell starts in the repository folder in the VM.
 The first start after a new image build takes longer; a normal start takes a few seconds.
+
+The life of a DevVM session:
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant R as runner
+    participant VM
+    You->>R: roboport new --vm
+    R->>VM: start the VM from a copy of the image
+    R->>VM: copy the repo, the config and the secrets
+    R->>VM: start claude
+    Note over VM: the agent works and commits
+    You->>R: roboport fetch
+    R->>VM: get the session branch
+    R-->>You: branch roboport/name-id in your repo
+    You->>R: roboport kill
+    R->>VM: stop the VM
+    R->>R: delete the VM disk
+```
 
 ## What the VM gets
 - **Repository**: a clone with all your branches and tags, on a new branch `roboport/<name>-<id>`
@@ -143,6 +187,23 @@ The limits that follow apply always, also with `full`:
 - No private or local addresses, also if a domain name points to one, for example `10.x`, `192.168.x`, `127.x` or the Tailscale range
 - For HTTPS, the TLS name must be the allowed domain
 - For HTTP, the `Host` header must be the allowed domain
+
+The proxy checks each connection in the order that follows:
+
+```mermaid
+flowchart TD
+    req["a program in the VM opens a connection"] --> port{"port 443 or 80?"}
+    port -- no --> deny["blocked"]
+    port -- yes --> ip{"domain name, not an IP address?"}
+    ip -- no --> deny
+    ip -- yes --> list{"domain on the allowlist?"}
+    list -- no --> deny
+    list -- yes --> addr{"domain points to a public address?"}
+    addr -- no --> deny
+    addr -- yes --> name{"TLS name or Host header is the same domain?"}
+    name -- no --> deny
+    name -- yes --> allow["allowed"]
+```
 
 The runner log `~/.local/state/roboport/runner.log` shows each allowed and blocked request.
 

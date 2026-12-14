@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 580" width="1060" height="580" font-family="ui-monospace, 'JetBrains Mono', 'DejaVu Sans Mono', Menlo, monospace" font-size="13">
+  <title>The roboport IDE screen</title>
+  <defs>
+    <style>
+      .t { fill: #c9d1d9; }
+      .dim { fill: #6e7681; }
+      .head { fill: #e6edf3; font-weight: bold; }
+      .lbl { fill: #e6edf3; font-family: system-ui, sans-serif; font-size: 14px; }
+      .sub { fill: #8b949e; font-family: system-ui, sans-serif; font-size: 12px; }
+      .lead { stroke: #f0883e; stroke-width: 1.5; fill: none; }
+      .dot { fill: #f0883e; }
+    </style>
+  </defs>
+
+  <!-- card -->
+  <rect x="0" y="0" width="1060" height="580" rx="14" fill="#0d1117"/>
+
+  <!-- terminal window -->
+  <rect x="30" y="30" width="700" height="500" rx="8" fill="#161b22" stroke="#30363d"/>
+  <circle cx="48" cy="44" r="5" fill="#f85149"/>
+  <circle cx="64" cy="44" r="5" fill="#d29922"/>
+  <circle cx="80" cy="44" r="5" fill="#3fb950"/>
+  <line x1="30" y1="58" x2="730" y2="58" stroke="#30363d"/>
+
+  <!-- sidebar -->
+  <rect x="31" y="59" width="200" height="446" fill="#11161d"/>
+  <line x1="231" y1="59" x2="231" y2="505" stroke="#30363d"/>
+  <text x="44" y="84" class="head">api</text>
+  <rect x="36" y="93" width="190" height="22" rx="3" fill="#1f2a37"/>
+  <!-- working: spinner arc -->
+  <path d="M 52 98 A 6 6 0 1 1 46 104" stroke="#58a6ff" stroke-width="2" fill="none"/>
+  <text x="66" y="109" class="t">fix login bug</text>
+  <!-- waiting -->
+  <circle cx="52" cy="126" r="5" fill="#d29922"/>
+  <text x="66" y="130" class="t">review deps</text>
+  <text x="166" y="130" class="dim">vm</text>
+  <!-- idle -->
+  <circle cx="52" cy="147" r="5" fill="none" stroke="#6e7681" stroke-width="1.5"/>
+  <text x="66" y="151" class="t">scratch</text>
+  <text x="66" y="172" class="dim" font-style="italic">2 more...</text>
+
+  <text x="44" y="206" class="head">roboport</text>
+  <!-- exited ok -->
+  <path d="M 47 225 L 51 229 L 58 220" stroke="#3fb950" stroke-width="2" fill="none"/>
+  <text x="66" y="230" class="t">write docs</text>
+  <!-- exited error -->
+  <path d="M 48 243 L 56 251 M 56 243 L 48 251" stroke="#f85149" stroke-width="2"/>
+  <text x="66" y="251" class="t">flaky test</text>
+
+  <!-- tab bar -->
+  <rect x="232" y="59" width="497" height="26" fill="#11161d"/>
+  <rect x="240" y="63" width="86" height="20" rx="3" fill="#1f6feb"/>
+  <text x="250" y="77" fill="#ffffff">1 claude</text>
+  <text x="342" y="77" class="dim">2 tests</text>
+  <line x1="232" y1="85" x2="730" y2="85" stroke="#30363d"/>
+
+  <!-- left pane (active) -->
+  <rect x="234" y="87" width="244" height="416" fill="none" stroke="#1f6feb" stroke-width="1.5"/>
+  <text x="244" y="110" fill="#d2a8ff">&gt; fix the login bug</text>
+  <text x="244" y="136" class="t">Reading src/auth.rs</text>
+  <text x="244" y="156" class="t">Reading src/session.rs</text>
+  <text x="244" y="182" class="t">The token check uses</text>
+  <text x="244" y="200" class="t">the wrong clock. I will</text>
+  <text x="244" y="218" class="t">fix the check and add</text>
+  <text x="244" y="236" class="t">a test.</text>
+  <text x="244" y="262" fill="#3fb950">Edited 2 files</text>
+  <text x="244" y="288" fill="#58a6ff">* Running tests...</text>
+
+  <!-- pane separator -->
+  <line x1="481" y1="86" x2="481" y2="505" stroke="#30363d"/>
+
+  <!-- right pane (shell) -->
+  <text x="492" y="110" class="t"><tspan fill="#3fb950">$</tspan> cargo test</text>
+  <text x="492" y="132" class="dim">   Compiling api v0.3.0</text>
+  <text x="492" y="152" class="dim">    Finished test</text>
+  <text x="492" y="172" class="t">running 42 tests</text>
+  <text x="492" y="192" class="t">test result: <tspan fill="#3fb950">ok</tspan>.</text>
+  <text x="492" y="218" class="t"><tspan fill="#3fb950">$</tspan> <tspan fill="#c9d1d9">_</tspan></text>
+
+  <!-- prefix menu -->
+  <rect x="300" y="380" width="360" height="104" rx="6" fill="#21262d" stroke="#d29922" stroke-width="1.5"/>
+  <text x="314" y="402" fill="#d29922" font-weight="bold">ctrl+space</text>
+  <text x="314" y="426" class="t"><tspan fill="#d29922">c</tspan> new session</text>
+  <text x="314" y="446" class="t"><tspan fill="#d29922">t</tspan> new tab</text>
+  <text x="314" y="466" class="t"><tspan fill="#d29922">f</tspan> find session</text>
+  <text x="490" y="426" class="t"><tspan fill="#d29922">v</tspan> split right</text>
+  <text x="490" y="446" class="t"><tspan fill="#d29922">s</tspan> split down</text>
+  <text x="490" y="466" class="t"><tspan fill="#d29922">?</tspan> all keys</text>
+
+  <!-- status line -->
+  <rect x="31" y="506" width="698" height="23" fill="#1f2a37"/>
+  <text x="44" y="522" class="t">review deps needs your input</text>
+
+  <!-- callouts -->
+  <g>
+    <circle cx="200" cy="80" r="4" class="dot"/>
+    <path d="M 200 80 L 200 20 L 770 20 L 782 54" class="lead"/>
+    <text x="790" y="58" class="lbl">Sidebar</text>
+    <text x="790" y="76" class="sub">projects, sessions, status icons</text>
+  </g>
+  <g>
+    <circle cx="600" cy="72" r="4" class="dot"/>
+    <path d="M 600 72 L 770 72 L 782 114" class="lead"/>
+    <text x="790" y="118" class="lbl">Tab bar</text>
+    <text x="790" y="136" class="sub">the tabs of the active session</text>
+  </g>
+  <g>
+    <circle cx="690" cy="250" r="4" class="dot"/>
+    <path d="M 690 250 L 782 250" class="lead"/>
+    <text x="790" y="254" class="lbl">Second pane</text>
+    <text x="790" y="272" class="sub">split right with prefix + v</text>
+  </g>
+  <g>
+    <circle cx="200" cy="126" r="4" class="dot"/>
+    <path d="M 200 126 L 216 126 L 216 300 L 782 300" class="lead"/>
+    <text x="790" y="304" class="lbl">Waiting session</text>
+    <text x="790" y="322" class="sub">yellow dot: the agent asks you</text>
+  </g>
+  <g>
+    <circle cx="478" cy="350" r="4" class="dot"/>
+    <path d="M 478 350 L 782 350" class="lead"/>
+    <text x="790" y="354" class="lbl">Active pane</text>
+    <text x="790" y="372" class="sub">blue border, gets your keys</text>
+  </g>
+  <g>
+    <circle cx="660" cy="420" r="4" class="dot"/>
+    <path d="M 660 420 L 782 420" class="lead"/>
+    <text x="790" y="424" class="lbl">Prefix menu</text>
+    <text x="790" y="442" class="sub">shows after ctrl+space</text>
+  </g>
+  <g>
+    <circle cx="300" cy="518" r="4" class="dot"/>
+    <path d="M 300 518 L 300 552 L 770 552 L 782 500" class="lead"/>
+    <text x="790" y="496" class="lbl">Status line</text>
+    <text x="790" y="514" class="sub">messages and notifications</text>
+  </g>
+</svg>

@@ -103,6 +103,18 @@ roboport fetch "fix the failing test"
 git log roboport/fix-the-failing-test-1
 ```
 
+The work with a DevVM session follows a loop:
+
+```mermaid
+flowchart LR
+    start["roboport new --vm"] --> work["the agent works"]
+    work --> commit["the agent commits"]
+    commit --> fetch["roboport fetch"]
+    fetch --> review["you read the branch"]
+    review -- "more work" --> work
+    review -- "good" --> merge["git merge"]
+```
+
 Read [DevVM sessions](devvm.md) for the full guide.
 
 ## 8. Stop everything
