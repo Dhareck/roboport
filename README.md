@@ -101,10 +101,13 @@ roboport is a personal project at an early stage.
 ## License
 [0BSD](LICENSE)
 
+## AI/LLM Disclosure
+This project was entirely written by Claude. I'm sorry
+
 ---
 
 <sub>
-The author recorded the image in <a href="https://factorio.com">Factorio</a>.
+I recorded the image in <a href="https://factorio.com">Factorio</a>.
 Factorio and its art are &copy; Wube Software.
 The roboport project has no connection to Wube Software.
 </sub>
