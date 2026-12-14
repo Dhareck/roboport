@@ -159,15 +159,17 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     continue;
                 };
                 let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
-                let mut style = Style::new();
-                if Some(*id) == app.attached {
-                    style = style.add_modifier(Modifier::BOLD);
-                }
+                let current = Some(*id) == app.attached;
+                let style =
+                    if current { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
                 let name_w = area.width.saturating_sub(6 + vm.len() as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
+                // A bar at the left edge marks the session on screen
+                let edge = if current { Span::styled("▌", Style::new().fg(ACCENT)) } else { Span::raw(" ") };
                 Line::from(vec![
-                    Span::styled(format!(" {branch}"), Style::new().fg(DIM)),
+                    edge,
+                    Span::styled(branch.to_string(), Style::new().fg(DIM)),
                     Span::styled(name, style),
                     Span::styled(vm.to_string(), Style::new().fg(DIM)),
                     Span::raw(" "),
