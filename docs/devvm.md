@@ -235,7 +235,7 @@ su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 - The script runs as root, one time, when roboport builds the image
 - The script has network access; the agent never runs at that time
 - A change to `setup` or `base_image` makes roboport build a new image on the next start
-- roboport keeps only the newest image in `~/.local/share/roboport/images/`, and removes older images when a VM starts. Sessions that run continue to work, because each session has its own copy of the disk
+- roboport keeps the newest image in `~/.local/share/roboport/images/`, and removes older images that no VM start used in the last 24 hours. Sessions that run continue to work, because each session has its own copy of the disk
 
 ## Limits
 - The agent can read its own Claude token, and can send the token to the allowed domains; keep the allowlist small

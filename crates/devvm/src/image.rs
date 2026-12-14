@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use roboport_core::config::DevVm;
@@ -66,6 +67,7 @@ pub async fn ensure_rootfs(cfg: &DevVm, log: &(dyn Fn(&str) + Sync)) -> Result<P
     std::fs::create_dir_all(&dir)?;
     let disk = dir.join(&key).join("rootfs.img");
     if disk.exists() {
+        mark_used(&dir, &key);
         prune(&dir, &key, log).await;
         return Ok(disk);
     }
@@ -86,6 +88,7 @@ pub async fn ensure_rootfs(cfg: &DevVm, log: &(dyn Fn(&str) + Sync)) -> Result<P
     let _ = std::fs::remove_dir_all(&work);
     let _ = std::fs::remove_file(dir.join(format!("{key}.lock")));
     if res.is_ok() {
+        mark_used(&dir, &key);
         prune(&dir, &key, log).await;
     }
     res.map(|_| disk)
@@ -95,13 +98,25 @@ fn is_key(name: &str) -> bool {
     name.len() == 24 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// A disk used in this time is kept: a VM start can still copy it, or another runner with another config uses it
+const KEEP_USED: Duration = Duration::from_secs(24 * 3600);
+
+fn mark_used(dir: &Path, key: &str) {
+    let _ = std::fs::write(dir.join(key).join("used"), b"");
+}
+
+fn recently_used(key_dir: &Path) -> bool {
+    let stamp = std::fs::metadata(key_dir.join("used")).or_else(|_| std::fs::metadata(key_dir));
+    stamp.and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < KEEP_USED))
+}
+
 /// Removes the disks of older builds. Sessions have their own copies, so this is safe while VMs run
 async fn prune(dir: &Path, keep: &str, log: &(dyn Fn(&str) + Sync)) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         // A lock file means a build of that key is still running
-        if name == keep || !is_key(&name) || dir.join(format!("{name}.lock")).exists() {
+        if name == keep || !is_key(&name) || dir.join(format!("{name}.lock")).exists() || recently_used(&e.path()) {
             continue;
         }
         if std::fs::remove_dir_all(e.path()).is_ok() {
@@ -172,16 +187,26 @@ mod tests {
     #[tokio::test]
     async fn prune_keeps_current_and_running_builds() {
         let dir = std::env::temp_dir().join(format!("roboport-prune-test-{}", std::process::id()));
-        let (keep, old, building) =
-            ("aaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccc");
-        for d in [keep, old, building, "other"] {
+        let (keep, old, building, recent) = (
+            "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbb",
+            "cccccccccccccccccccccccc",
+            "dddddddddddddddddddddddd",
+        );
+        for d in [keep, old, building, recent, "other"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
+            mark_used(&dir, d);
+        }
+        let stale = std::time::SystemTime::now() - 2 * KEEP_USED;
+        for d in [old, building] {
+            std::fs::File::options().write(true).open(dir.join(d).join("used")).unwrap().set_modified(stale).unwrap();
         }
         std::fs::write(dir.join(format!("{building}.lock")), "").unwrap();
         prune(&dir, keep, &|_| {}).await;
         assert!(dir.join(keep).exists());
         assert!(!dir.join(old).exists());
         assert!(dir.join(building).exists());
+        assert!(dir.join(recent).exists());
         assert!(dir.join("other").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
