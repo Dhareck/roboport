@@ -167,3 +167,26 @@ async fn remote_profile_cannot_answer_approvals() {
     owner.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await.unwrap();
     runner.shutdown();
 }
+
+#[tokio::test]
+async fn closing_an_earlier_tab_keeps_the_active_tab() {
+    let runner = Runner::new(Config::default());
+    let req = CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv("sleep 5"),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    let id = runner.create_session(Profile::Owner, req).unwrap();
+    for _ in 0..3 {
+        runner.new_tab(Profile::Owner, id, Some(argv("sleep 5"))).unwrap();
+    }
+    runner.select_tab(Profile::Owner, id, 2).unwrap();
+    let info = runner.session_info(Profile::Owner, id).unwrap();
+    let active = info.tabs[2].id;
+    runner.close_pane(Profile::Owner, info.tabs[0].active_pane).unwrap();
+    let info = runner.session_info(Profile::Owner, id).unwrap();
+    assert_eq!(info.tabs[info.active_tab].id, active);
+    runner.shutdown();
+}

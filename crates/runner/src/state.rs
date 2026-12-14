@@ -558,6 +558,10 @@ impl Runner {
                     .insert(tab_idx, Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active });
             }
             None => {
+                // Tabs after the removed one move one place to the left
+                if tab_idx < session.active_tab {
+                    session.active_tab -= 1;
+                }
                 if session.active_tab >= session.tabs.len() {
                     session.active_tab = session.tabs.len().saturating_sub(1);
                 }
