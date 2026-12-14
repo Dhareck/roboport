@@ -1517,6 +1517,7 @@ dependencies = [
  "anyhow",
  "clap",
  "roboport-core",
+ "roboport-devvm",
  "roboport-proto",
  "roboport-runner",
  "roboport-tui",
@@ -1541,7 +1542,10 @@ name = "roboport-devvm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "roboport-core",
  "roboport-proto",
+ "sha2",
  "tokio",
 ]
 

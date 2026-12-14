@@ -7,6 +7,9 @@ license.workspace = true
 [dependencies]
 roboport-proto.workspace = true
 anyhow = "1"
+roboport-core.workspace = true
+libc = "0.2"
+sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "process"] }
 
 [dev-dependencies]

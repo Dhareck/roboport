@@ -65,6 +65,17 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RunnerCmd,
     },
+    /// Manage DevVM images
+    Devvm {
+        #[command(subcommand)]
+        cmd: DevvmCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevvmCmd {
+    /// Build the VM image now (it is built on first use too)
+    Build,
 }
 
 #[derive(Subcommand)]
@@ -293,6 +304,11 @@ async fn run(cli: Cli) -> Result<()> {
                 c.send(&ClientMsg::Input { pane, event: InputEvent::Key(ev) }).await?;
             }
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
+        }
+        Some(Cmd::Devvm { cmd: DevvmCmd::Build }) => {
+            let config = Config::load()?;
+            let disk = roboport_devvm::image::ensure_rootfs(&config.devvm, &|l| eprintln!("{l}")).await?;
+            println!("{}", disk.display());
         }
         Some(Cmd::Runner { cmd }) => match cmd {
             RunnerCmd::Start => unreachable!("handled before the async runtime"),

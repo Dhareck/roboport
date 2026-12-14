@@ -1,3 +1,5 @@
-//! DevVM support on the host side: the vsock link to the guest agent
+//! DevVM support on the host side: images, the vsock link to the guest agent
 
 pub mod guest;
+pub mod image;
+pub mod podman;

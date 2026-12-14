@@ -12,6 +12,39 @@ pub struct Config {
     pub ui: Ui,
     pub runner: Runner,
     pub harness: BTreeMap<String, Harness>,
+    pub devvm: DevVm,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DevVm {
+    /// OCI image for the VM root filesystem
+    pub base_image: String,
+    /// Shell script run as root once per image build, with network
+    pub setup: String,
+    pub cpus: u8,
+    pub memory_mb: u32,
+    pub disk_gb: u32,
+    pub vmm_image: String,
+    pub guest_image: String,
+}
+
+pub const DEFAULT_DEVVM_SETUP: &str = r#"apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client
+su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+"#;
+
+impl Default for DevVm {
+    fn default() -> Self {
+        Self {
+            base_image: "docker.io/library/alpine:3".into(),
+            setup: DEFAULT_DEVVM_SETUP.into(),
+            cpus: 2,
+            memory_mb: 2048,
+            disk_gb: 8,
+            vmm_image: "localhost/roboport-vmm:dev".into(),
+            guest_image: "localhost/roboport-guest:dev".into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,7 +114,7 @@ impl Default for Config {
             "claude".into(),
             Harness { command: vec!["claude".into()], prompt_arg: true, env: BTreeMap::new() },
         );
-        Self { ui: Ui::default(), runner: Runner::default(), harness }
+        Self { ui: Ui::default(), runner: Runner::default(), harness, devvm: DevVm::default() }
     }
 }
 

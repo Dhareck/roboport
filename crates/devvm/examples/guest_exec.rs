@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let argv: Vec<String> = args.collect();
     let (mut r, mut w, version) = guest::connect(socket.as_ref(), Duration::from_secs(20)).await?;
     eprintln!("guest ready, protocol {version}");
-    let env = vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("HOME".into(), "/home/agent".into())];
+    let env = vec![("PATH".into(), "/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin".into()), ("HOME".into(), "/home/agent".into())];
     w.send(&HostToGuest::Exec(Exec { id: 1, argv, env, cwd: "/home/agent".into(), size: Size { cols: 80, rows: 24 } })).await?;
     let mut out = tokio::io::stdout();
     while let Some(msg) = r.recv().await? {
