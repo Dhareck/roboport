@@ -14,6 +14,7 @@ collapse_idle_after = 3600
 notifications = true
 mouse = true
 project_dirs = ["~/dev", "~/docs"]
+theme = "terminal"
 
 [runner]
 # shell = "/usr/bin/zsh"
@@ -59,6 +60,56 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `notifications` | `true` | send desktop notifications with `notify-send` |
 | `mouse` | `true` | use the mouse in the IDE |
 | `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
+| `theme` | `"terminal"` | the colors of the IDE; see [Themes](#themes) |
+
+## Themes
+The theme sets the colors of the IDE: the sidebar, the tab bar, the popups and the status icons.
+The theme does not change the colors of the programs in the panes.
+
+Built-in themes:
+- `terminal` (default): the colors of your terminal palette, so the IDE follows your terminal theme
+- `catppuccin-mocha`
+- `catppuccin-latte`
+- `gruvbox-dark`
+- `tokyo-night`
+- `nord`
+- `dracula`
+- `rose-pine`
+- `solarized-dark`
+
+To change single colors, add a `[ui.colors]` table.
+The table changes only the colors that you write, and the theme gives the other colors:
+
+```toml
+[ui]
+theme = "nord"
+
+[ui.colors]
+accent = "#ff8800"
+dim = "bright-black"
+working = "6"
+```
+
+A color is one of these values:
+- `"#rrggbb"`, for example `"#cba6f7"`
+- a palette number from 0 to 255, for example `"208"`
+- a name: `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan` or `white`, or a name with `bright-` at the start, for example `bright-blue`
+- `"default"`: the default color of your terminal
+
+| Color | Use |
+|---|---|
+| `accent` | focus, the session on screen, project names |
+| `dim` | secondary text and lines |
+| `on_accent` | text on an accent background |
+| `selection_bg`, `selection_fg` | the cursor row in lists |
+| `popup_bg` | list rows in popups |
+| `working` | the spinner of a working session |
+| `waiting` | a session that waits for input, with no known reason |
+| `question` | Claude asks a question |
+| `attention` | Claude waits for a permission decision or a plan approval |
+| `ok`, `error` | a program that stopped with exit code 0, or with an error |
+
+The IDE does not start if the theme name or a color is not valid, and shows the reason.
 
 ## [runner]
 | Setting | Default | Meaning |

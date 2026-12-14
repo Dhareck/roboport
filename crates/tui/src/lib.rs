@@ -6,6 +6,7 @@ mod outer;
 mod overlay;
 mod screen;
 mod textbuf;
+mod theme;
 mod ui;
 
 use std::io::{Write, stdout};
@@ -172,6 +173,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     });
 
     let mode = if opts.attach.is_some() { Mode::Attach } else { Mode::Ide };
+    theme::init(&opts.config.ui.theme, &opts.config.ui.colors)?;
     let mut app = App::new(mode, opts.config.clone(), opts.cwd.clone(), cli_tx)?;
     let (guard, colors) = TermGuard::enter(opts.config.ui.mouse)?;
     let prev_hook = std::panic::take_hook();

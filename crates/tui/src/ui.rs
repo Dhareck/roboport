@@ -12,11 +12,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus, Hit, Item};
 use crate::overlay::{self, Field, Overlay};
+use crate::theme::th;
 
-const ACCENT: Color = Color::Indexed(5);
-const DIM: Color = Color::Indexed(8);
-// The 16-color palette has no orange
-const ORANGE: Color = Color::Indexed(208);
 
 fn color(c: proto::Color) -> Color {
     match c {
@@ -51,15 +48,15 @@ fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
     match s {
         AgentStatus::Working => {
             let i = (app.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
-            Span::styled(SPINNER[i].to_string(), Style::new().fg(Color::Indexed(6)))
+            Span::styled(SPINNER[i].to_string(), Style::new().fg(th().working))
         }
-        AgentStatus::Waiting => Span::styled("●", Style::new().fg(Color::Indexed(3))),
-        AgentStatus::Question => Span::styled("?", Style::new().fg(Color::Indexed(4)).add_modifier(Modifier::BOLD)),
-        AgentStatus::Plan => Span::styled("◆", Style::new().fg(ORANGE)),
-        AgentStatus::Permission => Span::styled("●", Style::new().fg(ORANGE)),
-        AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(Color::Indexed(1))),
-        AgentStatus::Exited => Span::styled("✓", Style::new().fg(Color::Indexed(2))),
-        AgentStatus::Idle => Span::styled("○", Style::new().fg(DIM)),
+        AgentStatus::Waiting => Span::styled("●", Style::new().fg(th().waiting)),
+        AgentStatus::Question => Span::styled("?", Style::new().fg(th().question).add_modifier(Modifier::BOLD)),
+        AgentStatus::Plan => Span::styled("◆", Style::new().fg(th().attention)),
+        AgentStatus::Permission => Span::styled("●", Style::new().fg(th().attention)),
+        AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(th().error)),
+        AgentStatus::Exited => Span::styled("✓", Style::new().fg(th().ok)),
+        AgentStatus::Idle => Span::styled("○", Style::new().fg(th().dim)),
     }
 }
 
@@ -70,7 +67,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(r) = areas.sidebar {
         draw_sidebar(f, app, r);
         let sep = Rect::new(r.x + r.width, r.y, 1, r.height);
-        let style = if app.focus == Focus::Sidebar { Style::new().fg(ACCENT) } else { Style::new().fg(DIM) };
+        let style = if app.focus == Focus::Sidebar { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
         for y in sep.y..sep.y + sep.height {
             f.buffer_mut()[(sep.x, y)].set_symbol("│").set_style(style);
         }
@@ -87,7 +84,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let w = (text.width() as u16).min(areas.panes.width);
         let r = Rect::new(areas.panes.x + areas.panes.width - w, areas.panes.y + areas.panes.height.saturating_sub(1), w, 1);
         f.render_widget(Clear, r);
-        f.render_widget(Paragraph::new(text).style(Style::new().fg(Color::Indexed(0)).bg(ACCENT)), r);
+        f.render_widget(Paragraph::new(text).style(Style::new().fg(th().on_accent).bg(th().accent)), r);
     }
     if app.prefix_pending {
         draw_which_key(f, app, full);
@@ -120,7 +117,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 fn popup_block(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(ACCENT))
+        .border_style(Style::new().fg(th().accent))
         .title(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)))
 }
 
@@ -152,7 +149,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let branch = if last_in_group { "└ " } else { "├ " };
         let line = match item {
             Item::Project(p) => {
-                Line::from(Span::styled(format!(" {p}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)))
+                Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().accent).add_modifier(Modifier::BOLD)))
             }
             Item::Session(id) => {
                 let Some(s) = app.sessions.get(id) else {
@@ -161,29 +158,29 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
                 let current = Some(*id) == app.attached;
                 let style =
-                    if current { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new() };
+                    if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
                 let name_w = area.width.saturating_sub(6 + vm.len() as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
                 // A bar at the left edge marks the session on screen
-                let edge = if current { Span::styled("▌", Style::new().fg(ACCENT)) } else { Span::raw(" ") };
+                let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
                 Line::from(vec![
                     edge,
-                    Span::styled(branch.to_string(), Style::new().fg(DIM)),
+                    Span::styled(branch.to_string(), Style::new().fg(th().dim)),
                     Span::styled(name, style),
-                    Span::styled(vm.to_string(), Style::new().fg(DIM)),
+                    Span::styled(vm.to_string(), Style::new().fg(th().dim)),
                     Span::raw(" "),
                     status_glyph(app, s.status, exit),
                 ])
             }
             Item::More { count, .. } => Line::from(vec![
-                Span::styled(format!(" {branch}"), Style::new().fg(DIM)),
-                Span::styled(format!("{count} more..."), Style::new().fg(DIM).add_modifier(Modifier::ITALIC)),
+                Span::styled(format!(" {branch}"), Style::new().fg(th().dim)),
+                Span::styled(format!("{count} more..."), Style::new().fg(th().dim).add_modifier(Modifier::ITALIC)),
             ]),
         };
         let mut line_style = Style::new();
         if idx == app.selected && sidebar_focused {
-            line_style = line_style.bg(Color::Indexed(8)).fg(Color::Indexed(15));
+            line_style = line_style.bg(th().selection_bg).fg(th().selection_fg);
         } else if matches!(item, Item::Session(id) if Some(*id) == app.attached) {
             line_style = line_style.add_modifier(Modifier::BOLD);
         }
@@ -192,7 +189,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     }
     if items.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(" no sessions", Style::new().fg(DIM)))),
+            Paragraph::new(Line::from(Span::styled(" no sessions", Style::new().fg(th().dim)))),
             Rect::new(area.x, area.y, area.width, 1),
         );
     }
@@ -231,13 +228,13 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     let active = s.active_tab;
     for (i, (title, status, exit)) in tabs.into_iter().enumerate() {
         let style = if i == active {
-            Style::new().fg(Color::Indexed(0)).bg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(DIM)
+            Style::new().fg(th().dim)
         };
         let mut glyph = status_glyph(app, status, exit);
         if i == active {
-            glyph.style = glyph.style.bg(ACCENT);
+            glyph.style = glyph.style.bg(th().accent);
         }
         let label = format!(" {} {} ", i + 1, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
@@ -255,7 +252,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(s) = app.session().cloned() else {
         let text = vec![
             Line::from(""),
-            Line::from(Span::styled("roboport", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),
             Line::from(""),
             Line::from(format!("{} c   start a new session", app.prefix.label())),
             Line::from(format!("{} ?   all keys", app.prefix.label())),
@@ -280,7 +277,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             if screen.display_offset > 0 {
                 let tag = format!("[+{}]", screen.display_offset);
                 let x = r.x + r.width.saturating_sub(tag.len() as u16);
-                buf.set_string(x, r.y, tag, Style::new().fg(Color::Indexed(0)).bg(Color::Indexed(3)));
+                buf.set_string(x, r.y, tag, Style::new().fg(th().on_accent).bg(th().waiting));
             }
         }
         if let Some(p) = tab.panes.iter().find(|p| p.id == *id)
@@ -302,7 +299,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
                 let grown = Rect::new(a.x.saturating_sub(1), a.y.saturating_sub(1), a.width + 2, a.height + 2);
                 grown.contains(Position::new(x, y))
             });
-            let style = if near && rects.len() > 1 { Style::new().fg(ACCENT) } else { Style::new().fg(DIM) };
+            let style = if near && rects.len() > 1 { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
             let sym = if sep.vertical { "│" } else { "─" };
             buf[(x, y)].set_symbol(sym).set_style(style);
         }
@@ -355,10 +352,10 @@ fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
     let line = match &app.message {
-        Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(ACCENT))),
+        Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().accent))),
         None => Line::from(vec![
-            Span::styled(" roboport", Style::new().fg(DIM).add_modifier(Modifier::BOLD)),
-            Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), Style::new().fg(DIM)),
+            Span::styled(" roboport", Style::new().fg(th().dim).add_modifier(Modifier::BOLD)),
+            Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), Style::new().fg(th().dim)),
         ]),
     };
     f.render_widget(Paragraph::new(line), area);
@@ -371,7 +368,7 @@ fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
         .iter()
         .map(|(k, l)| {
             Line::from(vec![
-                Span::styled(format!("{k:>key_w$}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{k:>key_w$}"), Style::new().fg(th().accent).add_modifier(Modifier::BOLD)),
                 Span::raw("  "),
                 Span::raw(*l),
             ])
@@ -423,7 +420,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
 
     let label = |name: &str, field: Field| {
         let style =
-            if c.field == field { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
+            if c.field == field { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new().fg(th().dim) };
         Span::styled(format!("{name:<11}"), style)
     };
     let mut y = inner.y;
@@ -431,9 +428,9 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     let prompt_area = Rect::new(inner.x, y + 1, inner.width, prompt_h);
     f.render_widget(Paragraph::new(Line::from(label("Prompt", Field::Prompt))), Rect::new(inner.x, y, inner.width, 1));
     let pblock = Block::bordered().border_type(BorderType::Rounded).border_style(if c.field == Field::Prompt {
-        Style::new().fg(ACCENT)
+        Style::new().fg(th().accent)
     } else {
-        Style::new().fg(DIM)
+        Style::new().fg(th().dim)
     });
     let pin = pblock.inner(prompt_area);
     f.render_widget(pblock, prompt_area);
@@ -442,7 +439,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     f.render_widget(Paragraph::new(c.prompt.text.as_str()).scroll((scroll, 0)), pin);
     if c.prompt.text.is_empty() {
         f.render_widget(
-            Paragraph::new(Span::styled("What should the agent do? (optional)", Style::new().fg(DIM))),
+            Paragraph::new(Span::styled("What should the agent do? (optional)", Style::new().fg(th().dim))),
             pin,
         );
     }
@@ -462,17 +459,17 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     let rows = vec![
         Line::from(vec![label("Harness", Field::Harness), choice(&c.harnesses[c.harness], c.field == Field::Harness)]),
         Line::from(vec![label("Isolation", Field::Isolation), choice(iso, c.field == Field::Isolation)]),
-        Line::from(vec![Span::styled(format!("{:<11}", "Runner"), Style::new().fg(DIM)), Span::raw("  local")]),
+        Line::from(vec![Span::styled(format!("{:<11}", "Runner"), Style::new().fg(th().dim)), Span::raw("  local")]),
         Line::from(vec![label("Directory", Field::Dir), Span::raw("  "), Span::raw(c.dir.text.as_str())]),
         Line::from(vec![label("Name", Field::Name), Span::raw("  "), Span::raw(c.name.text.as_str())]),
     ];
     f.render_widget(Paragraph::new(rows), Rect::new(inner.x, y, inner.width, 5));
     let footer_y = inner.y + inner.height.saturating_sub(1);
     let footer = match &c.error {
-        Some(e) => Line::from(Span::styled(e.clone(), Style::new().fg(Color::Indexed(1)))),
+        Some(e) => Line::from(Span::styled(e.clone(), Style::new().fg(th().error))),
         None => Line::from(Span::styled(
             "enter start  tab field  ←/→ choose  alt+enter newline  ctrl+g $EDITOR  esc cancel",
-            Style::new().fg(DIM),
+            Style::new().fg(th().dim),
         )),
     };
     f.render_widget(Paragraph::new(footer).wrap(Wrap { trim: true }), Rect::new(inner.x, footer_y, inner.width, 1));
@@ -488,13 +485,13 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
         let skip = c.dir_sel.saturating_sub(rows as usize - 1);
         for (i, p) in matches.iter().enumerate().skip(skip).take(rows as usize) {
             let style = if i == c.dir_sel {
-                Style::new().bg(ACCENT).fg(Color::Indexed(0))
+                Style::new().bg(th().accent).fg(th().on_accent)
             } else {
-                Style::new().bg(Color::Indexed(0))
+                Style::new().bg(th().popup_bg)
             };
             let line = Line::from(vec![
                 Span::raw(format!(" {} ", p.label)),
-                Span::styled(format!(" {}", p.path.display()), Style::new().fg(DIM)),
+                Span::styled(format!(" {}", p.path.display()), Style::new().fg(th().dim)),
             ]);
             let row = Rect::new(x, top + (i - skip) as u16, list.width, 1);
             f.render_widget(Paragraph::new(line).style(style), row);
@@ -524,7 +521,7 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
     let inner = block.inner(r);
     f.render_widget(block, r);
     f.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("> ", Style::new().fg(ACCENT)), Span::raw(p.query.text.as_str())])),
+        Paragraph::new(Line::from(vec![Span::styled("> ", Style::new().fg(th().accent)), Span::raw(p.query.text.as_str())])),
         Rect::new(inner.x, inner.y, inner.width, 1),
     );
     f.set_cursor_position(Position::new(inner.x + 2 + p.query.cursor_pos().1, inner.y));
@@ -535,9 +532,9 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
         let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
         if let Some(topic) = roboport_proto::title_topic(&s.title).filter(|t| *t != s.name) {
-            spans.push(Span::styled(format!("  {topic}"), Style::new().fg(DIM)));
+            spans.push(Span::styled(format!("  {topic}"), Style::new().fg(th().dim)));
         }
-        let style = if i == p.selected { Style::new().bg(Color::Indexed(8)) } else { Style::new() };
+        let style = if i == p.selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
     }
 }

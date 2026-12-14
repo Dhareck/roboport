@@ -99,6 +99,10 @@ pub struct Ui {
     pub mouse: bool,
     /// Folders that hold projects; their subfolders show in the composer Dir list
     pub project_dirs: Vec<String>,
+    /// A built-in theme name
+    pub theme: String,
+    /// Colors that replace single colors of the theme, like `accent = "#cba6f7"`
+    pub colors: BTreeMap<String, String>,
 }
 
 /// One project folder for the composer: `dev/roboport` and its full path
@@ -178,6 +182,8 @@ impl Default for Ui {
             collapse_idle_after: 3600,
             notifications: true,
             project_dirs: Vec::new(),
+            theme: "terminal".into(),
+            colors: BTreeMap::new(),
             mouse: true,
         }
     }
