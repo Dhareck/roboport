@@ -115,3 +115,19 @@ roboport secret set claude
 - Keep the network allowlist small, because the agent can read its own Claude token and can send the token to the allowed domains
 - Use a fine-grained GitHub token with few repositories
 - Do not share a token or a runner with another person; a Claude token belongs to the subscription of the person who made the token
+
+## Anthropic terms
+Your use of Claude Code in roboport follows the Anthropic terms of your own plan:
+- Pro or Max: the [Consumer Terms](https://www.anthropic.com/legal/consumer-terms)
+- Team, Enterprise or API: the [Commercial Terms](https://www.anthropic.com/legal/commercial-terms)
+- All plans: the [Usage Policy](https://www.anthropic.com/legal/aup)
+- All plans: the [Claude Code legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
+
+The points that apply most to roboport:
+- The token from `claude setup-token` belongs to the subscription of the person who made the token
+  - Do not share the token, and do not share a runner with other people
+- The plan limits assume ordinary individual use, so many agents in parallel can hit rate limits
+- roboport runs the unmodified `claude` program, and sends the token only to your own VMs
+  - The roboport authors never receive your token, so the terms apply between you and Anthropic
+
+roboport has no connection to Anthropic.
