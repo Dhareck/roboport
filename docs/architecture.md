@@ -1,0 +1,101 @@
+# Architecture
+This page is for developers, and for agents that change roboport.
+The page tells how the parts fit together, where the code is, and how to test a change.
+
+## Overview
+```text
+ IDE / CLI  --(Unix socket, framed messages)-->  runner  --(PTY)-->  naked panes
+                                                   |
+                                                   +--(podman run)--> Cloud Hypervisor --> VM
+                                                   |                                       |
+                                                   +<------(vsock, framed messages)------- guest agent --> panes in the VM
+                                                   |
+                                                   +-- egress proxy <--(vsock dial-back)-- guest 127.0.0.1:3128
+```
+
+- The runner is the only long-lived process, and owns all sessions, terminals and VMs
+- The IDE and the CLI are clients; they can disconnect and connect again at any time
+- The guest agent is PID 1 in each VM, and starts programs on PTYs for the runner
+
+## Crates
+| Crate | Path | Contents |
+|---|---|---|
+| `roboport-proto` | `crates/proto` | all message types, the frame format, the guest protocol |
+| `roboport-core` | `crates/core` | layout tree, configuration, paths, access rules, project detection, secrets |
+| `roboport-term` | `crates/term` | PTY start, terminal emulator (alacritty_terminal), key encoding, OSC and status detection |
+| `roboport-runner` | `crates/runner` | the runner: sessions, panes, rendering, socket server, daemon start |
+| `roboport-tui` | `crates/tui` | the IDE and the full-screen attach view (ratatui) |
+| `roboport-devvm` | `crates/devvm` | VM start, image build, egress proxy, GitHub token swap, repo copy, config sync |
+| `roboport-guest` | `crates/guest` | the static guest agent for the VM |
+| `roboport` | `crates/cli` | the `roboport` program and all commands |
+
+## Protocol
+- A frame is a 4-byte little-endian length, then a `postcard` payload; the limit is 16 MiB
+- `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
+- `HostToGuest` and `GuestToHost` in `crates/proto/src/guest.rs` are the VM protocol
+- The first client message must be `Hello`; the runner answers with its version and the profile
+- `PROTOCOL_VERSION` changes when the messages change
+
+## The runner
+- `Runner` in `crates/runner/src/state.rs` holds all state in one mutex
+  - Lock order: the state lock first, then a pane lock
+- Each pane has a `Backend`: `Local` (a PTY on the host) or `Vm` (a program in the session VM)
+- For a local pane, a reader thread feeds the output into the emulator
+- For a VM pane, the VM event task feeds the output; the pane id is also the process id in the guest
+- After each change, the runner bumps a generation counter; each client connection then sends the changed lines only
+- The client with the attach request owns the size of the panes, so 2 clients do not resize in a loop
+- The server sends slow replies (for example `Fetch`) from a separate task, so the IDE stays responsive
+
+## A DevVM start, step by step
+1. `create_session` calls `start_vm`, which returns a `VmHandle` at once; messages wait in a queue
+2. In parallel, the VM task decrypts the secrets, makes the git bundle, and collects the sync files
+3. The VM task builds or reuses the image, then copies the image for the session (a reflink copy on btrfs)
+4. podman starts Cloud Hypervisor; the runner connects to the guest agent on vsock port 1024
+5. The runner writes the files into the VM, runs the CA setup and the repo setup, and waits for their end
+6. The runner sends the queued `Exec` messages; each `Exec` gets the secret variables
+
+## The egress path
+- SELinux does not let a container connect to a socket of a host process
+- So the VM never connects to the host; the host always connects into the VM:
+  1. A program in the VM connects to `127.0.0.1:3128`
+  2. The guest agent sends `ProxyOpen { id }` on the control link; the id is random
+  3. The runner connects to vsock port 1025 and writes the 8-byte id
+  4. The guest agent joins the 2 streams; the runner gives its side to `proxy::handle`
+- `proxy::Policy` holds the allowlist; `github::Mitm` handles `github.com` and `api.github.com`
+
+## Repo copy and fetch
+- `repo::prepare` makes `git bundle create HEAD --branches --tags` and `git diff HEAD --binary` on the host
+- The VM clones the bundle, applies the patch, sets `origin` and the git identity, and makes the session branch
+- `repo::fetch_back` makes a bundle of the session branch in the VM, reads the bundle with `ReadFile`, and runs `git fetch` on the host
+- The host never runs git in a folder that the VM can write
+
+## Build and test
+```bash
+cargo build
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo fmt --all
+```
+
+- `rustfmt.toml` sets 120 columns
+- The guest agent must build for `x86_64-unknown-linux-musl` with static linking; `devvm/guest.Containerfile` does the build in podman
+
+## Test with a separate runner
+Use a separate runner, so tests do not touch your own sessions:
+
+```bash
+export ROBOPORT_RUNTIME_DIR=/tmp/rp-test/rt XDG_STATE_HOME=/tmp/rp-test/state
+mkdir -p /tmp/rp-test/rt && chmod 700 /tmp/rp-test/rt
+roboport new -s -d -n t1
+roboport send t1 "echo hello" -k enter
+roboport capture t1
+roboport runner stop
+```
+
+- Do not change `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` for DevVM tests, because podman uses these variables for its own storage
+- To test the IDE without a person, run the IDE in a pane, then use `send` and `capture` on that pane
+- `cargo run -p roboport-devvm --example guest_exec -- <vsock socket> <command>` runs one command in a VM by hand
+
+## Pinned downloads
+- Cloud Hypervisor v55.0 and the guest kernel 7.2.8 come from GitHub releases
+- `devvm/vmm.Containerfile` pins both files by SHA-256, so a changed file stops the build

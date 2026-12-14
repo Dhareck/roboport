@@ -1,0 +1,131 @@
+# The IDE
+The IDE is the full-screen view of roboport; the command `roboport` with no arguments opens the IDE.
+The IDE shows all sessions in a sidebar, and the active session in panes on the right.
+After you close the IDE, all sessions continue to run in the runner.
+
+## Screen parts
+- **Sidebar** (left): projects, and the sessions of each project, with a status icon
+- **Tab bar** (top right): the tabs of the active session
+- **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
+- **Status line** (bottom): messages, for example "fetched ..." or "session needs your input"
+
+The sidebar groups sessions by project.
+The project is the name of the git repository of the session folder.
+A DevVM session has `vm` after its name.
+
+## Status icons
+- `○` (dim): idle; the agent does not work and does not wait for you
+- spinner: working; the agent shows a spinner in its title, or reports progress
+- `●` (yellow): waiting; the agent needs your input, for example a permission question
+- `✓` (green): the program stopped with exit code 0
+- `✗` (red): the program stopped with an error
+
+Idle sessions that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
+Change the time with `collapse_idle_after` in the [configuration](config.md).
+
+## The prefix key
+Most roboport commands start with the prefix key.
+The default prefix key is `ctrl+space`.
+Push the prefix key, release the prefix key, then push the command key.
+After the prefix key, a small menu shows all command keys.
+
+To send `ctrl+space` to the program in the pane, push the prefix key 2 times.
+
+### Commands after the prefix key
+| Key | Action |
+|---|---|
+| `c` | open the composer to start a new session |
+| `t` | open a new tab with a shell |
+| `v` or `%` | split the pane to the right |
+| `s` or `-` | split the pane down |
+| `x` | close the pane |
+| `h` `j` `k` `l` | move to the pane on the left, below, above, right |
+| `[` and `]` | go to the previous or next tab |
+| `1` to `9` | go to tab 1 to 9 |
+| `n` and `p` | go to the next or previous session |
+| `f` or `w` | find a session by name (fuzzy search) |
+| `r` | rename the session |
+| `X` | kill the session (asks first) |
+| `g` | DevVM only: copy the session branch into your repo |
+| `PgUp` or `u`, `PgDn` | scroll the pane up or down |
+| `b` | show or hide the sidebar |
+| `e` | move to the sidebar |
+| `q` or `d` | close the IDE; sessions continue to run |
+| `?` | show the help |
+
+## Keys without the prefix
+- `alt+h`, `alt+j`, `alt+k`, `alt+l`: move to the next pane in that direction
+  - From the leftmost pane, `alt+h` moves to the sidebar
+- `alt+n` and `alt+p`: go to the next or previous session
+- `alt+1` to `alt+9`: go to tab 1 to 9
+
+All other keys go to the program in the active pane.
+
+## The sidebar
+Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key and `e`.
+
+| Key | Action |
+|---|---|
+| `j` or `down` | select the next line |
+| `k` or `up` | select the previous line |
+| `enter` or `o` | open the selected session, or open a "N more..." line |
+| `l`, `right` or `esc` | go back to the panes |
+| `c` or `n` | open the composer |
+| `r` | rename the selected session |
+| `x` or `d` | kill the selected session (asks first) |
+| `/` | find a session by name |
+
+## The composer
+The composer starts a new session.
+Open the composer with the prefix key and `c`.
+
+The composer has 5 fields:
+- **Prompt**: the first message for the agent; leave the field empty to start the agent with no prompt
+- **Harness**: the agent program, for example `claude`, or `shell` for a plain shell
+- **Isolation**: `naked` (on your machine) or `devvm` (in a VM)
+- **Dir**: the working folder; the default is the current folder
+- **Name**: the session name; the default comes from the first words of the prompt
+
+| Key | Action |
+|---|---|
+| `tab` or `down` | go to the next field |
+| `shift+tab` or `up` | go to the previous field |
+| `left` and `right` (or `h`, `l`, `space`) | change the Harness or Isolation value |
+| `shift+enter` or `alt+enter` | start a new line in the prompt |
+| `ctrl+g` | write the prompt in your `$EDITOR` |
+| `enter` | start the session |
+| `esc` | close the composer |
+
+The `ctrl+g` editor file is in your private runtime folder, with mode 0600.
+
+## The session finder
+Open the finder with the prefix key and `f`.
+Type a part of the session or project name, then push `enter`.
+Push `up` or `down` to select a line.
+You can also use `ctrl+p` and `ctrl+n`.
+
+## Mouse
+If `mouse` is on in the configuration, you can use the mouse:
+- Click a session in the sidebar to open the session
+- Click a tab to open the tab
+- Use the wheel on the sidebar to move the selection
+- Click, drag and use the wheel in a pane; roboport sends the mouse events to the program, or scrolls the pane
+
+## Notifications
+When an agent waits for your input, roboport shows a message on the status line.
+roboport also sends a desktop notification with `notify-send`, if `notifications` is on.
+
+## Clipboard
+A program in a naked session can copy text to your clipboard (OSC 52).
+roboport blocks all clipboard reads, so a program cannot read your clipboard.
+Programs in DevVM sessions can never write to the clipboard.
+
+## Full-screen attach
+`roboport attach` shows one session full screen, with no sidebar.
+The prefix keys work in the same way.
+Push the prefix key and `d` to detach.
+
+## Colors and keys
+- The 16 basic colors come from your terminal theme, so roboport looks like your terminal
+- When a program asks for the terminal colors, roboport gives the colors of your real terminal
+- roboport passes the kitty keyboard protocol to programs, so keys like `shift+enter` reach `claude`

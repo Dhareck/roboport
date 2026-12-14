@@ -1,0 +1,113 @@
+# First steps
+The guide shows how to build roboport and how to start your first sessions.
+The guide takes about 5 minutes, or about 10 minutes with the DevVM part.
+
+## What you need
+- Linux
+- Rust (stable) and `cargo`
+- A terminal with true color, for example kitty, ghostty, foot or alacritty
+- For DevVM sessions only: rootless podman and `/dev/kvm`
+
+## 1. Build roboport
+Run this command in the repository folder:
+
+```bash
+cargo build --release
+```
+
+The program is `target/release/roboport`.
+Put the program in your `PATH`, for example:
+
+```bash
+ln -s "$PWD/target/release/roboport" ~/.local/bin/roboport
+```
+
+## 2. Open the IDE
+Run `roboport` with no arguments:
+
+```bash
+roboport
+```
+
+- The first `roboport` command starts the runner in the background
+- The IDE shows a sidebar on the left and the panes on the right
+- The sidebar is empty, because no session exists yet
+
+## 3. Start a session
+1. Push `ctrl+space`, then push `c`
+   - The composer opens
+2. Type a prompt for the agent, for example `explain this repo`
+3. Push `enter`
+   - roboport starts `claude` with your prompt in the current folder
+
+To start a shell instead of an agent, push `tab` to go to the Harness field, then select `shell` with `left` or `right`.
+
+## 4. Learn the 5 most important keys
+- `ctrl+space` then `?`: show all keys
+- `ctrl+space` then `f`: find a session by name
+- `alt+h`, `alt+j`, `alt+k`, `alt+l`: move between panes and the sidebar
+- `ctrl+space` then `v`: split the pane to the right
+- `ctrl+space` then `q`: close the IDE; the sessions continue to run
+
+## 5. Come back later
+Run `roboport` again.
+All sessions are still there, with their screens.
+
+You can also use one session without the IDE:
+
+```bash
+roboport ls
+roboport attach 3
+```
+
+Push `ctrl+space` then `d` to detach.
+
+## 6. Start a session from the command line
+```bash
+roboport new "add tests for the parser"
+roboport new -s
+roboport new -d -n review "review the last commit"
+```
+
+- The first command starts `claude` with a prompt, and attaches to the session
+- The second command starts a shell
+- The third command starts a session named `review` and does not attach (`-d`)
+
+## 7. Optional: your first DevVM session
+A DevVM session runs the agent in a microVM, so the agent cannot change your files or reach your network.
+Do these steps one time:
+
+```bash
+devvm/build-images.sh
+roboport devvm build
+claude setup-token
+roboport secret set claude
+```
+
+- The first command builds 2 helper images in podman; your machine gets no new packages
+- The second command builds the VM disk image (about 35 seconds)
+- The third command is the official Claude Code command, and shows a token
+- The fourth command asks for the token and stores the token encrypted
+
+Then start a DevVM session in a git repository:
+
+```bash
+cd ~/dev/my-project
+roboport new --vm "fix the failing test"
+```
+
+After the agent commits its work, copy its branch into your repo:
+
+```bash
+roboport fetch "fix the failing test"
+git log roboport/fix-the-failing-test-1
+```
+
+Read [DevVM sessions](devvm.md) for the full guide.
+
+## 8. Stop everything
+```bash
+roboport runner stop
+```
+
+This command stops the runner, all sessions and all VMs.

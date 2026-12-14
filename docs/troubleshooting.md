@@ -1,0 +1,73 @@
+# Problems and fixes
+Find your problem in the list, then do the steps.
+For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
+
+## General
+### `roboport ls` prints "runner is not running"
+- `roboport ls` does not start the runner
+- Run `roboport` or `roboport new` to start the runner
+
+### The IDE shows no sessions after a restart of the computer
+- The runner and its sessions stop when the computer stops
+- Start new sessions
+
+### The prefix key does nothing
+- Your terminal or your desktop can catch `ctrl+space`, for example for an input method
+- Set another prefix key in the configuration, for example `prefix = "ctrl+b"`, then run `roboport runner stop`
+
+### Colors in a pane look wrong
+- Use a terminal with true color
+- Start the IDE again, so roboport asks your terminal for its colors again
+
+### `shift+enter` does not reach `claude`
+- Use a terminal with the kitty keyboard protocol, for example kitty, ghostty, foot or WezTerm
+
+### A config change has no effect
+- The runner reads the configuration at its start
+- Run `roboport runner stop`; the next `roboport` command starts the runner with the new configuration
+
+## DevVM sessions
+### "image localhost/roboport-guest:dev is missing"
+- Run `devvm/build-images.sh` in the roboport repository
+
+### The VM does not start
+- Make sure that `/dev/kvm` exists and that your user can open the device
+- Make sure that rootless podman works: `podman run --rm docker.io/library/alpine:3 true`
+- Read `vmm.log` and `console.log` in `~/.local/state/roboport/vms/<vm name>/` while the session exists
+
+### "no Claude token"
+- Run `claude setup-token`, then `roboport secret set claude`
+- Start a new DevVM session; running VMs keep their old environment
+
+### A download in the VM fails
+- The allowlist may not contain the domain
+- Search the runner log for `egress deny` to see the blocked domain and the reason
+- Add the domain to `allow` in `[devvm.network]`, then run `roboport runner stop`
+
+### "IP addresses are not allowed"
+- The proxy accepts domain names only; use the domain name of the server
+
+### A domain on the allowlist is still blocked
+- The log reason "resolves to a non-public address" means that the domain points to a private or local address
+- roboport always blocks a domain name with a private address, so the VM cannot reach your network
+
+### `roboport fetch` fails
+- The agent must commit its work first; uncommitted changes stay in the VM
+- If your current branch on the host is the session branch, change to another branch first
+
+### The agent needs a file that is not in the VM
+- Untracked files do not go into the VM
+- Commit the file, or add the file with `git add`, then start a new session
+
+### `git push` from the VM fails with 403 or "Authentication failed"
+- Store a GitHub token with `roboport secret set github`
+- Give the token access to the repository, with write access to contents
+- The push goes only to the `origin` of the session repository; a push to another repository gets no token
+
+### The image build fails
+- The `setup` script runs with `sh -eu`, so one failed command stops the build
+- Run `roboport devvm build` to see the full output
+
+### VM containers remain after a crash
+- The next start of the runner removes VM containers and folders that an earlier runner left
+- To check, run `podman ps -a --filter label=roboport.runner`

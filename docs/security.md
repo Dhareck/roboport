@@ -1,0 +1,76 @@
+# Security model
+This page tells what roboport protects, how roboport protects your machine, and where the protection stops.
+The main rule: access to the runner is the same as a shell on your machine, because a naked session is a shell.
+So only you can reach the runner, and roboport treats agents in DevVMs as hostile.
+
+## Who can reach the runner
+- The runner listens on a Unix socket in `$XDG_RUNTIME_DIR/roboport/` only, with no network port
+- The folder has mode 0700 and the socket has mode 0600
+- For each connection, the runner checks the user id of the other process, and refuses all other users
+- A second runner cannot start on the same socket, because of a lock file
+
+To reach the runner from another machine, a person must connect to your machine with SSH first.
+Without an SSH server on your machine, the runner is unreachable from the network.
+
+## Remote access
+`roboport runner stdio --profile remote` connects SSH to the runner with fewer rights.
+Use the command as a forced command in `~/.ssh/authorized_keys`:
+
+```text
+command="roboport runner stdio --profile remote",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty ssh-ed25519 AAAA...
+```
+
+- The `remote` profile can see and start DevVM sessions only
+- The `remote` profile cannot see, start or control naked sessions
+- A connection can lower its profile, but never raise the profile
+
+The IDE side of remote runners does not exist yet.
+
+## What an agent in a DevVM cannot do
+- **Reach your files**: the VM has its own disk; roboport copies in only the repo and the `sync` files
+- **Reach your network**: the VM has no network card; the proxy refuses private and local addresses, also through DNS
+- **Reach the internet freely**: the proxy allows only the allowlist domains, on ports 443 and 80
+- **Hide the destination**: the proxy checks the TLS name and the `Host` header against the allowed domain
+- **Get your GitHub token**: the VM has a fake token; the real token stays in the runner
+- **Push to other repositories**: the proxy gives the real token only to a push to the session repository
+- **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
+- **Change your config**: config sync goes from your home into the VM only
+- **Use your clipboard**: programs in VMs cannot write to the clipboard, and no program can read the clipboard
+- **Control other sessions**: the VM can talk only to its own guest agent; the guest agent has no runner commands
+
+## Layers around the VM
+1. The agent runs as the user `agent`, not as root, in the VM
+2. The VM is a KVM virtual machine (Cloud Hypervisor, with its own seccomp filters)
+3. Cloud Hypervisor runs in a rootless podman container, as your user, not as root
+4. The container has no network, no capabilities, a read-only root, a process limit, and `no-new-privileges`
+5. SELinux keeps the container in its own label, so the container cannot connect to your processes
+6. Each VM gets only its own folder: its disk, its vsock socket and its logs
+
+## Terminal output
+A program can send control sequences to the terminal, so roboport does not pass program output directly to your terminal.
+- A terminal emulator in the runner reads all output, and the IDE draws the result again
+- Window titles and notification texts lose their control characters, and have a length limit
+- Clipboard reads (OSC 52) get no answer
+- A pane can draw only in its own area
+
+A program can draw a false roboport dialog in its own pane.
+The false dialog has no power, because the keys that you push in that pane go only to that program.
+
+## Secrets
+- roboport encrypts secrets with `systemd-creds`, with your TPM and the host key
+- The runner decrypts a secret when a VM starts, and keeps the value in memory only
+- A VM gets secrets as environment variables only, never as files
+- See [Secrets and tokens](secrets.md)
+
+## What roboport does not protect
+- **Naked sessions**: a naked session runs as your user, with all your rights; use a DevVM for agents that you do not watch
+- **Data to allowed domains**: the agent can send its own Claude token, or code from the repo, to an allowed domain
+- **Your own user**: a program that runs as you can talk to the runner and can decrypt your secrets
+- **The `full` preset**: with `full`, the agent can send data to any public server
+- **Your review**: a fetched branch is code that an agent wrote; read the code before you run or merge the code
+- **GraphQL**: GitHub GraphQL requests get the real token, because the path does not name a repository; the scope of your token is the limit
+- **Logs**: the scrollback and the logs can contain what agents printed, including secrets that an agent printed
+
+## Report a problem
+roboport is a personal project.
+If you find a security problem, record the steps and the version (`roboport --version`).

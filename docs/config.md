@@ -1,0 +1,138 @@
+# Configuration
+roboport reads `~/.config/roboport/config.toml`.
+The file is optional; every setting has a default.
+An unknown setting is an error, so a typing mistake does not go unseen.
+The runner reads the file at its start, so run `roboport runner stop` after a change.
+
+## Full example with the defaults
+```toml
+[ui]
+prefix = "ctrl+space"
+sidebar = true
+sidebar_width = 30
+collapse_idle_after = 3600
+notifications = true
+mouse = true
+
+[runner]
+# shell = "/usr/bin/zsh"
+scrollback = 10000
+keep_exited = true
+clipboard_write = true
+
+[harness.claude]
+command = ["claude"]
+prompt_arg = true
+
+[devvm]
+base_image = "docker.io/library/alpine:3"
+setup = """
+apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client
+su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+"""
+cpus = 2
+memory_mb = 2048
+disk_gb = 8
+vmm_image = "localhost/roboport-vmm:dev"
+guest_image = "localhost/roboport-guest:dev"
+sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".bashrc", ".inputrc"]
+github_secret = "github"
+
+[devvm.network]
+presets = ["agent", "github"]
+allow = []
+ports = [443, 80]
+
+[devvm.secret_env]
+CLAUDE_CODE_OAUTH_TOKEN = "claude"
+```
+
+## [ui]
+| Setting | Default | Meaning |
+|---|---|---|
+| `prefix` | `"ctrl+space"` | the prefix key, for example `"ctrl+b"` or `"ctrl+a"` |
+| `sidebar` | `true` | show the sidebar when the IDE opens |
+| `sidebar_width` | `30` | the sidebar width in columns |
+| `collapse_idle_after` | `3600` | seconds of no activity before an idle session goes into "N more..." |
+| `notifications` | `true` | send desktop notifications with `notify-send` |
+| `mouse` | `true` | use the mouse in the IDE |
+
+## [runner]
+| Setting | Default | Meaning |
+|---|---|---|
+| `shell` | `$SHELL` | the shell for new shell panes in naked sessions |
+| `scrollback` | `10000` | lines of history for each pane |
+| `keep_exited` | `true` | keep a pane open after its program stops, so you can read the output; shells always close |
+| `clipboard_write` | `true` | let programs in naked sessions copy text to your clipboard (OSC 52) |
+
+Programs in DevVM sessions can never write to your clipboard.
+
+## [harness.NAME]
+A harness is an agent program that roboport can start.
+roboport has the `claude` harness by default.
+Add your own harness, for example:
+
+```toml
+[harness.aider]
+command = ["aider", "--no-auto-commits"]
+prompt_arg = false
+env = { AIDER_DARK_MODE = "1" }
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `command` | (required) | the program and its arguments |
+| `prompt_arg` | `true` | add the first prompt as the last argument |
+| `env` | `{}` | extra environment variables |
+
+Use a harness with `roboport new -H aider`, or select the harness in the composer.
+
+## [devvm]
+| Setting | Default | Meaning |
+|---|---|---|
+| `base_image` | `"docker.io/library/alpine:3"` | the OCI image for the VM disk |
+| `setup` | install tools and Claude Code | a shell script that runs as root, once, when roboport builds the image |
+| `cpus` | `2` | CPUs of each VM |
+| `memory_mb` | `2048` | memory of each VM in MiB |
+| `disk_gb` | `8` | disk size of each VM in GiB; the disk uses only the space of its files |
+| `vmm_image` | `"localhost/roboport-vmm:dev"` | the podman image with Cloud Hypervisor and the kernel |
+| `guest_image` | `"localhost/roboport-guest:dev"` | the podman image with the guest agent |
+| `sync` | see the example | files and folders under your home that roboport copies into the VM |
+| `github_secret` | `"github"` | the secret with your GitHub token |
+
+A change to `base_image`, `setup` or `disk_gb` makes roboport build a new image on the next DevVM start.
+A different base image must have `sh`, `git` and a CA bundle.
+The base image must also keep user id 1000 free for roboport.
+
+## [devvm.network]
+| Setting | Default | Meaning |
+|---|---|---|
+| `presets` | `["agent", "github"]` | named domain lists: `agent`, `github`, `registries`, `full`, `none` |
+| `allow` | `[]` | extra domains; `"*.example.com"` allows all subdomains of `example.com` |
+| `ports` | `[443, 80]` | the ports that the VM can use |
+
+See [DevVM sessions](devvm.md#network) for the domains of each preset.
+
+## [devvm.secret_env]
+Each line maps an environment variable in the VM to a secret from `roboport secret set`.
+
+```toml
+[devvm.secret_env]
+CLAUDE_CODE_OAUTH_TOKEN = "claude"
+OPENAI_API_KEY = "openai"
+```
+
+If you did not set the secret, the VM starts without the variable, and the pane shows a note.
+
+## Files and folders that roboport uses
+| Path | Contents |
+|---|---|
+| `~/.config/roboport/config.toml` | this configuration |
+| `$XDG_RUNTIME_DIR/roboport/` | the runner socket and lock file (mode 0700) |
+| `~/.local/state/roboport/runner.log` | the runner log, with the network decisions |
+| `~/.local/state/roboport/vms/` | the disks and sockets of running VMs |
+| `~/.local/share/roboport/images/` | the cached VM disk images |
+| `~/.local/share/roboport/secrets/` | the encrypted secrets |
+
+The XDG variables change these paths, as usual.
+`ROBOPORT_RUNTIME_DIR` changes the runtime folder only, for example for a second runner in tests.

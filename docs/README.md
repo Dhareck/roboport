@@ -1,0 +1,29 @@
+# roboport documentation
+roboport is a terminal multiplexer for coding agents, for example Claude Code, and works like tmux.
+Sessions continue to run after you close the window, and you can attach to the sessions again later.
+A session can run directly on your machine, or in a small virtual machine (a _DevVM_) that keeps the agent away from your files.
+
+## Start here
+- [First steps](getting-started.md): build roboport and start your first session in 5 minutes
+- [The IDE](ide.md): the full-screen view with the sidebar, panes, tabs and keys
+- [DevVM sessions](devvm.md): run agents in a VM, get the work back, and configure the network
+- [Secrets and tokens](secrets.md): store the Claude and GitHub tokens safely
+
+## Reference
+- [The command line](cli.md): every `roboport` command and option
+- [Configuration](config.md): every setting in `~/.config/roboport/config.toml`
+- [Security model](security.md): what roboport protects, and the limits of the protection
+- [Problems and fixes](troubleshooting.md): common problems and the steps to fix them
+
+## For developers
+- [Architecture](architecture.md): crates, protocol, data flow, and how to test
+
+## Words used in these documents
+- _Session_: one task, for example one agent; a session has one or more tabs
+- _Tab_: one screen layout in a session; a tab has one or more panes
+- _Pane_: one terminal with one program, for example a shell or `claude`
+- _Runner_: the background program that owns all sessions; the IDE and the CLI connect to the runner
+- _Naked session_: a session that runs directly on your machine, as your user
+- _DevVM session_: a session that runs in its own microVM
+- _Harness_: the agent program that a session starts, for example `claude`
+- _Prefix key_: the key that starts a roboport command in the IDE; the default is `ctrl+space`

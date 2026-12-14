@@ -1,0 +1,152 @@
+# Command line
+This page lists every `roboport` command.
+Run `roboport <command> --help` to see the same information in the terminal.
+
+## Session targets
+Many commands take a `TARGET` that names a session.
+roboport finds the session in the order that follows:
+1. The session id, for example `3`
+2. The full session name, for example `review`
+3. The start of one session name, for example `rev`, if no other name starts with the same text
+
+Use quotes for names with spaces, for example `"fix the bug"`.
+`roboport ls` shows the ids and names.
+
+## roboport
+```bash
+roboport
+```
+
+Opens the [IDE](ide.md).
+Starts the runner first, if the runner does not run.
+
+## roboport new
+```bash
+roboport new [OPTIONS] [PROMPT]... [-- COMMAND...]
+```
+
+Starts a new session and attaches to the session.
+
+| Option | Meaning |
+|---|---|
+| `PROMPT` | the first prompt for the agent; all words become one prompt |
+| `-H`, `--harness NAME` | the harness preset from the configuration; the default is `claude` |
+| `-s`, `--shell` | start a plain shell instead of an agent |
+| `-- COMMAND` | start this command instead of a harness |
+| `-n`, `--name NAME` | the session name; the default comes from the prompt |
+| `-C`, `--cwd DIR` | the working folder; the default is the current folder |
+| `-d`, `--detach` | do not attach; print the session id |
+| `--vm` | start the session in a DevVM |
+
+Examples:
+
+```bash
+roboport new "add a --verbose option"
+roboport new -s -n scratch
+roboport new -d -- htop
+roboport new --vm -C ~/dev/api "update the dependencies"
+```
+
+## roboport attach
+```bash
+roboport attach [TARGET]
+```
+
+Shows one session full screen.
+With no target, attaches to the session with the most recent activity.
+Push the prefix key and `d` to detach.
+A client cannot attach to the session that the client runs in.
+
+## roboport ls
+```bash
+roboport ls
+```
+
+Lists the sessions with id, status, project, name, idle time and title.
+This command does not start the runner.
+If the runner does not run, the command prints `runner is not running`.
+
+## roboport kill
+```bash
+roboport kill TARGET
+```
+
+Stops all programs of the session and removes the session.
+For a DevVM session, roboport also stops and removes the VM.
+
+## roboport capture
+```bash
+roboport capture [TARGET]
+```
+
+Prints the visible text of the active pane of a session.
+Use this command in scripts, or to see a session without attaching.
+
+## roboport send
+```bash
+roboport send TARGET [TEXT] [-k KEY]...
+```
+
+Types text into the active pane of a session, then pushes the keys.
+
+```bash
+roboport send review "run the tests"  -k enter
+roboport send 3 -k ctrl+c
+```
+
+Key names:
+- `enter`, `esc`, `tab`, `space`, `backspace`, `delete`
+- `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`
+- `f1` to `f12`, and single letters or signs
+- Add `ctrl+`, `alt+` or `shift+` in front, for example `ctrl+c`
+
+## roboport fetch
+```bash
+roboport fetch TARGET
+```
+
+Copies the session branch from the VM into your repository on the host.
+The command works for DevVM sessions only.
+
+The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
+Your working tree and your current branch do not change.
+See [DevVM sessions](devvm.md#get-the-work-back).
+
+## roboport secret
+```bash
+roboport secret set NAME
+roboport secret ls
+roboport secret rm NAME
+```
+
+- `set` asks for the value with no echo, or reads the value from a pipe
+- `ls` shows the names only; `(plain file)` marks a secret without encryption
+- `rm` deletes the secret
+
+Names use `a` to `z`, `0` to `9`, `-` and `_`.
+See [Secrets and tokens](secrets.md).
+
+## roboport devvm build
+```bash
+roboport devvm build
+```
+
+Builds the VM disk image now, and prints its path.
+roboport also builds the image when the first DevVM session starts.
+If the image exists already, the command only prints the path.
+
+## roboport runner
+```bash
+roboport runner start
+roboport runner stop
+roboport runner status
+roboport runner stdio [--profile owner|remote]
+```
+
+- `start` runs the runner in the foreground; normally the first `roboport` command starts the runner for you
+- `stop` stops the runner, all sessions and all VMs
+- `status` shows if the runner runs
+- `stdio` connects standard input and output to the runner; use this command as an SSH forced command
+
+The `remote` profile cannot see or start naked sessions.
+See [Security model](security.md#remote-access).
