@@ -1,6 +1,6 @@
 # roboport
 <p align="center">
-  <img src="https://wiki.factorio.com/images/Automated_construction_concrete.gif" alt="A swarm of Factorio construction bots at work" width="480">
+  <img src="docs/img/roboport.gif" alt="A Factorio roboport with construction and logistic bots at work" width="440">
   <br>
 </p>
 
@@ -104,8 +104,7 @@ roboport is a personal project at an early stage.
 ---
 
 <sub>
-The image comes from the <a href="https://wiki.factorio.com/File:Automated_construction_concrete.gif">Factorio Wiki</a>.
+The author recorded the image in <a href="https://factorio.com">Factorio</a>.
 Factorio and its art are &copy; Wube Software.
-The README links to the image and has no copy of the image.
 The roboport project has no connection to Wube Software.
 </sub>
