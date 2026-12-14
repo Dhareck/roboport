@@ -23,15 +23,15 @@
   <line x1="30" y1="58" x2="730" y2="58" stroke="#30363d"/>
 
   <!-- sidebar -->
-  <rect x="31" y="59" width="200" height="446" fill="#11161d"/>
-  <line x1="231" y1="59" x2="231" y2="505" stroke="#30363d"/>
+  <rect x="31" y="59" width="200" height="470" fill="#11161d"/>
+  <line x1="231" y1="59" x2="231" y2="529" stroke="#30363d"/>
   <text x="44" y="84" class="head">api</text>
   <rect x="36" y="93" width="190" height="22" rx="3" fill="#1f2a37"/>
   <!-- working: spinner arc -->
   <path d="M 52 98 A 6 6 0 1 1 46 104" stroke="#58a6ff" stroke-width="2" fill="none"/>
   <text x="66" y="109" class="t">fix login bug</text>
   <!-- waiting -->
-  <circle cx="52" cy="126" r="5" fill="#d29922"/>
+  <circle cx="52" cy="126" r="5" fill="#f0883e"/>
   <text x="66" y="130" class="t">review deps</text>
   <text x="166" y="130" class="dim">vm</text>
   <!-- idle -->
@@ -55,7 +55,7 @@
   <line x1="232" y1="85" x2="730" y2="85" stroke="#30363d"/>
 
   <!-- left pane (active) -->
-  <rect x="234" y="87" width="244" height="416" fill="none" stroke="#1f6feb" stroke-width="1.5"/>
+  <rect x="234" y="87" width="244" height="440" fill="none" stroke="#1f6feb" stroke-width="1.5"/>
   <text x="244" y="110" fill="#d2a8ff">&gt; fix the login bug</text>
   <text x="244" y="136" class="t">Reading src/auth.rs</text>
   <text x="244" y="156" class="t">Reading src/session.rs</text>
@@ -67,7 +67,7 @@
   <text x="244" y="288" fill="#58a6ff">* Running tests...</text>
 
   <!-- pane separator -->
-  <line x1="481" y1="86" x2="481" y2="505" stroke="#30363d"/>
+  <line x1="481" y1="86" x2="481" y2="529" stroke="#30363d"/>
 
   <!-- right pane (shell) -->
   <text x="492" y="110" class="t"><tspan fill="#3fb950">$</tspan> cargo test</text>
@@ -87,9 +87,8 @@
   <text x="490" y="446" class="t"><tspan fill="#d29922">s</tspan> split down</text>
   <text x="490" y="466" class="t"><tspan fill="#d29922">?</tspan> all keys</text>
 
-  <!-- status line -->
-  <rect x="31" y="506" width="698" height="23" fill="#1f2a37"/>
-  <text x="44" y="522" class="t">review deps needs your input</text>
+  <!-- sidebar footer -->
+  <text x="44" y="520" fill="#58a6ff">review deps needs you</text>
 
   <!-- callouts -->
   <g>
@@ -114,7 +113,7 @@
     <circle cx="200" cy="126" r="4" class="dot"/>
     <path d="M 200 126 L 216 126 L 216 300 L 782 300" class="lead"/>
     <text x="790" y="304" class="lbl">Waiting session</text>
-    <text x="790" y="322" class="sub">yellow dot: the agent asks you</text>
+    <text x="790" y="322" class="sub">orange dot: a permission prompt</text>
   </g>
   <g>
     <circle cx="478" cy="350" r="4" class="dot"/>
@@ -129,9 +128,9 @@
     <text x="790" y="442" class="sub">shows after ctrl+space</text>
   </g>
   <g>
-    <circle cx="300" cy="518" r="4" class="dot"/>
-    <path d="M 300 518 L 300 552 L 770 552 L 782 500" class="lead"/>
-    <text x="790" y="496" class="lbl">Status line</text>
-    <text x="790" y="514" class="sub">messages and notifications</text>
+    <circle cx="216" cy="516" r="4" class="dot"/>
+    <path d="M 216 516 L 216 552 L 770 552 L 782 500" class="lead"/>
+    <text x="790" y="496" class="lbl">Sidebar footer</text>
+    <text x="790" y="514" class="sub">messages, or the menu key</text>
   </g>
 </svg>

@@ -143,12 +143,7 @@ impl App {
     /// Areas of the screen: sidebar, tab bar, panes, status line
     pub fn areas(&self, full: Rect) -> Areas {
         let mut main = full;
-        let mut status = None;
         let mut sidebar = None;
-        if self.mode == Mode::Ide && full.height > 2 {
-            status = Some(Rect::new(full.x, full.y + full.height - 1, full.width, 1));
-            main.height -= 1;
-        }
         if self.sidebar_visible && main.width > self.config.ui.sidebar_width + 20 {
             let w = self.config.ui.sidebar_width;
             sidebar = Some(Rect::new(main.x, main.y, w, main.height));
@@ -161,7 +156,7 @@ impl App {
             main.y += 1;
             main.height -= 1;
         }
-        Areas { sidebar, tabbar, panes: main, status }
+        Areas { sidebar, tabbar, panes: main }
     }
 
     /// Tell the runner the pane area size when it changes
@@ -881,5 +876,4 @@ pub struct Areas {
     pub sidebar: Option<Rect>,
     pub tabbar: Option<Rect>,
     pub panes: Rect,
-    pub status: Option<Rect>,
 }

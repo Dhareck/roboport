@@ -25,7 +25,7 @@ Sessions run on the host or in a microVM.
 - Terminal colors and the kitty keyboard protocol pass through to the programs
 
 ## The IDE
-![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](docs/img/ide-screen.svg)
+![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](docs/img/ide-screen.svg)
 
 ## How it works
 ```mermaid

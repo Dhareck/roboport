@@ -79,8 +79,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_tabbar(f, app, r);
     }
     draw_panes(f, app, areas.panes);
-    if let Some(r) = areas.status {
-        draw_status(f, app, r);
+    // With no sidebar footer, a message shows over the bottom right of the panes
+    if areas.sidebar.is_none()
+        && let Some((m, _)) = &app.message
+    {
+        let text = format!(" {} ", truncate(m, areas.panes.width.saturating_sub(2) as usize));
+        let w = (text.width() as u16).min(areas.panes.width);
+        let r = Rect::new(areas.panes.x + areas.panes.width - w, areas.panes.y + areas.panes.height.saturating_sub(1), w, 1);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(text).style(Style::new().fg(Color::Indexed(0)).bg(ACCENT)), r);
     }
     if app.prefix_pending {
         draw_which_key(f, app, full);
@@ -124,6 +131,13 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 }
 
 fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
+    let area = if area.height > 2 {
+        let footer = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+        draw_footer(f, app, footer);
+        Rect { height: area.height - 1, ..area }
+    } else {
+        area
+    };
     let items = app.items();
     let sidebar_focused = app.focus == Focus::Sidebar;
     // Keep the selection visible
@@ -335,28 +349,14 @@ fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
     }
 }
 
-fn draw_status(f: &mut Frame, app: &App, area: Rect) {
-    let left = match app.session() {
-        Some(s) => {
-            let proj = s.project.as_deref().map(|p| format!("{p} / ")).unwrap_or_default();
-            let iso = if s.isolation == Isolation::DevVm { " [vm]" } else { "" };
-            format!(" {proj}{}{iso}", s.name)
-        }
-        None => " roboport".into(),
+/// Last sidebar row: the latest message, or the menu key
+fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
+    let w = area.width.saturating_sub(1) as usize;
+    let line = match &app.message {
+        Some((m, _)) => Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(ACCENT)),
+        None => Span::styled(format!(" {} menu", app.prefix.label()), Style::new().fg(DIM)),
     };
-    let right = match &app.message {
-        Some((m, _)) => format!("{m} "),
-        None if app.prefix_pending => "waiting for key... ".into(),
-        None => format!("{} menu ", app.prefix.label()),
-    };
-    let width = area.width as usize;
-    let pad = width.saturating_sub(left.width() + right.width());
-    let line = Line::from(vec![
-        Span::styled(left, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-        Span::raw(" ".repeat(pad)),
-        Span::styled(right, Style::new().fg(DIM)),
-    ]);
-    f.render_widget(Paragraph::new(line), area);
+    f.render_widget(Paragraph::new(Line::from(line)), area);
 }
 
 fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
@@ -376,7 +376,7 @@ fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
     let h = lines.len() as u16 + 2;
     let w = w.min(full.width);
     let h = h.min(full.height);
-    let r = Rect::new(full.width - w, full.height.saturating_sub(h + 1), w, h);
+    let r = Rect::new(full.width - w, full.height.saturating_sub(h), w, h);
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new(lines).block(popup_block(&format!(" {} ", app.prefix.label()))), r);
 }

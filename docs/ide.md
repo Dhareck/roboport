@@ -4,12 +4,12 @@ The IDE shows all sessions in a sidebar, and the active session in panes on the 
 After you close the IDE, all sessions continue to run in the runner.
 
 ## Screen parts
-![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](img/ide-screen.svg)
+![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](img/ide-screen.svg)
 
 - **Sidebar** (left): projects, and the sessions of each project, with a status icon
 - **Tab bar** (top right): the tabs of the active session, each with a status icon
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
-- **Status line** (bottom): messages, for example "fetched ..." or "session needs your input"
+- **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the menu key
 
 The sidebar:
 - groups sessions by project, which is the name of the git repository of the session folder
@@ -168,7 +168,8 @@ If `mouse` is on in the configuration, you can use the mouse:
 - Click, drag and use the wheel in a pane; roboport sends the mouse events to the program, or scrolls the pane
 
 ## Notifications
-When an agent waits for your input, roboport shows a message on the status line.
+When an agent waits for your input, roboport shows a message in the sidebar footer.
+If the sidebar is hidden, the message shows at the bottom right of the panes.
 roboport also sends a desktop notification with `notify-send`, if `notifications` is on.
 
 - The notification text gives the reason, for example "asks a question" or "needs a permission decision"
