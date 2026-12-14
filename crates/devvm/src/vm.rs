@@ -197,6 +197,9 @@ fn vmm_args(spec: &StartSpec) -> Result<Vec<String>> {
         &format!("boot={}", c.cpus.max(1)),
         "--memory",
         &format!("size={}M", c.memory_mb.max(256)),
+        // The guest reports freed pages, so the host gets the RAM back
+        "--balloon",
+        "size=0,free_page_reporting=on",
         "--vsock",
         "cid=3,socket=/w/vsock.sock",
         "--serial",

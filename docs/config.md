@@ -153,7 +153,7 @@ Use a harness with `roboport new -H aider`, or select the harness in the compose
 | `base_image` | `"docker.io/library/alpine:3"` | the OCI image for the VM disk |
 | `setup` | install tools and Claude Code | a shell script that runs as root, once, when roboport builds the image |
 | `cpus` | `2` | CPUs of each VM |
-| `memory_mb` | `2048` | memory of each VM in MiB |
+| `memory_mb` | `2048` | maximum memory of each VM in MiB; the VM gives freed memory back to the host |
 | `disk_gb` | `8` | disk size of each VM in GiB; the disk uses only the space of its files |
 | `vmm_image` | `"localhost/roboport-vmm:dev"` | the podman image with Cloud Hypervisor and the kernel |
 | `guest_image` | `"localhost/roboport-guest:dev"` | the podman image with the guest agent |

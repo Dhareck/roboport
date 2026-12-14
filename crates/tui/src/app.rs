@@ -70,6 +70,8 @@ pub struct App {
     pub focus: Focus,
     pub selected: usize,
     pub expanded: HashSet<String>,
+    /// Parent sessions with their helper sessions folded away
+    pub folded: HashSet<SessionId>,
     pub prefix_pending: bool,
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
@@ -117,6 +119,7 @@ impl App {
             focus: Focus::Panes,
             selected: 0,
             expanded: HashSet::new(),
+            folded: HashSet::new(),
             prefix_pending: false,
             overlay: None,
             message: None,
@@ -223,34 +226,109 @@ impl App {
     }
 
     pub fn items(&self) -> Vec<Item> {
-        let mut groups: BTreeMap<String, Vec<&SessionInfo>> = BTreeMap::new();
+        self.tree_items().into_iter().map(|(it, _)| it).collect()
+    }
+
+    /// Helper sessions of a session, by id; a helper whose parent is gone has no parent here
+    fn children(&self) -> BTreeMap<SessionId, Vec<SessionId>> {
+        let mut map: BTreeMap<SessionId, Vec<SessionId>> = BTreeMap::new();
         for s in self.sessions.values() {
+            if let Some(p) = s.parent.filter(|p| self.sessions.contains_key(p)) {
+                map.entry(p).or_default().push(s.id);
+            }
+        }
+        map
+    }
+
+    fn is_root(&self, s: &SessionInfo) -> bool {
+        s.parent.is_none_or(|p| !self.sessions.contains_key(&p))
+    }
+
+    /// Number of helper sessions under a session, at all depths
+    pub fn descendants(&self, id: SessionId) -> usize {
+        let kids = self.children();
+        let mut stack = vec![id];
+        let mut n = 0;
+        while let Some(x) = stack.pop() {
+            for &c in kids.get(&x).into_iter().flatten() {
+                n += 1;
+                stack.push(c);
+            }
+        }
+        n
+    }
+
+    /// Sidebar rows with the tree lines in front of each session
+    pub fn tree_items(&self) -> Vec<(Item, String)> {
+        let kids = self.children();
+        let mut groups: BTreeMap<String, Vec<&SessionInfo>> = BTreeMap::new();
+        for s in self.sessions.values().filter(|s| self.is_root(s)) {
             groups.entry(s.project.clone().unwrap_or_else(|| "~".into())).or_default().push(s);
         }
         let mut out = Vec::new();
         for (project, list) in groups {
-            out.push(Item::Project(project.clone()));
+            out.push((Item::Project(project.clone()), String::new()));
             let expanded = self.expanded.contains(&project);
-            let mut hidden = 0;
-            for s in list {
-                if !expanded && self.quiet(s) {
-                    hidden += 1;
-                } else {
-                    out.push(Item::Session(s.id));
-                }
+            // A tree is quiet only if every session in the tree is quiet
+            let (shown, hidden): (Vec<_>, Vec<_>) =
+                list.into_iter().partition(|s| expanded || !self.tree_quiet(s.id, &kids));
+            let n = shown.len();
+            for (i, s) in shown.into_iter().enumerate() {
+                let last = i + 1 == n && hidden.is_empty();
+                self.push_tree(&mut out, s.id, "", last, &kids);
             }
-            if hidden > 0 {
-                out.push(Item::More { project, count: hidden });
+            if !hidden.is_empty() {
+                out.push((Item::More { project, count: hidden.len() }, "└ ".into()));
             }
         }
         out
     }
 
-    /// Sessions in sidebar order, including collapsed ones
+    fn push_tree(
+        &self,
+        out: &mut Vec<(Item, String)>,
+        id: SessionId,
+        lead: &str,
+        last: bool,
+        kids: &BTreeMap<SessionId, Vec<SessionId>>,
+    ) {
+        out.push((Item::Session(id), format!("{lead}{}", if last { "└ " } else { "├ " })));
+        if self.folded.contains(&id) {
+            return;
+        }
+        let next = format!("{lead}{}", if last { "  " } else { "│ " });
+        let list = kids.get(&id).map(Vec::as_slice).unwrap_or_default();
+        for (i, &c) in list.iter().enumerate() {
+            self.push_tree(out, c, &next, i + 1 == list.len(), kids);
+        }
+    }
+
+    fn tree_quiet(&self, id: SessionId, kids: &BTreeMap<SessionId, Vec<SessionId>>) -> bool {
+        self.sessions.get(&id).is_some_and(|s| self.quiet(s))
+            && kids.get(&id).into_iter().flatten().all(|&c| self.tree_quiet(c, kids))
+    }
+
+    /// Sessions in sidebar order, including collapsed and folded ones
     fn ordered_sessions(&self) -> Vec<SessionId> {
-        let mut v: Vec<&SessionInfo> = self.sessions.values().collect();
-        v.sort_by(|a, b| a.project.cmp(&b.project).then(a.id.cmp(&b.id)));
-        v.into_iter().map(|s| s.id).collect()
+        let kids = self.children();
+        let mut roots: Vec<&SessionInfo> = self.sessions.values().filter(|s| self.is_root(s)).collect();
+        roots.sort_by(|a, b| a.project.cmp(&b.project).then(a.id.cmp(&b.id)));
+        let mut out = Vec::new();
+        let mut stack: Vec<SessionId> = roots.iter().rev().map(|s| s.id).collect();
+        while let Some(id) = stack.pop() {
+            out.push(id);
+            stack.extend(kids.get(&id).into_iter().flatten().rev());
+        }
+        out
+    }
+
+    fn toggle_fold(&mut self) {
+        if let Some(Item::Session(id)) = self.items().get(self.selected).cloned()
+            && self.descendants(id) > 0
+            && !self.folded.remove(&id)
+        {
+            self.folded.insert(id);
+        }
     }
 
     fn cycle_session(&mut self, delta: isize) {
@@ -548,6 +626,7 @@ impl App {
             CK::Char('j') | CK::Down => self.move_selection(1),
             CK::Char('k') | CK::Up => self.move_selection(-1),
             CK::Enter | CK::Char('o') => self.activate_item(self.selected),
+            CK::Char(' ') | CK::Tab => self.toggle_fold(),
             CK::Char('l') | CK::Esc | CK::Right => self.focus = Focus::Panes,
             CK::Char('x') | CK::Char('d') => {
                 if let Some(Item::Session(id)) = self.items().get(self.selected) {
@@ -1043,6 +1122,48 @@ mod tests {
 
     fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) -> Vec<ClientMsg> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn helpers_nest_under_their_parent() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        let mk = |id, parent| SessionInfo {
+            id,
+            name: format!("s{id}"),
+            project: Some("p".into()),
+            status: AgentStatus::Working,
+            parent,
+            last_activity: now(),
+            ..Default::default()
+        };
+        // 1 has helpers 2 and 4, 2 has helper 3, and the parent of 5 is gone
+        for s in [mk(1, None), mk(2, Some(1)), mk(3, Some(2)), mk(4, Some(1)), mk(5, Some(9))] {
+            app.sessions.insert(s.id, s);
+        }
+        let rows: Vec<String> = app
+            .tree_items()
+            .into_iter()
+            .filter_map(|(it, lead)| match it {
+                Item::Session(id) => Some(format!("{lead}{id}")),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows, ["├ 1", "│ ├ 2", "│ │ └ 3", "│ └ 4", "└ 5"]);
+        assert_eq!(app.ordered_sessions(), [1, 2, 3, 4, 5]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: Vec<String> =
+            (0..10).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect();
+        assert!(text.iter().any(|l| l.contains("│ │ └ s3")));
+        app.folded.insert(1);
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let row1: String = (0..30).map(|x| buf[(x, 1)].symbol().to_string()).collect();
+        assert!(row1.contains("s1 +3"), "{row1}");
+        assert_eq!(app.items().len(), 3);
+        assert_eq!(app.descendants(1), 3);
     }
 
     #[test]

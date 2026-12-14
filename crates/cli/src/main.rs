@@ -303,18 +303,19 @@ async fn run(cli: Cli) -> Result<()> {
             let proj_w = sessions.iter().map(|s| s.project.as_deref().unwrap_or("-").len()).max().unwrap_or(7).max(7);
             if !sessions.is_empty() {
                 println!(
-                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  TITLE",
-                    "ID", "STATUS", "PROJECT", "NAME", "IDLE"
+                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  TITLE",
+                    "ID", "STATUS", "PROJECT", "NAME", "PARENT", "IDLE"
                 );
             }
             for s in sessions {
                 let name: String = s.name.chars().take(name_w).collect();
                 println!(
-                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  {}",
+                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  {}",
                     s.id,
                     status_word(s.status),
                     s.project.as_deref().unwrap_or("-"),
                     name,
+                    s.parent.map_or("-".to_string(), |p| p.to_string()),
                     age(s.last_activity),
                     s.title
                 );

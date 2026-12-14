@@ -116,9 +116,25 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 | `enter` or `o` | open the selected session, or open a "N more..." line |
 | `l`, `right` or `esc` | go back to the panes |
 | `c` or `n` | open the composer |
+| `space` or `tab` | fold or unfold the helper sessions of the selected session |
 | `r` | rename the selected session |
 | `x` or `d` | kill the selected session (asks first) |
 | `/` | find a session by name |
+
+A helper session that an agent starts with the [agent API](agent-api.md) shows under its parent session, with tree lines:
+
+```text
+ roboport
+ ├ fix-login ⠋
+ │ ├ tests ⠋
+ │ └ docs ✓
+ └ shell
+```
+
+- A folded parent shows the number of hidden helper sessions after its name, for example `fix-login +2`
+- A tree goes into the "N more..." line only if all sessions in the tree are idle
+- If you kill a parent session, its helper sessions move to the top level of the project
+- The session finder shows the parent name after the name of a helper session
 
 ## The composer
 The composer starts a new session.

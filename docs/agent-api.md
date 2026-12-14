@@ -42,7 +42,7 @@ roboport-agent new --no-github --no-secrets --name sandbox
 roboport-agent new --allow pypi.org --harness claude "update the Python dependencies"
 ```
 
-The helper shows in the IDE sidebar with a mark before its name.
+The helper shows in the IDE sidebar under its parent session.
 The helper works on a copy of the same repository, on its own branch.
 The agent cannot choose a folder on your machine.
 

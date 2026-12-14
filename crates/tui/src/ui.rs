@@ -187,7 +187,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     } else {
         area
     };
-    let items = app.items();
+    let tree = app.tree_items();
+    let items: Vec<Item> = tree.iter().map(|(it, _)| it.clone()).collect();
     let sidebar_focused = app.focus == Focus::Sidebar;
     // Keep the selection visible
     let skip = app.selected.saturating_sub(area.height.saturating_sub(1) as usize);
@@ -197,8 +198,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         }
         let y = area.y + row as u16;
         let line_area = Rect::new(area.x, y, area.width, 1);
-        let last_in_group = !matches!(items.get(idx + 1), Some(Item::Session(_)) | Some(Item::More { .. }));
-        let branch = if last_in_group { "└ " } else { "├ " };
+        let branch = tree[idx].1.as_str();
         let line = match item {
             Item::Project(p) => {
                 Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().accent).add_modifier(Modifier::BOLD)))
@@ -212,10 +212,11 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 let style =
                     if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
-                let name_w = area.width.saturating_sub(6 + vm.len() as u16) as usize;
-                // A helper that an agent started
-                let shown = if s.parent.is_some() { format!("↳{}", s.name) } else { s.name.clone() };
-                let name: String = truncate(&shown, name_w);
+                // A folded parent shows the number of hidden helper sessions
+                let folded = if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
+                let lead = branch.width() as u16;
+                let name_w = area.width.saturating_sub(4 + lead + (vm.len() + folded.len()) as u16) as usize;
+                let name: String = truncate(&s.name, name_w);
                 // A bar at the left edge marks the session on screen
                 let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
                 Line::from(vec![
@@ -223,6 +224,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     Span::styled(branch.to_string(), Style::new().fg(th().dim)),
                     Span::styled(name, style),
                     Span::styled(vm.to_string(), Style::new().fg(th().dim)),
+                    Span::styled(folded, Style::new().fg(th().dim)),
                     Span::raw(" "),
                     status_glyph(app, s.status, exit),
                 ])
@@ -604,6 +606,9 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
         let y = inner.y + 1 + (i - skip) as u16;
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
         let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
+        if let Some(parent) = s.parent.and_then(|p| app.sessions.get(&p)) {
+            spans.push(Span::styled(format!("  in {}", parent.name), Style::new().fg(th().dim)));
+        }
         if let Some(topic) = roboport_proto::title_topic(&s.title).filter(|t| *t != s.name) {
             spans.push(Span::styled(format!("  {topic}"), Style::new().fg(th().dim)));
         }

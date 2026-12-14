@@ -78,7 +78,8 @@ A client cannot attach to the session that the client runs in.
 roboport ls
 ```
 
-Lists the sessions with id, status, project, name, idle time and title.
+Lists the sessions with id, status, project, name, parent id, idle time and title.
+The parent id is `-` for a session that you started, and the id of the parent session for a helper session.
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
 

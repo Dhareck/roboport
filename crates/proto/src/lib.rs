@@ -146,7 +146,7 @@ pub struct TabInfo {
     pub panes: Vec<PaneInfo>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionId,
     pub name: String,
