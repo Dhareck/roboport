@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::podman;
 
+/// Podman image that a build makes before it exports the root filesystem
+const TAG: &str = "localhost/roboport-rootfs";
+
 /// Bump when the build steps change
 const FORMAT: u32 = 2;
 
@@ -63,6 +66,7 @@ pub async fn ensure_rootfs(cfg: &DevVm, log: &(dyn Fn(&str) + Sync)) -> Result<P
     std::fs::create_dir_all(&dir)?;
     let disk = dir.join(&key).join("rootfs.img");
     if disk.exists() {
+        prune(&dir, &key, log).await;
         return Ok(disk);
     }
     let _lock = Lock::take(&dir.join(format!("{key}.lock")))?;
@@ -81,7 +85,31 @@ pub async fn ensure_rootfs(cfg: &DevVm, log: &(dyn Fn(&str) + Sync)) -> Result<P
     }
     let _ = std::fs::remove_dir_all(&work);
     let _ = std::fs::remove_file(dir.join(format!("{key}.lock")));
+    if res.is_ok() {
+        prune(&dir, &key, log).await;
+    }
     res.map(|_| disk)
+}
+
+fn is_key(name: &str) -> bool {
+    name.len() == 24 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Removes the disks of older builds. Sessions have their own copies, so this is safe while VMs run
+async fn prune(dir: &Path, keep: &str, log: &(dyn Fn(&str) + Sync)) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // A lock file means a build of that key is still running
+        if name == keep || !is_key(&name) || dir.join(format!("{name}.lock")).exists() {
+            continue;
+        }
+        if std::fs::remove_dir_all(e.path()).is_ok() {
+            log(&format!("removed old VM image {name}"));
+            // Builds before this version kept their podman image
+            let _ = podman::run(&["rmi", "--ignore", &format!("{TAG}:{name}")], &|_| {}).await;
+        }
+    }
 }
 
 async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn Fn(&str) + Sync)) -> Result<()> {
@@ -98,13 +126,15 @@ async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn F
             base = cfg.base_image,
         ),
     )?;
-    let tag = format!("localhost/roboport-rootfs:{key}");
+    let tag = format!("{TAG}:{key}");
     let w = work.to_str().context("non UTF-8 path")?;
     podman::run(&["build", "-t", &tag, "-f", &format!("{w}/Containerfile"), w], log).await?;
 
     let cid = podman::run(&["create", &tag, "/sbin/roboport-guest"], &|_| {}).await?.trim().to_string();
     let export = podman::run(&["export", "-o", &format!("{w}/rootfs.tar"), &cid], log).await;
     podman::run(&["rm", &cid], &|_| {}).await?;
+    // The disk is made from the tar, so the podman image is not needed after the export
+    let _ = podman::run(&["rmi", "--ignore", &tag], &|_| {}).await;
     export?;
 
     log("making the ext4 disk");
@@ -133,4 +163,26 @@ pub fn session_disk(base: &Path, dest: &Path) -> Result<()> {
     }
     std::fs::set_permissions(dest, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prune_keeps_current_and_running_builds() {
+        let dir = std::env::temp_dir().join(format!("roboport-prune-test-{}", std::process::id()));
+        let (keep, old, building) =
+            ("aaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccc");
+        for d in [keep, old, building, "other"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join(format!("{building}.lock")), "").unwrap();
+        prune(&dir, keep, &|_| {}).await;
+        assert!(dir.join(keep).exists());
+        assert!(!dir.join(old).exists());
+        assert!(dir.join(building).exists());
+        assert!(dir.join("other").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
