@@ -289,6 +289,8 @@ async fn run(
         let (list, workdir) = (spec.config.sync.clone(), workdir_of(&spec));
         tokio::task::spawn_blocking(move || -> Result<_> {
             let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
+            let mut list = list;
+            list.extend(sync::statusline_files(&home));
             let (mut files, skipped) = sync::collect(&list, &home);
             files.push(sync::claude_state(&home, &workdir)?);
             Ok((files, skipped))

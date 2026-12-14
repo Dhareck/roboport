@@ -159,8 +159,13 @@ The default list:
 - `~/.claude/agents/`
 - `~/.claude/skills/`
 - `~/.claude/commands/`
+- `~/.claude/themes/`, for custom Claude themes
 - `~/.bashrc`
 - `~/.inputrc`
+
+roboport also copies the files that your Claude status line command names, for example `~/.claude/statusline.sh`.
+roboport copies a status line file only from `~/.claude/`, `~/.config/`, `~/.local/bin/` or `~/bin/`.
+The default VM image has `jq`, GNU `coreutils` and `ncurses` (`tput`), which status line scripts often use.
 
 Change the list with `sync` in the [configuration](config.md#devvm).
 roboport never copies a file with "credential" or "secret" in its name, `.claude.json`, `*.pem` or `*.key`.

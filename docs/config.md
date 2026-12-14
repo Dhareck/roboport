@@ -30,7 +30,7 @@ claude_hooks = true
 [devvm]
 base_image = "docker.io/library/alpine:3"
 setup = """
-apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client tzdata
+apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client tzdata jq coreutils ncurses
 su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 """
 cpus = 2
@@ -38,7 +38,7 @@ memory_mb = 2048
 disk_gb = 8
 vmm_image = "localhost/roboport-vmm:dev"
 guest_image = "localhost/roboport-guest:dev"
-sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".bashrc", ".inputrc"]
+sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".claude/themes", ".bashrc", ".inputrc"]
 github_secret = "github"
 
 [devvm.network]

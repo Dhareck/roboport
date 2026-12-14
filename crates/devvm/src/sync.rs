@@ -75,6 +75,27 @@ pub fn collect(list: &[String], host_home: &Path) -> (Vec<(String, Vec<u8>)>, Ve
     (c.files, c.skipped)
 }
 
+/// Files under the home folder that the Claude status line command names, like `~/.claude/statusline.sh`
+pub fn statusline_files(host_home: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read(host_home.join(".claude/settings.json")) else { return Vec::new() };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&text) else { return Vec::new() };
+    let Some(cmd) = v.pointer("/statusLine/command").and_then(|c| c.as_str()) else { return Vec::new() };
+    let home = host_home.to_string_lossy();
+    cmd.split_whitespace()
+        .map(|w| w.trim_matches(|c| c == '"' || c == '\''))
+        .filter_map(|w| {
+            ["~/", "$HOME/", "${HOME}/"]
+                .iter()
+                .find_map(|p| w.strip_prefix(p))
+                .or_else(|| w.strip_prefix(home.as_ref()).and_then(|r| r.strip_prefix('/')))
+                .map(String::from)
+        })
+        // A status line script lives in a config or bin folder, never in a folder like ~/.ssh
+        .filter(|rel| [".claude/", ".config/", ".local/bin/", "bin/"].iter().any(|d| rel.starts_with(d)))
+        .filter(|rel| host_home.join(rel).is_file())
+        .collect()
+}
+
 /// Minimal `~/.claude.json`: onboarding done, the work dir trusted, the host theme
 pub fn claude_state(host_home: &Path, workdir: &str) -> Result<(String, Vec<u8>)> {
     let theme = std::fs::read(host_home.join(".claude.json"))
@@ -112,6 +133,15 @@ mod tests {
         assert!(!paths.iter().any(|p| p.contains("credentials") || p.ends_with(".claude.json")));
         assert!(skipped.iter().any(|s| s.contains("credentials")));
         assert!(skipped.iter().any(|s| s.contains("passwd")));
+        std::fs::write(claude.join("statusline.sh"), "echo hi").unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id"), "KEY").unwrap();
+        std::fs::write(
+            claude.join("settings.json"),
+            r#"{"statusLine":{"type":"command","command":"bash ~/.claude/statusline.sh --x $HOME/missing.sh ~/.ssh/id"}}"#,
+        )
+        .unwrap();
+        assert_eq!(statusline_files(&home), vec![".claude/statusline.sh".to_string()]);
         let (_, state) = claude_state(&home, "/home/agent/proj").unwrap();
         let s = String::from_utf8(state).unwrap();
         assert!(s.contains("\"theme\": \"dark\"") && !s.contains("oauthAccount"));
