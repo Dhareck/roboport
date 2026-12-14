@@ -251,6 +251,9 @@ impl Runner {
             CommandSpec::Harness { name, prompt } => {
                 let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
                 let mut argv = h.command.clone();
+                if h.claude_hooks {
+                    argv = crate::claude_hooks::wrap(argv);
+                }
                 if h.prompt_arg
                     && let Some(p) = prompt.as_ref().filter(|p| !p.trim().is_empty())
                 {

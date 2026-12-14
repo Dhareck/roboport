@@ -14,7 +14,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -97,6 +97,18 @@ pub enum AgentStatus {
     Working,
     /// Needs user input (bell or notification)
     Waiting,
+    /// Asks the user a question (AskUserQuestion)
+    Question,
+    /// Waits for the approval of a plan
+    Plan,
+    /// Waits for a permission decision
+    Permission,
+}
+
+impl AgentStatus {
+    pub fn is_waiting(self) -> bool {
+        matches!(self, Self::Waiting | Self::Question | Self::Plan | Self::Permission)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

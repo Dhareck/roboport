@@ -15,6 +15,8 @@ use crate::overlay::{self, Field, Overlay};
 
 const ACCENT: Color = Color::Indexed(5);
 const DIM: Color = Color::Indexed(8);
+// The 16-color palette has no orange
+const ORANGE: Color = Color::Indexed(208);
 
 fn color(c: proto::Color) -> Color {
     match c {
@@ -52,6 +54,9 @@ fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
             Span::styled(SPINNER[i].to_string(), Style::new().fg(Color::Indexed(6)))
         }
         AgentStatus::Waiting => Span::styled("●", Style::new().fg(Color::Indexed(3))),
+        AgentStatus::Question => Span::styled("?", Style::new().fg(Color::Indexed(4)).add_modifier(Modifier::BOLD)),
+        AgentStatus::Plan => Span::styled("◆", Style::new().fg(ORANGE)),
+        AgentStatus::Permission => Span::styled("●", Style::new().fg(ORANGE)),
         AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(Color::Indexed(1))),
         AgentStatus::Exited => Span::styled("✓", Style::new().fg(Color::Indexed(2))),
         AgentStatus::Idle => Span::styled("○", Style::new().fg(DIM)),

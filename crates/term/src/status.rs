@@ -23,7 +23,7 @@ impl StatusTracker {
     }
 
     fn settle(&mut self) {
-        if self.status == AgentStatus::Exited || self.status == AgentStatus::Waiting {
+        if self.status == AgentStatus::Exited || self.status.is_waiting() {
             return;
         }
         self.status = if self.progress_busy || self.title_busy { AgentStatus::Working } else { AgentStatus::Idle };
@@ -31,7 +31,7 @@ impl StatusTracker {
 
     pub fn on_title(&mut self, title: &str) {
         let busy = title_says_busy(title);
-        if busy && !self.title_busy && self.status == AgentStatus::Waiting {
+        if busy && !self.title_busy && self.status.is_waiting() {
             // Work started again after the user answered
             self.status = AgentStatus::Working;
         }
@@ -41,7 +41,7 @@ impl StatusTracker {
 
     pub fn on_progress(&mut self, state: u8) {
         self.progress_busy = matches!(state, 1 | 3 | 4);
-        if self.progress_busy && self.status == AgentStatus::Waiting {
+        if self.progress_busy && self.status.is_waiting() {
             self.status = AgentStatus::Working;
         }
         self.settle();
@@ -49,14 +49,33 @@ impl StatusTracker {
 
     /// Bell or notification: the agent wants attention
     pub fn on_attention(&mut self) {
-        if self.status != AgentStatus::Exited {
+        // Keep the reason that a hook gave
+        if self.status != AgentStatus::Exited && !self.status.is_waiting() {
             self.status = AgentStatus::Waiting;
         }
     }
 
+    /// A harness hook says why the agent waits, or that the wait ended
+    pub fn on_wait(&mut self, kind: &str) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        self.status = match kind {
+            "question" => AgentStatus::Question,
+            "plan" => AgentStatus::Plan,
+            "permission" => AgentStatus::Permission,
+            "clear" if self.status.is_waiting() => {
+                self.status = AgentStatus::Idle;
+                self.settle();
+                return;
+            }
+            _ => return,
+        };
+    }
+
     /// The user typed into the pane
     pub fn on_input(&mut self) {
-        if self.status == AgentStatus::Waiting {
+        if self.status.is_waiting() {
             self.status = AgentStatus::Idle;
             self.settle();
         }
@@ -87,8 +106,17 @@ mod tests {
         assert_eq!(s.status(), AgentStatus::Working);
         s.on_progress(0);
         assert_eq!(s.status(), AgentStatus::Idle);
+        s.on_wait("permission");
+        s.on_attention();
+        assert_eq!(s.status(), AgentStatus::Permission);
+        s.on_wait("clear");
+        assert_eq!(s.status(), AgentStatus::Idle);
+        s.on_wait("plan");
+        s.on_input();
+        assert_eq!(s.status(), AgentStatus::Idle);
         s.on_exit();
         s.on_attention();
+        s.on_wait("question");
         assert_eq!(s.status(), AgentStatus::Exited);
     }
 }

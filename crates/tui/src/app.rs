@@ -295,8 +295,8 @@ impl App {
             ServerMsg::SessionUpdated(info) => {
                 let id = info.id;
                 let old = self.sessions.insert(id, info);
-                let became_waiting = self.sessions[&id].status == AgentStatus::Waiting
-                    && old.as_ref().is_none_or(|o| o.status != AgentStatus::Waiting);
+                let became_waiting = self.sessions[&id].status.is_waiting()
+                    && old.as_ref().is_none_or(|o| !o.status.is_waiting());
                 if became_waiting && (Some(id) != self.attached || !self.term_focused) {
                     self.notify(id);
                 }

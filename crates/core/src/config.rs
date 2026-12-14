@@ -120,6 +120,9 @@ pub struct Harness {
     pub prompt_arg: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Add Claude Code hooks that report questions, plans and permission prompts
+    #[serde(default)]
+    pub claude_hooks: bool,
 }
 
 fn yes() -> bool {
@@ -150,7 +153,7 @@ impl Default for Config {
         let mut harness = BTreeMap::new();
         harness.insert(
             "claude".into(),
-            Harness { command: vec!["claude".into()], prompt_arg: true, env: BTreeMap::new() },
+            Harness { command: vec!["claude".into()], prompt_arg: true, env: BTreeMap::new(), claude_hooks: true },
         );
         Self { ui: Ui::default(), runner: Runner::default(), harness, devvm: DevVm::default() }
     }

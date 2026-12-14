@@ -1745,6 +1745,7 @@ dependencies = [
  "roboport-devvm",
  "roboport-proto",
  "roboport-term",
+ "serde_json",
  "tokio",
  "tracing",
 ]

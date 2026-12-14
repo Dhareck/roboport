@@ -12,7 +12,8 @@ Sessions run on the host or in a microVM.
   - Close the IDE and attach again later
 - Sidebar with projects and sessions
 - Tabs and split panes
-- Status for each session: working, waiting, idle or exited
+- Status for each session and tab: working, waiting, idle or exited
+  - For Claude, the waiting status shows the cause: a question, a plan approval or a permission prompt
 - Desktop notification when an agent waits for input
 - DevVM sessions, with one microVM for each session
   - The VM gets a copy of the repo and no other host files

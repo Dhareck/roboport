@@ -7,20 +7,28 @@ After you close the IDE, all sessions continue to run in the runner.
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](img/ide-screen.svg)
 
 - **Sidebar** (left): projects, and the sessions of each project, with a status icon
-- **Tab bar** (top right): the tabs of the active session
+- **Tab bar** (top right): the tabs of the active session, each with a status icon
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
 - **Status line** (bottom): messages, for example "fetched ..." or "session needs your input"
 
-The sidebar groups sessions by project.
-The project is the name of the git repository of the session folder.
-A DevVM session has `vm` after its name.
+The sidebar:
+- groups sessions by project, which is the name of the git repository of the session folder
+- shows `vm` after the name of a DevVM session
+- shows the topic from the agent title as the name of an agent session that has no name from you, for example `fix-parser`
+- keeps a name that you set with rename or `-n`
 
 ## Status icons
 - `○` (dim): idle; the agent does not work and does not wait for you
 - spinner: working; the agent shows a spinner in its title, or reports progress
-- `●` (yellow): waiting; the agent needs your input, for example a permission question
+- `●` (orange): Claude waits for a permission decision
+- `◆` (orange): Claude waits for you to approve a plan
+- `?` (blue): Claude asks you a question
+- `●` (yellow): the agent needs your input for another reason, for example a bell or a notification
 - `✓` (green): the program stopped with exit code 0
 - `✗` (red): the program stopped with an error
+
+The orange and blue icons need the Claude Code hooks of the `claude` harness (see `claude_hooks` in the [configuration](config.md)).
+Other agents show the yellow icon.
 
 Idle sessions that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
 Change the time with `collapse_idle_after` in the [configuration](config.md).
@@ -117,7 +125,7 @@ The composer has 5 fields:
 - **Harness**: the agent program, for example `claude`, or `shell` for a plain shell
 - **Isolation**: `naked` (on your machine) or `devvm` (in a VM)
 - **Dir**: the working folder; the default is the current folder
-- **Name**: the session name; the default comes from the first words of the prompt
+- **Name**: the session name; the default comes from the first words of the prompt, and later from the agent title
 
 | Key | Action |
 |---|---|

@@ -1,5 +1,5 @@
 //! Watches the output stream for OSC sequences that the emulator ignores:
-//! notifications (OSC 9, 99, 777) and progress (OSC 9;4)
+//! notifications (OSC 9, 99, 777), progress (OSC 9;4) and the roboport status hook (OSC 7701)
 
 const MAX_OSC: usize = 8192;
 
@@ -11,6 +11,8 @@ pub enum OscEvent {
     },
     /// ConEmu/Windows Terminal progress state: 0 none, 1 normal, 2 error, 3 busy, 4 paused
     Progress(u8),
+    /// From the harness hooks: question, plan, permission or clear
+    Wait(String),
 }
 
 #[derive(Default)]
@@ -119,6 +121,7 @@ fn parse(text: &str) -> Option<OscEvent> {
                 OscEvent::Notify { title: payload, body: String::new() }
             })
         }
+        "7701" => rest.strip_prefix("roboport;").map(|k| OscEvent::Wait(k.to_owned())),
         _ => None,
     }
 }

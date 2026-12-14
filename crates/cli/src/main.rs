@@ -204,6 +204,9 @@ fn status_word(s: AgentStatus) -> &'static str {
         AgentStatus::Idle => "idle",
         AgentStatus::Working => "working",
         AgentStatus::Waiting => "waiting",
+        AgentStatus::Question => "question",
+        AgentStatus::Plan => "plan",
+        AgentStatus::Permission => "permission",
         AgentStatus::Exited => "exited",
     }
 }
@@ -405,11 +408,27 @@ async fn run(cli: Cli) -> Result<()> {
             RunnerCmd::Start => unreachable!("handled before the async runtime"),
             RunnerCmd::Stop => match conn::try_connect_local().await {
                 Some(stream) => {
+                    let cred = stream.peer_cred().ok();
                     let (rd, wr) = stream.into_split();
-                    let mut c = Connection::from_stream(rd, wr, "cli").await?;
-                    c.send(&ClientMsg::Shutdown).await?;
-                    // The runner closes the connection when it stops
-                    while c.recv().await.ok().flatten().is_some() {}
+                    match Connection::from_stream(rd, wr, "cli").await {
+                        Ok(mut c) => {
+                            c.send(&ClientMsg::Shutdown).await?;
+                            // The runner closes the connection when it stops
+                            while c.recv().await.ok().flatten().is_some() {}
+                        }
+                        // A runner of another version: stop it with SIGTERM, which it handles like Shutdown
+                        Err(e) => {
+                            let pid = cred
+                                .filter(|c| c.uid() == unsafe { libc::getuid() })
+                                .and_then(|c| c.pid())
+                                .ok_or(e)?;
+                            // SAFETY: plain kill(2) on the PID of our own runner
+                            unsafe { libc::kill(pid, libc::SIGTERM) };
+                            while conn::try_connect_local().await.is_some() {
+                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                            }
+                        }
+                    }
                     println!("runner stopped");
                 }
                 None => println!("runner is not running"),

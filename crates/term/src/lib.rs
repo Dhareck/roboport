@@ -77,6 +77,7 @@ impl PaneTerm {
         for ev in osc {
             match ev {
                 OscEvent::Progress(s) => self.status.on_progress(s),
+                OscEvent::Wait(kind) => self.status.on_wait(&kind),
                 OscEvent::Notify { title, body } => {
                     self.status.on_attention();
                     out.push(TermEvent::Notify { title: sanitize(&title), body: sanitize(&body) });

@@ -23,6 +23,7 @@ clipboard_write = true
 [harness.claude]
 command = ["claude"]
 prompt_arg = true
+claude_hooks = true
 
 [devvm]
 base_image = "docker.io/library/alpine:3"
@@ -84,6 +85,11 @@ env = { AIDER_DARK_MODE = "1" }
 | `command` | (required) | the program and its arguments |
 | `prompt_arg` | `true` | add the first prompt as the last argument |
 | `env` | `{}` | extra environment variables |
+| `claude_hooks` | `false` (`true` for `claude`) | add Claude Code hooks that tell roboport about questions, plans and permission prompts |
+
+With `claude_hooks`, roboport starts the program as `claude --settings '<hooks>'`.
+The `--settings` flag applies to that one process only, so roboport does not change your Claude settings files.
+Each hook only writes a status code to the pane terminal, and makes no permission decision.
 
 Use a harness with `roboport new -H aider`, or select the harness in the composer.
 

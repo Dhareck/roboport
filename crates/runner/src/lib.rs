@@ -2,6 +2,7 @@
 
 pub mod conn;
 pub mod daemon;
+mod claude_hooks;
 mod server;
 mod state;
 
