@@ -213,7 +213,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
                 // A folded parent shows the number of hidden helper sessions
-                let folded = if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
+                let folded =
+                    if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
                 let lead = branch.width() as u16;
                 let name_w = area.width.saturating_sub(4 + lead + (vm.len() + folded.len()) as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
