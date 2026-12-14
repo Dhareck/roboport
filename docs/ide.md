@@ -177,6 +177,11 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
 
+## Links
+A program can show links (OSC 8), for example `ls --hyperlink` or links in Claude output.
+roboport sends a link to your terminal only if the link starts with `http://`, `https://` or `mailto:`.
+If you point at a link, your terminal shows the real address, so check the address before you open the link.
+
 ## Clipboard
 A program in a naked session can copy text to your clipboard (OSC 52).
 roboport blocks all clipboard reads, so a program cannot read your clipboard.

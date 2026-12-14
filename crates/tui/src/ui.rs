@@ -63,6 +63,7 @@ fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
 pub fn draw(f: &mut Frame, app: &mut App) {
     let full = f.area();
     app.hits.clear();
+    app.links.clear();
     let areas = app.areas(full);
     if let Some(r) = areas.sidebar {
         draw_sidebar(f, app, r);
@@ -273,7 +274,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     for (id, r) in &rects {
         let r = to_screen(*r);
         if let Some(screen) = app.screens.get(id) {
-            draw_screen(buf, screen, r);
+            draw_screen(buf, screen, r, &mut app.links);
             if screen.display_offset > 0 {
                 let tag = format!("[+{}]", screen.display_offset);
                 let x = r.x + r.width.saturating_sub(tag.len() as u16);
@@ -315,7 +316,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 }
 
-fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
+fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect, links: &mut Vec<(u16, u16, u16, String)>) {
     for (row, line) in screen.lines.iter().enumerate() {
         if row as u16 >= r.height {
             break;
@@ -344,6 +345,13 @@ fn draw_screen(buf: &mut Buffer, screen: &crate::screen::PaneScreen, r: Rect) {
             out.fg = color(cell.fg);
             out.bg = color(cell.bg);
             out.modifier = modifier(cell.flags);
+            // Join neighbor cells with the same link into one run
+            if let Some(url) = &cell.link {
+                match links.last_mut() {
+                    Some((lx, ly, lw, lu)) if *ly == y && *lx + *lw == x && lu == url => *lw += 1,
+                    _ => links.push((x, y, 1, url.clone())),
+                }
+            }
         }
     }
 }

@@ -42,11 +42,13 @@ pub struct Cell {
     pub fg: Color,
     pub bg: Color,
     pub flags: u16,
+    /// OSC 8 link target, only safe URLs
+    pub link: Option<String>,
 }
 
 impl Default for Cell {
     fn default() -> Self {
-        Self { ch: ' ', extra: None, fg: Color::Default, bg: Color::Default, flags: 0 }
+        Self { ch: ' ', extra: None, fg: Color::Default, bg: Color::Default, flags: 0, link: None }
     }
 }
 

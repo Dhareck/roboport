@@ -128,6 +128,25 @@ fn cursor_style(shape: CursorShape) -> SetCursorStyle {
     }
 }
 
+fn write_links(out: &mut impl Write, buf: &ratatui::buffer::Buffer, links: &[(u16, u16, u16, String)]) -> Result<()> {
+    use ratatui::backend::IntoCrossterm;
+    // Save and restore the cursor without a query to the terminal
+    write!(out, "\x1b7")?;
+    for (x, y, w, url) in links {
+        queue!(out, crossterm::cursor::MoveTo(*x, *y))?;
+        write!(out, "\x1b]8;;{url}\x1b\\")?;
+        for cx in *x..x + w {
+            let cell = &buf[(cx, *y)];
+            let style: crossterm::style::ContentStyle = cell.style().into_crossterm();
+            queue!(out, crossterm::style::PrintStyledContent(style.apply(cell.symbol())))?;
+        }
+        write!(out, "\x1b]8;;\x1b\\")?;
+    }
+    queue!(out, crossterm::style::ResetColor, crossterm::style::SetAttribute(crossterm::style::Attribute::Reset))?;
+    write!(out, "\x1b8")?;
+    Ok(())
+}
+
 /// Edit text in $EDITOR. The file lives in the private runtime dir
 fn edit_in_editor(text: &str) -> Result<String> {
     let dir = roboport_core::paths::runtime_dir();
@@ -251,7 +270,11 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
         }
         if app.dirty {
             app.dirty = false;
-            terminal.draw(|f| ui::draw(f, &mut app))?;
+            let frame = terminal.draw(|f| ui::draw(f, &mut app))?;
+            // ratatui cannot write links, so write each link run again inside OSC 8
+            if app.overlay.is_none() && !app.prefix_pending && !app.links.is_empty() {
+                write_links(&mut stdout(), frame.buffer, &app.links)?;
+            }
             let shape = app.active_pane().and_then(|p| app.screens.get(&p)).map(|s| s.cursor.shape);
             let mut out = stdout();
             if shape != last_shape {

@@ -73,6 +73,8 @@ pub struct App {
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
     pub hits: Vec<(Rect, Hit)>,
+    /// Link runs of the last frame: x, y, width and URL
+    pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
     pub notify_body: HashMap<SessionId, String>,
     pub clipboard: Vec<String>,
@@ -111,6 +113,7 @@ impl App {
             overlay: None,
             message: None,
             hits: Vec::new(),
+            links: Vec::new(),
             term_focused: true,
             notify_body: HashMap::new(),
             clipboard: Vec::new(),

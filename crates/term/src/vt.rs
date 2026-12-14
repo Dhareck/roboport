@@ -226,6 +226,7 @@ impl Vt for AlacrittyVt {
                 fg: map_color(c.fg),
                 bg: map_color(c.bg),
                 flags: map_flags(c.flags),
+                link: c.hyperlink().and_then(|h| safe_link(h.uri())),
             });
         }
         out
@@ -279,6 +280,14 @@ impl Vt for AlacrittyVt {
     }
 }
 
+/// A link from a program goes to the real terminal, so keep only plain web and mail links
+fn safe_link(uri: &str) -> Option<String> {
+    let lower = uri.to_ascii_lowercase();
+    let scheme_ok = ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s));
+    let clean = uri.len() <= 2048 && uri.chars().all(|c| !c.is_control() && !c.is_whitespace());
+    (scheme_ok && clean).then(|| uri.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +323,24 @@ mod tests {
             _ => None,
         });
         assert!(reply.unwrap().contains("rgb:1212/3434/5656"));
+    }
+
+    #[test]
+    fn links() {
+        assert_eq!(safe_link("https://example.com/a?b=1").as_deref(), Some("https://example.com/a?b=1"));
+        assert_eq!(safe_link("mailto:a@b.c").as_deref(), Some("mailto:a@b.c"));
+        assert_eq!(safe_link("file:///etc/passwd"), None);
+        assert_eq!(safe_link("javascript:alert(1)"), None);
+        assert_eq!(safe_link("https://x.com/\x1b]8;;"), None);
+        // OSC 8 from a program lands on the cells, and unsafe links do not
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"\x1b]8;;https://example.com\x1b\\ab\x1b]8;;\x1b\\c \x1b]8;;file:///x\x07d\x1b]8;;\x07", &mut ev);
+        let line = v.line(0);
+        assert_eq!(line[0].link.as_deref(), Some("https://example.com"));
+        assert_eq!(line[1].link.as_deref(), Some("https://example.com"));
+        assert_eq!(line[2].link, None);
+        assert_eq!(line[4].link, None);
     }
 
     #[test]
