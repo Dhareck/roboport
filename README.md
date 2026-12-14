@@ -1,6 +1,6 @@
 # roboport
 <p align="center">
-  <img src="https://wiki.factorio.com/images/Roboport_entity_anim.gif" alt="A Factorio roboport with its bots" width="200">
+  <img src="https://wiki.factorio.com/images/Automated_construction_concrete.gif" alt="A swarm of Factorio construction bots at work" width="480">
   <br>
 </p>
 
@@ -21,10 +21,13 @@ Push `ctrl+space`, then `c`, to start your first session.
 - [First steps](docs/getting-started.md)
 - [All documentation](docs/README.md)
 
+## License
+[0BSD](LICENSE): use the code for any purpose, with no conditions.
+
 ---
 
 <sub>
-The roboport image comes from the <a href="https://wiki.factorio.com/Roboport">Factorio Wiki</a>.
+The image comes from the <a href="https://wiki.factorio.com/File:Automated_construction_concrete.gif">Factorio Wiki</a>.
 Factorio and its art are &copy; Wube Software.
 The README links to the image and has no copy of the image.
 The roboport project has no connection to Wube Software.
