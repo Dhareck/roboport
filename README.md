@@ -8,14 +8,14 @@ roboport is a terminal multiplexer for coding agents, for example Claude Code, a
 Run many agents at the same time, see which agent needs you, and keep the risky ones in a microVM.
 
 ## Features
-- **Sessions that stay:** a background runner keeps all sessions; close the window and attach again later
-- **IDE view:** a sidebar with all projects and sessions, tabs, split panes, a fuzzy finder and mouse support
-- **Status icons:** each session shows if the agent works, waits for you, is idle or stopped
-- **Notifications:** a desktop notification when an agent needs your input
-- **DevVM sessions:** an agent can run in its own microVM, with a copy of your repo and no access to your files
-- **Network allowlist:** a DevVM can reach only the domains that you allow
-- **Safe tokens:** roboport encrypts secrets with your TPM, and the GitHub token never enters the VM
-- **Native look:** the colors of your terminal theme, and the kitty keyboard protocol for keys like `shift+enter`
+- A background runner keeps the sessions; you can close the window and attach again later
+- The IDE view has a sidebar with projects and sessions, tabs, split panes and a session finder
+- Each session shows a status: working, waiting for input, idle, or stopped
+- roboport sends a desktop notification when an agent waits for input
+- A session can run in a microVM, with a copy of the repo and no access to other files on the host
+- The microVM can reach only the domains on an allowlist
+- roboport stores secrets with `systemd-creds`; the VM gets a placeholder GitHub token, and a proxy on the host adds the real token
+- Panes use the colors of the outer terminal, and pass the kitty keyboard protocol to the program
 
 ## The IDE
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the status line](docs/img/ide-screen.svg)
