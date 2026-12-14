@@ -3,14 +3,23 @@ This page is for developers, and for agents that change roboport.
 The page tells how the parts fit together, where the code is, and how to test a change.
 
 ## Overview
-```text
- IDE / CLI  --(Unix socket, framed messages)-->  runner  --(PTY)-->  naked panes
-                                                   |
-                                                   +--(podman run)--> Cloud Hypervisor --> VM
-                                                   |                                       |
-                                                   +<------(vsock, framed messages)------- guest agent --> panes in the VM
-                                                   |
-                                                   +-- egress proxy <--(vsock dial-back)-- guest 127.0.0.1:3128
+```mermaid
+flowchart LR
+    client["IDE / CLI"] -- "Unix socket<br/>framed messages" --> runner
+    runner -- PTY --> naked["naked panes"]
+    subgraph podman["podman container (no network)"]
+        ch["Cloud Hypervisor"]
+        subgraph vm["VM"]
+            guest["guest agent (PID 1)"] --> vmpanes["panes in the VM"]
+            port["127.0.0.1:3128"] --> guest
+        end
+        ch --> vm
+    end
+    runner -- "podman run" --> ch
+    runner <-- "vsock port 1024<br/>framed messages" --> guest
+    runner -- "vsock port 1025<br/>dial-back" --> guest
+    runner --> proxy["egress proxy"]
+    proxy --> internet["allowed domains"]
 ```
 
 - The runner is the only long-lived process, and owns all sessions, terminals and VMs
@@ -61,6 +70,22 @@ The page tells how the parts fit together, where the code is, and how to test a 
   2. The guest agent sends `ProxyOpen { id }` on the control link; the id is random
   3. The runner connects to vsock port 1025 and writes the 8-byte id
   4. The guest agent joins the 2 streams; the runner gives its side to `proxy::handle`
+```mermaid
+sequenceDiagram
+    participant P as program in the VM
+    participant G as guest agent
+    participant R as runner
+    participant X as egress proxy
+    P->>G: connect to 127.0.0.1:3128
+    G->>R: ProxyOpen { id } (control link, port 1024)
+    R->>G: connect to vsock port 1025, write the 8-byte id
+    G-->>P: join the 2 streams
+    R->>X: proxy::handle(stream)
+    P->>X: CONNECT host:443
+    X->>X: check the allowlist, port, address and SNI
+    X-->>P: tunnel, or refuse
+```
+
 - `proxy::Policy` holds the allowlist; `github::Mitm` handles `github.com` and `api.github.com`
 
 ## Repo copy and fetch
@@ -68,6 +93,20 @@ The page tells how the parts fit together, where the code is, and how to test a 
 - The VM clones the bundle, applies the patch, sets `origin` and the git identity, and makes the session branch
 - `repo::fetch_back` makes a bundle of the session branch in the VM, reads the bundle with `ReadFile`, and runs `git fetch` on the host
 - The host never runs git in a folder that the VM can write
+
+```mermaid
+sequenceDiagram
+    participant H as host repo
+    participant R as runner
+    participant G as VM
+    R->>H: git bundle create, git diff HEAD --binary
+    R->>G: WriteFile (bundle and patch)
+    G->>G: clone, apply patch, set origin, make branch roboport/name-id
+    Note over G: the agent works and commits
+    R->>G: Exec git bundle create (session branch)
+    G-->>R: ReadFile (bundle)
+    R->>H: git fetch with fsckObjects into roboport/name-id
+```
 
 ## Build and test
 ```bash
