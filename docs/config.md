@@ -40,6 +40,7 @@ vmm_image = "localhost/roboport-vmm:dev"
 guest_image = "localhost/roboport-guest:dev"
 sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".claude/themes", ".bashrc", ".inputrc"]
 github_secret = "github"
+clipboard_write = true
 
 [devvm.network]
 presets = ["agent", "github"]
@@ -158,6 +159,7 @@ Use a harness with `roboport new -H aider`, or select the harness in the compose
 | `guest_image` | `"localhost/roboport-guest:dev"` | the podman image with the guest agent |
 | `sync` | see the example | files and folders under your home that roboport copies into the VM |
 | `github_secret` | `"github"` | the secret with your GitHub token |
+| `clipboard_write` | `true` | let programs in DevVM sessions copy text to your clipboard (OSC 52) |
 
 A change to `base_image`, `setup` or `disk_gb` makes roboport build a new image on the next DevVM start.
 A different base image must have `sh`, `git` and a CA bundle.

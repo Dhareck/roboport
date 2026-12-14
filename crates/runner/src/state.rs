@@ -393,8 +393,12 @@ impl Runner {
             size,
             VtOptions {
                 scrollback: self.config.runner.scrollback,
-                // A VM agent must not put commands into the clipboard of the user
-                clipboard_write: self.config.runner.clipboard_write && vm.is_none(),
+                // DevVMs have their own option, because a VM agent can put a command into the clipboard
+                clipboard_write: if vm.is_some() {
+                    self.config.devvm.clipboard_write
+                } else {
+                    self.config.runner.clipboard_write
+                },
             },
         );
         term.set_outer_colors(*self.outer.lock().unwrap());
@@ -942,6 +946,22 @@ impl Runner {
         }
         self.bump();
         Ok(())
+    }
+
+    /// Puts a pasted image into the VM of the pane, then pastes the file path, which Claude reads as an image
+    pub fn paste_image(&self, profile: Profile, pane: PaneId, png: Vec<u8>) -> Result<()> {
+        const MAX_IMAGE: usize = 10 * 1024 * 1024;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        anyhow::ensure!(png.len() <= MAX_IMAGE, "the image is larger than 10 MiB");
+        anyhow::ensure!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "the clipboard image is not a PNG");
+        let p = self.pane_checked(profile, pane)?;
+        let vm = match &p.lock().backend {
+            Backend::Vm(vm) => Arc::clone(vm),
+            Backend::Local(_) => bail!("image paste is only for DevVM panes"),
+        };
+        let path = format!("{}/.cache/roboport/paste-{}.png", vm::GUEST_HOME, NEXT.fetch_add(1, Ordering::Relaxed));
+        vm.write_file(&path, png);
+        self.input(profile, pane, InputEvent::Paste(path))
     }
 
     pub fn scroll(&self, profile: Profile, pane: PaneId, delta: i32) -> Result<()> {

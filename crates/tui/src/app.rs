@@ -356,7 +356,10 @@ impl App {
                     self.notify_body.insert(session, text);
                 }
             }
-            ServerMsg::SetClipboard(text) => self.clipboard.push(text),
+            ServerMsg::SetClipboard(text) => {
+                self.say(format!("copied {} characters", text.chars().count()));
+                self.clipboard.push(text);
+            }
             ServerMsg::Error(e) => {
                 if let Some(Overlay::Composer(c)) = &mut self.overlay {
                     c.error = Some(e);
@@ -524,6 +527,15 @@ impl App {
         }
         if self.focus == Focus::Sidebar {
             return self.sidebar_key(k);
+        }
+        // A DevVM has no clipboard, so ctrl+v pastes from the host clipboard
+        if k.code == CK::Char('v')
+            && k.modifiers == CM::CONTROL
+            && self.session().is_some_and(|s| s.isolation == Isolation::DevVm)
+            && let Some(p) = self.active_pane()
+            && self.paste_host_clipboard(p)
+        {
+            return Effect::None;
         }
         if let (Some(p), Some(key)) = (self.active_pane(), to_proto(&k)) {
             self.send(ClientMsg::Input { pane: p, event: InputEvent::Key(key) });
@@ -855,6 +867,20 @@ impl App {
             size: if self.viewport.cols > 0 { self.viewport } else { Size::new(80, 24) },
         }));
         self.focus = Focus::Panes;
+    }
+
+    fn paste_host_clipboard(&mut self, pane: PaneId) -> bool {
+        match crate::clipboard::read() {
+            Some(crate::clipboard::Clip::Text(text)) => {
+                self.send(ClientMsg::Input { pane, event: InputEvent::Paste(text) });
+                true
+            }
+            Some(crate::clipboard::Clip::Png(png)) => {
+                self.send(ClientMsg::PasteImage { pane, png });
+                true
+            }
+            None => false,
+        }
     }
 
     fn link_at(&self, pane: PaneId, col: u16, row: u16) -> Option<String> {

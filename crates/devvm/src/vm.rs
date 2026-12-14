@@ -60,6 +60,7 @@ enum Cmd {
     Msg(HostToGuest),
     Run { argv: Vec<String>, cwd: String, reply: RunReply },
     Read { path: String, reply: ReadReply },
+    Write { path: String, data: Vec<u8> },
 }
 
 #[derive(Default)]
@@ -465,6 +466,7 @@ async fn run(
             }
             Cmd::Run { argv, cwd, reply } => link.start_run(argv, cwd, reply).await,
             Cmd::Read { path, reply } => link.start_read(path, reply).await,
+            Cmd::Write { path, data } => link.write_file(&path, &data).await,
         };
         if res.is_err() {
             break;
@@ -512,6 +514,11 @@ impl VmHandle {
         let (reply, rx) = oneshot::channel();
         self.tx.send(Cmd::Read { path: path.into(), reply }).map_err(|_| anyhow!("the VM stopped"))?;
         rx.await.map_err(|_| anyhow!("the VM stopped"))?
+    }
+
+    /// Writes a file in the agent home; later messages reach the VM after the file
+    pub fn write_file(&self, path: &str, data: Vec<u8>) {
+        let _ = self.tx.send(Cmd::Write { path: path.into(), data });
     }
 
     pub fn dir(&self) -> &Path {

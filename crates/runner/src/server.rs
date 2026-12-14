@@ -176,6 +176,7 @@ impl Conn {
                 }
             }
             ClientMsg::Input { pane, event } => r.input(p, pane, event)?,
+            ClientMsg::PasteImage { pane, png } => r.paste_image(p, pane, png)?,
             ClientMsg::NewTab { session, command } => r.new_tab(p, session, command)?,
             ClientMsg::SelectTab { session, index } => r.select_tab(p, session, index)?,
             ClientMsg::Split { pane, dir, command } => r.split(p, pane, dir, command)?,

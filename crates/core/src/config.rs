@@ -34,6 +34,8 @@ pub struct DevVm {
     pub sync: Vec<String>,
     /// Secret with a GitHub token; the VM gets a fake one that the proxy swaps
     pub github_secret: String,
+    /// Allow OSC 52 clipboard writes from DevVM sessions, so copy in the VM reaches your clipboard
+    pub clipboard_write: bool,
 }
 
 /// Egress from DevVMs: default deny, only these domains
@@ -82,6 +84,7 @@ impl Default for DevVm {
             .map(String::from)
             .to_vec(),
             github_secret: "github".into(),
+            clipboard_write: true,
         }
     }
 }

@@ -196,9 +196,25 @@ A program can show links (OSC 8), for example `ls --hyperlink` or links in Claud
 - To open a link, push `ctrl` and click the link; roboport opens the link with `xdg-open`
 
 ## Clipboard
-A program in a naked session can copy text to your clipboard (OSC 52).
-roboport blocks all clipboard reads, so a program cannot read your clipboard.
-Programs in DevVM sessions can never write to the clipboard.
+Copy and paste work in naked sessions and in DevVM sessions.
+
+- A program can copy text to your clipboard (OSC 52), for example `/copy` in Claude
+    - The sidebar footer shows "copied N characters" after each copy
+- Paste with the paste key of your terminal, for example `ctrl+shift+v`
+- roboport blocks all clipboard reads by programs, so a program cannot read your clipboard
+
+A DevVM has no clipboard of its own, so roboport reads your host clipboard for `ctrl+v` in a DevVM pane:
+- Text in the clipboard goes into the pane as a paste
+- An image (PNG) goes into the VM as a file in `~/.cache/roboport/`, and roboport pastes the file path
+    - Claude reads the path as an attached image
+- If the clipboard is empty, `ctrl+v` goes to the program as a usual key
+
+roboport reads the clipboard with `wl-paste` on Wayland and with `xclip` on X11.
+roboport reads the clipboard only after you push `ctrl+v`, so the VM never reads your clipboard by itself.
+
+A program in a DevVM can put a harmful command into your clipboard.
+Read the text before you paste text that an agent copied.
+To block copies from DevVMs, set `clipboard_write = false` in the `[devvm]` table of the [configuration](config.md#devvm).
 
 ## Full-screen attach
 `roboport attach` shows one session full screen, with no sidebar.

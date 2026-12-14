@@ -49,7 +49,7 @@ flowchart LR
 - **Push to other repositories**: the proxy gives the real token only to a push to the session repository
 - **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
 - **Change your config**: config sync goes from your home into the VM only
-- **Use your clipboard**: programs in VMs cannot write to the clipboard, and no program can read the clipboard
+- **Read your clipboard**: no program can read the clipboard; the IDE reads the clipboard only for your own `ctrl+v` in a DevVM pane
 - **Control other sessions**: the VM can talk only to its own guest agent; through the [agent API](agent-api.md) the VM can only start, list and stop its own helper sessions, and never type into or read another session
 - **Start a naked session**: the runner refuses this request from a VM, also with your approval
 - **Get more access through a helper**: a helper with more domains, ports or secrets than its parent needs your approval in the IDE

@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -209,6 +209,11 @@ pub enum ClientMsg {
     Input {
         pane: PaneId,
         event: InputEvent,
+    },
+    /// A PNG from the host clipboard for a DevVM pane: the runner puts the file in the VM and pastes its path
+    PasteImage {
+        pane: PaneId,
+        png: Vec<u8>,
     },
     NewTab {
         session: SessionId,

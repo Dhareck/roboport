@@ -1,6 +1,7 @@
 //! The IDE (sidebar + panes) and the bare attach view
 
 mod app;
+mod clipboard;
 mod keys;
 mod outer;
 mod overlay;
