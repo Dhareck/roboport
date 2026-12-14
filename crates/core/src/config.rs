@@ -53,7 +53,7 @@ impl Default for Network {
     }
 }
 
-pub const DEFAULT_DEVVM_SETUP: &str = r#"apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client
+pub const DEFAULT_DEVVM_SETUP: &str = r#"apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client tzdata
 su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 "#;
 

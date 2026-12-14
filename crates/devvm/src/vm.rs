@@ -109,7 +109,20 @@ pub fn guest_env() -> Vec<(String, String)> {
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
+    .chain(host_timezone().map(|tz| ("TZ".to_string(), tz)))
     .collect()
+}
+
+/// The time zone name of the host, like `Europe/Rome`, so the VM shows local times
+fn host_timezone() -> Option<String> {
+    let tz = std::env::var("TZ").ok().filter(|t| !t.is_empty()).or_else(|| {
+        let link = std::fs::read_link("/etc/localtime").ok()?;
+        let s = link.to_string_lossy();
+        s.split_once("zoneinfo/").map(|(_, zone)| zone.to_owned())
+    })?;
+    let tz = tz.trim_start_matches(':');
+    // Only a plain zone name goes into the VM
+    tz.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)).then(|| tz.to_owned())
 }
 
 fn workdir_of(spec: &StartSpec) -> String {

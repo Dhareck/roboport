@@ -30,7 +30,7 @@ claude_hooks = true
 [devvm]
 base_image = "docker.io/library/alpine:3"
 setup = """
-apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client
+apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client tzdata
 su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 """
 cpus = 2
