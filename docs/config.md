@@ -57,7 +57,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `sidebar` | `true` | show the sidebar when the IDE opens |
 | `sidebar_width` | `30` | the sidebar width in columns |
 | `collapse_idle_after` | `3600` | seconds of no activity before an idle session goes into "N more..." |
-| `notifications` | `true` | send desktop notifications with `notify-send` |
+| `notifications` | `true` | send desktop notifications with `notify-send`, from the IDE or, with no IDE open, from the runner |
 | `mouse` | `true` | use the mouse in the IDE |
 | `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
 | `theme` | `"terminal"` | the colors of the IDE; see [Themes](#themes) |

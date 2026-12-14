@@ -178,6 +178,8 @@ pub struct Runner {
     shutdown: watch::Sender<bool>,
     outer: Mutex<OuterColors>,
     next_conn: AtomicU64,
+    /// Connections that subscribed to session updates, which are IDEs that send notifications
+    ides: AtomicU64,
     /// Marks the VM containers of this runner
     vm_label: String,
 }
@@ -225,6 +227,7 @@ impl Runner {
             shutdown: watch::channel(false).0,
             outer: Mutex::new(OuterColors::default()),
             next_conn: AtomicU64::new(1),
+            ides: AtomicU64::new(0),
             vm_label: vm_label(),
         })
     }
@@ -247,6 +250,46 @@ impl Runner {
 
     pub fn shutdown_signal(&self) -> watch::Receiver<bool> {
         self.shutdown.subscribe()
+    }
+
+    pub fn ide_connected(&self, connected: bool) {
+        if connected {
+            self.ides.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.ides.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// With no IDE open, the runner tells the user that a session waits
+    fn notify_waiting(&self, session: SessionId, status: AgentStatus, text: Option<String>) {
+        if !self.config.ui.notifications || self.ides.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        let name = {
+            let st = self.state();
+            match st.sessions.get(&session) {
+                Some(s) => self.info(&st, s).name,
+                None => return,
+            }
+        };
+        let reason = match status {
+            AgentStatus::Question => "asks a question",
+            AgentStatus::Plan => "wants you to approve a plan",
+            AgentStatus::Permission => "needs a permission decision",
+            _ => "needs your input",
+        };
+        // The program text is only useful when no hook gave the reason
+        let body = match text.filter(|t| status == AgentStatus::Waiting && !t.trim().is_empty()) {
+            Some(t) => t,
+            None => reason.to_owned(),
+        };
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "roboport", &format!("roboport: {name}"), &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|mut c| std::thread::spawn(move || c.wait()));
     }
 
     fn emit(&self, ev: RunnerEvent) {
@@ -369,7 +412,7 @@ impl Runner {
 
     /// Program output into the pane emulator
     fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
-        let (events, changed) = {
+        let (events, changed, waiting) = {
             let mut p = pane.lock();
             let before = (p.term.status(), p.title().to_owned());
             let events = p.term.feed(bytes);
@@ -381,9 +424,17 @@ impl Runner {
             p.generation += 1;
             p.refresh_fg();
             let after = (p.term.status(), p.title().to_owned());
-            (events, before != after)
+            let became_waiting = after.0.is_waiting() && !before.0.is_waiting();
+            (events, before != after, became_waiting.then_some(after.0))
         };
         pane.last_activity.store(now(), Ordering::Relaxed);
+        if let Some(status) = waiting {
+            let text = events.iter().find_map(|e| match e {
+                TermEvent::Notify { title, body } => Some(if body.trim().is_empty() { title.clone() } else { body.clone() }),
+                _ => None,
+            });
+            self.notify_waiting(pane.session, status, text);
+        }
         for ev in events {
             match ev {
                 TermEvent::Notify { title, body } => {

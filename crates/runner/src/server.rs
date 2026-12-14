@@ -109,6 +109,14 @@ where
     Ok(())
 }
 
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.subscribed {
+            self.runner.ide_connected(false);
+        }
+    }
+}
+
 impl Conn {
     fn handle(&mut self, msg: ClientMsg) -> Result<()> {
         let r = Arc::clone(&self.runner);
@@ -137,6 +145,9 @@ impl Conn {
             ClientMsg::Hello { .. } | ClientMsg::DeclareProfile(_) => {}
             ClientMsg::ListSessions => self.out.push(ServerMsg::Sessions(r.list(p))),
             ClientMsg::Subscribe => {
+                if !self.subscribed {
+                    r.ide_connected(true);
+                }
                 self.subscribed = true;
                 self.out.push(ServerMsg::Sessions(r.list(p)));
             }

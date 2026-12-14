@@ -174,7 +174,8 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 
 - The notification text gives the reason, for example "asks a question" or "needs a permission decision"
 - roboport sends no notification for the session that you look at
-- The IDE sends the notifications, so you get notifications only while an IDE is open
+- While an IDE is open, the IDE sends the notifications
+- While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
 
 ## Clipboard
 A program in a naked session can copy text to your clipboard (OSC 52).
