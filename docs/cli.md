@@ -9,18 +9,23 @@ roboport finds the session in the order that follows:
 2. The full session name, for example `review`
 3. The start of one session name, for example `rev`, if no other name starts with the same text
 
+roboport ignores upper and lower case in names.
+
 Use quotes for names with spaces, for example `"fix the bug"`.
 `roboport ls` shows the ids and names.
 
-```mermaid
-flowchart LR
-    t["TARGET"] --> id{"a session id?"}
-    id -- yes --> found["session found"]
-    id -- no --> full{"a full session name?"}
-    full -- yes --> found
-    full -- no --> prefix{"the start of exactly 1 name?"}
-    prefix -- yes --> found
-    prefix -- no --> err["error"]
+The same rules as pseudocode:
+
+```text
+resolve(target):
+    if target is a number and a session has that id:
+        return that session
+    if a session name equals target (case ignored):
+        return that session
+    matches = sessions whose name starts with target (case ignored)
+    if matches has 1 session:  return that session
+    if matches is empty:       error "no session matches"
+    else:                      error "matches N sessions", with their names and ids
 ```
 
 ## roboport
