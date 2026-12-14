@@ -78,11 +78,7 @@ impl Connection {
     }
 
     /// Send a request and wait for its answer, skipping unrelated events
-    pub async fn request<T>(
-        &mut self,
-        msg: &ClientMsg,
-        mut pick: impl FnMut(ServerMsg) -> Option<T>,
-    ) -> Result<T> {
+    pub async fn request<T>(&mut self, msg: &ClientMsg, mut pick: impl FnMut(ServerMsg) -> Option<T>) -> Result<T> {
         self.send(msg).await?;
         loop {
             match self.recv().await? {
@@ -113,10 +109,7 @@ pub fn spawn_daemon(exe: &Path) -> Result<()> {
         .open(log_dir.join("runner.log"))
         .context("open runner log")?;
     let mut cmd = Command::new(exe);
-    cmd.args(["runner", "start"])
-        .stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log);
+    cmd.args(["runner", "start"]).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // SAFETY: setsid is async-signal-safe and runs in the child before exec
     unsafe {
         cmd.pre_exec(|| {

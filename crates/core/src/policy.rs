@@ -6,9 +6,7 @@ pub fn may_create(profile: Profile, isolation: Isolation) -> Result<(), String> 
     match (profile, isolation) {
         (Profile::Owner, _) => Ok(()),
         (Profile::Remote, Isolation::DevVm) => Ok(()),
-        (Profile::Remote, Isolation::Naked) => {
-            Err("remote clients may not create naked sessions".into())
-        }
+        (Profile::Remote, Isolation::Naked) => Err("remote clients may not create naked sessions".into()),
     }
 }
 

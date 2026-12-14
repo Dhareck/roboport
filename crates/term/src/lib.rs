@@ -121,7 +121,9 @@ impl PaneTerm {
             if !modes.alt_scroll {
                 return Vec::new();
             }
-            let key = if modes.app_cursor { if up { "\x1bOA" } else { "\x1bOB" } } else if up {
+            let key = if modes.app_cursor {
+                if up { "\x1bOA" } else { "\x1bOB" }
+            } else if up {
                 "\x1b[A"
             } else {
                 "\x1b[B"

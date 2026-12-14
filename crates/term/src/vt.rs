@@ -149,9 +149,7 @@ fn map_color(c: ansi::Color) -> Color {
                     | NamedColor::DimBlue
                     | NamedColor::DimMagenta
                     | NamedColor::DimCyan
-                    | NamedColor::DimWhite => {
-                        Color::Indexed((n as usize - NamedColor::DimBlack as usize) as u8)
-                    }
+                    | NamedColor::DimWhite => Color::Indexed((n as usize - NamedColor::DimBlack as usize) as u8),
                     _ => Color::Default,
                 }
             }
@@ -196,9 +194,7 @@ impl Vt for AlacrittyVt {
                 Event::ResetTitle => out.push(VtEvent::Title(None)),
                 Event::Bell => out.push(VtEvent::Bell),
                 Event::ClipboardStore(_, text) => out.push(VtEvent::ClipboardStore(text)),
-                Event::ColorRequest(index, fmt) => {
-                    out.push(VtEvent::PtyWrite(fmt(self.color_for(index)).into_bytes()))
-                }
+                Event::ColorRequest(index, fmt) => out.push(VtEvent::PtyWrite(fmt(self.color_for(index)).into_bytes())),
                 // Clipboard reads would leak the user's clipboard to the program
                 Event::ClipboardLoad(..) => {}
                 _ => {}
@@ -246,12 +242,7 @@ impl Vt for AlacrittyVt {
             _ => (true, CursorShape::Block),
         };
         let in_view = row >= 0 && row < self.term.screen_lines() as i32;
-        Cursor {
-            row: row.max(0) as u16,
-            col: content.cursor.point.column.0 as u16,
-            visible: visible && in_view,
-            shape,
-        }
+        Cursor { row: row.max(0) as u16, col: content.cursor.point.column.0 as u16, visible: visible && in_view, shape }
     }
 
     fn modes(&self) -> Modes {
@@ -315,10 +306,7 @@ mod tests {
     #[test]
     fn answers_bg_query_with_outer_color() {
         let mut v = vt();
-        v.set_outer_colors(OuterColors {
-            bg: Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }),
-            ..Default::default()
-        });
+        v.set_outer_colors(OuterColors { bg: Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }), ..Default::default() });
         let mut ev = Vec::new();
         v.feed(b"\x1b]11;?\x07", &mut ev);
         let reply = ev.iter().find_map(|e| match e {

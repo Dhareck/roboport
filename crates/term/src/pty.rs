@@ -24,12 +24,7 @@ const STRIP_ENV: &[&str] = &["TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_SESSION_NAME
 pub fn spawn(spec: SpawnSpec) -> Result<(Pty, Box<dyn Read + Send>)> {
     let (program, args) = spec.argv.split_first().context("empty command")?;
     let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: spec.size.rows.max(1),
-            cols: spec.size.cols.max(2),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
+        .openpty(PtySize { rows: spec.size.rows.max(1), cols: spec.size.cols.max(2), pixel_width: 0, pixel_height: 0 })
         .context("open pty")?;
     let mut cmd = CommandBuilder::new(program);
     cmd.args(args);
@@ -52,12 +47,7 @@ pub fn spawn(spec: SpawnSpec) -> Result<(Pty, Box<dyn Read + Send>)> {
 impl Pty {
     pub fn resize(&self, size: Size) -> Result<()> {
         self.master
-            .resize(PtySize {
-                rows: size.rows.max(1),
-                cols: size.cols.max(2),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
+            .resize(PtySize { rows: size.rows.max(1), cols: size.cols.max(2), pixel_width: 0, pixel_height: 0 })
             .context("resize pty")
     }
 }

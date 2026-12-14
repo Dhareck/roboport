@@ -133,9 +133,8 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i64> {
 }
 
 pub fn filter<'a>(sessions: impl Iterator<Item = &'a SessionInfo>, query: &str) -> Vec<&'a SessionInfo> {
-    let mut v: Vec<(i64, &SessionInfo)> = sessions
-        .filter_map(|s| fuzzy(query, &format!("{} {}", label(s), s.title)).map(|sc| (sc, s)))
-        .collect();
+    let mut v: Vec<(i64, &SessionInfo)> =
+        sessions.filter_map(|s| fuzzy(query, &format!("{} {}", label(s), s.title)).map(|sc| (sc, s))).collect();
     v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.last_activity.cmp(&a.1.last_activity)));
     v.into_iter().map(|(_, s)| s).collect()
 }

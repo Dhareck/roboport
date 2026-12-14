@@ -141,9 +141,7 @@ fn edit_in_editor(text: &str) -> Result<String> {
             .context("create prompt file")?;
         f.write_all(text.as_bytes())?;
     }
-    let editor = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
+    let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".into());
     // EDITOR may carry arguments, like "code --wait"
     let mut parts = editor.split_whitespace();
     let prog = parts.next().unwrap_or("vi");
@@ -217,7 +215,9 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
             _ = tick.tick(), if app.needs_tick() => app.tick(),
         }
         match effect {
-            Effect::Quit => break if mode == Mode::Attach { Outcome::Detached } else { Outcome::Quit },
+            Effect::Quit => {
+                break if mode == Mode::Attach { Outcome::Detached } else { Outcome::Quit };
+            }
             Effect::Editor => {
                 drop(events);
                 guard.leave();

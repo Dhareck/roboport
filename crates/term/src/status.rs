@@ -26,11 +26,7 @@ impl StatusTracker {
         if self.status == AgentStatus::Exited || self.status == AgentStatus::Waiting {
             return;
         }
-        self.status = if self.progress_busy || self.title_busy {
-            AgentStatus::Working
-        } else {
-            AgentStatus::Idle
-        };
+        self.status = if self.progress_busy || self.title_busy { AgentStatus::Working } else { AgentStatus::Idle };
     }
 
     pub fn on_title(&mut self, title: &str) {

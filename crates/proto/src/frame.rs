@@ -61,10 +61,7 @@ mod tests {
     fn round_trip_split_input() {
         let msgs = vec![
             ClientMsg::Hello { version: PROTOCOL_VERSION, client: "test".into() },
-            ClientMsg::Input {
-                pane: 7,
-                event: InputEvent::Key(KeyEvent::new(KeyCode::Char('x'), mods::CTRL)),
-            },
+            ClientMsg::Input { pane: 7, event: InputEvent::Key(KeyEvent::new(KeyCode::Char('x'), mods::CTRL)) },
             ClientMsg::CreateSession(CreateSession {
                 name: Some("a".into()),
                 cwd: None,

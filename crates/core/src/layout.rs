@@ -130,9 +130,7 @@ pub fn split(layout: &mut Layout, target: PaneId, dir: SplitDir, new: PaneId) ->
             true
         }
         Layout::Pane(_) => false,
-        Layout::Split { first, second, .. } => {
-            split(first, target, dir, new) || split(second, target, dir, new)
-        }
+        Layout::Split { first, second, .. } => split(first, target, dir, new) || split(second, target, dir, new),
     }
 }
 
@@ -141,16 +139,12 @@ pub fn remove(layout: Layout, target: PaneId) -> Option<Layout> {
     match layout {
         Layout::Pane(id) if id == target => None,
         Layout::Pane(_) => Some(layout),
-        Layout::Split { dir, ratio, first, second } => {
-            match (remove(*first, target), remove(*second, target)) {
-                (Some(a), Some(b)) => {
-                    Some(Layout::Split { dir, ratio, first: Box::new(a), second: Box::new(b) })
-                }
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            }
-        }
+        Layout::Split { dir, ratio, first, second } => match (remove(*first, target), remove(*second, target)) {
+            (Some(a), Some(b)) => Some(Layout::Split { dir, ratio, first: Box::new(a), second: Box::new(b) }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        },
     }
 }
 

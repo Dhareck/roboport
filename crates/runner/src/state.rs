@@ -83,12 +83,9 @@ impl State {
     }
 
     fn find_pane(&self, pane: PaneId) -> Option<(SessionId, usize)> {
-        self.sessions.values().find_map(|s| {
-            s.tabs
-                .iter()
-                .position(|t| layout::panes(&t.layout).contains(&pane))
-                .map(|i| (s.id, i))
-        })
+        self.sessions
+            .values()
+            .find_map(|s| s.tabs.iter().position(|t| layout::panes(&t.layout).contains(&pane)).map(|i| (s.id, i)))
     }
 }
 
@@ -190,11 +187,7 @@ impl Runner {
             CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
             CommandSpec::Argv(_) => bail!("empty command"),
             CommandSpec::Harness { name, prompt } => {
-                let h = self
-                    .config
-                    .harness
-                    .get(name)
-                    .with_context(|| format!("unknown harness '{name}'"))?;
+                let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
                 let mut argv = h.command.clone();
                 if h.prompt_arg
                     && let Some(p) = prompt.as_ref().filter(|p| !p.trim().is_empty())
@@ -232,14 +225,7 @@ impl Runner {
         let pane = Arc::new(Pane {
             id,
             session,
-            inner: Mutex::new(PaneInner {
-                term,
-                pty,
-                generation: 1,
-                exit_code: None,
-                is_shell,
-                closed: false,
-            }),
+            inner: Mutex::new(PaneInner { term, pty, generation: 1, exit_code: None, is_shell, closed: false }),
             last_activity: AtomicU64::new(now()),
         });
         let runner = Arc::clone(self);
@@ -275,12 +261,9 @@ impl Runner {
             pane.last_activity.store(now(), Ordering::Relaxed);
             for ev in events {
                 match ev {
-                    TermEvent::Notify { title, body } => self.emit(RunnerEvent::Notify {
-                        session: pane.session,
-                        pane: pane.id,
-                        title,
-                        body,
-                    }),
+                    TermEvent::Notify { title, body } => {
+                        self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
+                    }
                     TermEvent::ClipboardStore(text) => {
                         self.emit(RunnerEvent::Clipboard { session: pane.session, text })
                     }
@@ -328,26 +311,25 @@ impl Runner {
     /// Remove a pane from its tab; drops empty tabs and sessions
     fn remove_pane(&self, pane_id: PaneId) {
         let mut st = self.state();
-        let Some(pane) = st.panes.remove(&pane_id) else { return };
+        let Some(pane) = st.panes.remove(&pane_id) else {
+            return;
+        };
         {
             let mut p = pane.lock();
             p.closed = true;
             let _ = p.pty.child.kill();
         }
-        let Some((sid, tab_idx)) = st.find_pane(pane_id) else { return };
+        let Some((sid, tab_idx)) = st.find_pane(pane_id) else {
+            return;
+        };
         let session = st.sessions.get_mut(&sid).unwrap();
         let tab = session.tabs.remove(tab_idx);
         match layout::remove(tab.layout, pane_id) {
             Some(new_layout) => {
-                let active = if tab.active_pane == pane_id {
-                    layout::panes(&new_layout)[0]
-                } else {
-                    tab.active_pane
-                };
-                session.tabs.insert(
-                    tab_idx,
-                    Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active },
-                );
+                let active = if tab.active_pane == pane_id { layout::panes(&new_layout)[0] } else { tab.active_pane };
+                session
+                    .tabs
+                    .insert(tab_idx, Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active });
             }
             None => {
                 if session.active_tab >= session.tabs.len() {
@@ -375,18 +357,15 @@ impl Runner {
         for t in &s.tabs {
             let mut panes = Vec::new();
             for id in layout::panes(&t.layout) {
-                let Some(pane) = st.panes.get(&id) else { continue };
+                let Some(pane) = st.panes.get(&id) else {
+                    continue;
+                };
                 last_activity = last_activity.max(pane.last_activity.load(Ordering::Relaxed));
                 let p = pane.lock();
                 let ps = p.term.status();
                 status = if any { status.max(ps) } else { ps };
                 any = true;
-                panes.push(PaneInfo {
-                    id,
-                    title: p.term.title().to_owned(),
-                    status: ps,
-                    exit_code: p.exit_code,
-                });
+                panes.push(PaneInfo { id, title: p.term.title().to_owned(), status: ps, exit_code: p.exit_code });
             }
             tabs.push(TabInfo {
                 id: t.id,
@@ -425,11 +404,7 @@ impl Runner {
 
     pub fn list(&self, profile: Profile) -> Vec<SessionInfo> {
         let st = self.state();
-        st.sessions
-            .values()
-            .filter(|s| policy::may_access(profile, s.isolation))
-            .map(|s| self.info(&st, s))
-            .collect()
+        st.sessions.values().filter(|s| policy::may_access(profile, s.isolation)).map(|s| self.info(&st, s)).collect()
     }
 
     fn check_session(&self, st: &State, profile: Profile, id: SessionId) -> Result<()> {
@@ -710,7 +685,9 @@ impl Runner {
         let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);
         let mut out = Vec::new();
         for (id, rect) in layout::rects(&tab.layout, area) {
-            let Some(pane) = st.panes.get(&id) else { continue };
+            let Some(pane) = st.panes.get(&id) else {
+                continue;
+            };
             let mut p = pane.lock();
             let want = Size::new(rect.w, rect.h);
             if owner && rect.w >= 2 && rect.h >= 1 && p.term.vt().size() != want {

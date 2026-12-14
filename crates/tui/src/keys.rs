@@ -76,9 +76,7 @@ impl KeySpec {
             "pgup" | "pageup" => CK::PageUp,
             "pgdn" | "pagedown" => CK::PageDown,
             "delete" | "del" => CK::Delete,
-            f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => {
-                CK::F(f[1..].parse().unwrap())
-            }
+            f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => CK::F(f[1..].parse().unwrap()),
             _ if key.chars().count() == 1 => CK::Char(key.chars().next().unwrap()),
             other => bail!("unknown key '{other}' in key '{spec}'"),
         };

@@ -203,7 +203,8 @@ async fn run(cli: Cli) -> Result<()> {
                 None => std::env::current_dir().ok(),
             };
             let mut c = connect().await?;
-            let req = CreateSession { name, cwd, command, isolation: Isolation::Naked, size: roboport_tui::term_size() };
+            let req =
+                CreateSession { name, cwd, command, isolation: Isolation::Naked, size: roboport_tui::term_size() };
             let id = c
                 .request(&ClientMsg::CreateSession(req), |m| match m {
                     ServerMsg::Created(id) => Some(id),
@@ -221,12 +222,14 @@ async fn run(cli: Cli) -> Result<()> {
             let sessions = list(&mut c).await?;
             let id = match target {
                 Some(t) => resolve(&sessions, &t)?,
-                None => sessions
-                    .iter()
-                    .filter(|s| Some(s.id) != own_session())
-                    .max_by_key(|s| s.last_activity)
-                    .context("no sessions")?
-                    .id,
+                None => {
+                    sessions
+                        .iter()
+                        .filter(|s| Some(s.id) != own_session())
+                        .max_by_key(|s| s.last_activity)
+                        .context("no sessions")?
+                        .id
+                }
             };
             attach(c, config, id).await?;
         }
@@ -245,7 +248,10 @@ async fn run(cli: Cli) -> Result<()> {
             let name_w = sessions.iter().map(|s| s.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
             let proj_w = sessions.iter().map(|s| s.project.as_deref().unwrap_or("-").len()).max().unwrap_or(7).max(7);
             if !sessions.is_empty() {
-                println!("{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  TITLE", "ID", "STATUS", "PROJECT", "NAME", "IDLE");
+                println!(
+                    "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>5}  TITLE",
+                    "ID", "STATUS", "PROJECT", "NAME", "IDLE"
+                );
             }
             for s in sessions {
                 let name: String = s.name.chars().take(name_w).collect();
@@ -352,9 +358,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(Cmd::Runner { cmd: RunnerCmd::Start }) = &cli.cmd {
         tracing_subscriber::fmt()
-            .with_env_filter(
-                tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-            )
+            .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
             .with_writer(std::io::stderr)
             .init();
         // The daemon builds its own runtime

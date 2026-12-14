@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{
-    Event, KeyCode as CK, KeyEvent as CKE, KeyModifiers as CM, MouseButton as CMB, MouseEvent as CME,
-    MouseEventKind,
+    Event, KeyCode as CK, KeyEvent as CKE, KeyModifiers as CM, MouseButton as CMB, MouseEvent as CME, MouseEventKind,
 };
 use ratatui::layout::Rect;
 use roboport_core::config::Config;
@@ -250,12 +249,8 @@ impl App {
 
     fn move_selection(&mut self, delta: isize) {
         let items = self.items();
-        let selectable: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| !matches!(it, Item::Project(_)))
-            .map(|(i, _)| i)
-            .collect();
+        let selectable: Vec<usize> =
+            items.iter().enumerate().filter(|(_, it)| !matches!(it, Item::Project(_))).map(|(i, _)| i).collect();
         if selectable.is_empty() {
             return;
         }
@@ -365,7 +360,9 @@ impl App {
         if !self.config.ui.notifications {
             return;
         }
-        let Some(s) = self.sessions.get(&id) else { return };
+        let Some(s) = self.sessions.get(&id) else {
+            return;
+        };
         let body = self.notify_body.remove(&id).unwrap_or_else(|| "needs your input".into());
         let title = format!("roboport: {}", s.name);
         self.say(format!("{} needs your input", s.name));
@@ -511,7 +508,9 @@ impl App {
             }
             return Effect::None;
         };
-        let Some(tab) = s.active_tab() else { return Effect::None };
+        let Some(tab) = s.active_tab() else {
+            return Effect::None;
+        };
         let area = roboport_core::Rect::new(0, 0, self.viewport.cols, self.viewport.rows);
         let rects = layout::rects(&tab.layout, area);
         match layout::neighbor(&rects, tab.active_pane, dir) {
@@ -675,7 +674,9 @@ impl App {
 
     fn overlay_key(&mut self, k: CKE) -> Effect {
         let ctrl = k.modifiers.contains(CM::CONTROL);
-        let Some(ov) = self.overlay.take() else { return Effect::None };
+        let Some(ov) = self.overlay.take() else {
+            return Effect::None;
+        };
         if k.code == CK::Esc || (ctrl && k.code == CK::Char('c')) {
             return Effect::None;
         }
@@ -707,9 +708,7 @@ impl App {
                         return Effect::None;
                     }
                     CK::Down | CK::Tab => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
-                    CK::Char('n') | CK::Char('j') if ctrl => {
-                        p.selected = (p.selected + 1).min(n.saturating_sub(1))
-                    }
+                    CK::Char('n') | CK::Char('j') if ctrl => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
                     CK::Up | CK::BackTab => p.selected = p.selected.saturating_sub(1),
                     CK::Char('p') | CK::Char('k') if ctrl => p.selected = p.selected.saturating_sub(1),
                     _ => {
@@ -721,8 +720,7 @@ impl App {
                 self.overlay = Some(Overlay::Picker(p));
             }
             Overlay::Composer(mut c) => {
-                let newline = k.code == CK::Enter
-                    && (k.modifiers.contains(CM::SHIFT) || k.modifiers.contains(CM::ALT));
+                let newline = k.code == CK::Enter && (k.modifiers.contains(CM::SHIFT) || k.modifiers.contains(CM::ALT));
                 match k.code {
                     CK::Char('g') if ctrl => {
                         c.field = Field::Prompt;
@@ -738,15 +736,9 @@ impl App {
                             return Effect::None;
                         }
                     }
-                    CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => {
-                        c.move_field(1)
-                    }
-                    CK::BackTab | CK::Up if !(c.field == Field::Prompt && k.code == CK::Up) => {
-                        c.move_field(-1)
-                    }
-                    CK::Left | CK::Char('h') if matches!(c.field, Field::Harness | Field::Isolation) => {
-                        c.cycle(-1)
-                    }
+                    CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => c.move_field(1),
+                    CK::BackTab | CK::Up if !(c.field == Field::Prompt && k.code == CK::Up) => c.move_field(-1),
+                    CK::Left | CK::Char('h') if matches!(c.field, Field::Harness | Field::Isolation) => c.cycle(-1),
                     CK::Right | CK::Char('l') | CK::Char(' ')
                         if matches!(c.field, Field::Harness | Field::Isolation) =>
                     {

@@ -151,7 +151,10 @@ pub struct OuterColors {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    Hello { version: u32, client: String },
+    Hello {
+        version: u32,
+        client: String,
+    },
     /// Lower the profile of this connection (sent first by the SSH bridge)
     DeclareProfile(Profile),
     ListSessions,
@@ -159,19 +162,43 @@ pub enum ClientMsg {
     Subscribe,
     CreateSession(CreateSession),
     KillSession(SessionId),
-    RenameSession { id: SessionId, name: String },
+    RenameSession {
+        id: SessionId,
+        name: String,
+    },
     /// Show this session; the runner then streams screen updates of its active tab
-    Attach { session: SessionId, viewport: Size },
+    Attach {
+        session: SessionId,
+        viewport: Size,
+    },
     Detach,
-    Resize { viewport: Size },
-    Input { pane: PaneId, event: InputEvent },
-    NewTab { session: SessionId, command: Option<CommandSpec> },
-    SelectTab { session: SessionId, index: usize },
-    Split { pane: PaneId, dir: SplitDir, command: Option<CommandSpec> },
+    Resize {
+        viewport: Size,
+    },
+    Input {
+        pane: PaneId,
+        event: InputEvent,
+    },
+    NewTab {
+        session: SessionId,
+        command: Option<CommandSpec>,
+    },
+    SelectTab {
+        session: SessionId,
+        index: usize,
+    },
+    Split {
+        pane: PaneId,
+        dir: SplitDir,
+        command: Option<CommandSpec>,
+    },
     ClosePane(PaneId),
     FocusPane(PaneId),
     /// Scrollback in lines, positive goes up into history
-    Scroll { pane: PaneId, delta: i32 },
+    Scroll {
+        pane: PaneId,
+        delta: i32,
+    },
     OuterColors(OuterColors),
     /// Text of the active pane of a session, without attaching
     Capture(SessionId),
@@ -182,7 +209,11 @@ pub enum ClientMsg {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    Hello { version: u32, runner_version: String, profile: Profile },
+    Hello {
+        version: u32,
+        runner_version: String,
+        profile: Profile,
+    },
     Sessions(Vec<SessionInfo>),
     SessionUpdated(SessionInfo),
     SessionRemoved(SessionId),
@@ -190,7 +221,12 @@ pub enum ServerMsg {
     PaneUpdate(PaneUpdate),
     /// The attached session is gone
     Detached,
-    Notify { session: SessionId, pane: PaneId, title: String, body: String },
+    Notify {
+        session: SessionId,
+        pane: PaneId,
+        title: String,
+        body: String,
+    },
     /// OSC 52 copy from a pane of the attached session
     SetClipboard(String),
     /// Answer to Capture: one string per row

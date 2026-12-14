@@ -96,7 +96,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let name = app.sessions.get(id).map(|s| s.name.clone()).unwrap_or_default();
             let r = centered(full, 50, 4);
             f.render_widget(Clear, r);
-            let text = vec![Line::from(format!("Kill session '{name}'?")), Line::from("y: kill   any other key: cancel")];
+            let text =
+                vec![Line::from(format!("Kill session '{name}'?")), Line::from("y: kill   any other key: cancel")];
             f.render_widget(Paragraph::new(text).block(popup_block(" Confirm ")), r);
         }
         Some(Overlay::Help) => draw_help(f, app, full),
@@ -131,12 +132,13 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let last_in_group = !matches!(items.get(idx + 1), Some(Item::Session(_)) | Some(Item::More { .. }));
         let branch = if last_in_group { "└ " } else { "├ " };
         let line = match item {
-            Item::Project(p) => Line::from(Span::styled(
-                format!(" {p}"),
-                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD),
-            )),
+            Item::Project(p) => {
+                Line::from(Span::styled(format!(" {p}"), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)))
+            }
             Item::Session(id) => {
-                let Some(s) = app.sessions.get(id) else { continue };
+                let Some(s) = app.sessions.get(id) else {
+                    continue;
+                };
                 let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
                 let mut style = Style::new();
                 if Some(*id) == app.attached {
@@ -360,10 +362,7 @@ fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
 
 fn draw_help(f: &mut Frame, app: &App, full: Rect) {
     let p = app.prefix.label();
-    let mut lines = vec![Line::from(Span::styled(
-        format!("After {p}:"),
-        Style::new().add_modifier(Modifier::BOLD),
-    ))];
+    let mut lines = vec![Line::from(Span::styled(format!("After {p}:"), Style::new().add_modifier(Modifier::BOLD)))];
     for (k, l) in app.prefix_menu() {
         lines.push(Line::from(format!("  {k:<10} {l}")));
     }
@@ -384,7 +383,9 @@ fn draw_help(f: &mut Frame, app: &App, full: Rect) {
 }
 
 fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
-    let Some(Overlay::Composer(c)) = &app.overlay else { return };
+    let Some(Overlay::Composer(c)) = &app.overlay else {
+        return;
+    };
     let w = (full.width * 7 / 10).clamp(40, 100).min(full.width);
     let prompt_h = 6u16;
     let h = (prompt_h + 2 + 4 + 3 + 2).min(full.height);
@@ -395,11 +396,8 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     f.render_widget(block, r);
 
     let label = |name: &str, field: Field| {
-        let style = if c.field == field {
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
-        } else {
-            Style::new().fg(DIM)
-        };
+        let style =
+            if c.field == field { Style::new().fg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::new().fg(DIM) };
         Span::styled(format!("{name:<11}"), style)
     };
     let mut y = inner.y;
@@ -465,7 +463,9 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
 }
 
 fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
-    let Some(Overlay::Picker(p)) = &app.overlay else { return };
+    let Some(Overlay::Picker(p)) = &app.overlay else {
+        return;
+    };
     let list = overlay::filter(app.sessions.values(), &p.query.text);
     let h = (list.len() as u16 + 4).clamp(6, full.height.saturating_sub(4).max(6));
     let r = centered(full, 70, h);

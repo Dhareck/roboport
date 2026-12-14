@@ -36,7 +36,9 @@ async fn screen_until(conn: &mut Connection, pred: impl Fn(&[String]) -> bool) -
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let msg = tokio::time::timeout_at(deadline, conn.recv()).await;
-        let Ok(Ok(Some(msg))) = msg else { return screen };
+        let Ok(Ok(Some(msg))) = msg else {
+            return screen;
+        };
         if let ServerMsg::PaneUpdate(u) = msg {
             for (row, cells) in u.lines {
                 screen[row as usize] = cells.iter().map(|c| c.ch).collect::<String>().trim_end().into();

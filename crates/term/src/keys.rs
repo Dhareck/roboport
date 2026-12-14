@@ -47,11 +47,7 @@ fn cursor_key(letter: char, m: u8, app: bool) -> Vec<u8> {
 }
 
 fn tilde_key(n: u8, m: u8) -> Vec<u8> {
-    if m == 0 {
-        format!("\x1b[{n}~").into_bytes()
-    } else {
-        format!("\x1b[{n};{}~", mod_param(m)).into_bytes()
-    }
+    if m == 0 { format!("\x1b[{n}~").into_bytes() } else { format!("\x1b[{n};{}~", mod_param(m)).into_bytes() }
 }
 
 fn ctrl_byte(c: char) -> Option<u8> {
@@ -111,7 +107,11 @@ pub fn encode_key(k: KeyEvent, modes: &Modes) -> Vec<u8> {
             }
         }
         KeyCode::BackTab => {
-            if kitty { csi_u(9, m | mods::SHIFT) } else { b"\x1b[Z".to_vec() }
+            if kitty {
+                csi_u(9, m | mods::SHIFT)
+            } else {
+                b"\x1b[Z".to_vec()
+            }
         }
         KeyCode::Backspace => {
             if kitty && (m != 0 || modes.kitty_all_as_esc) {
@@ -123,7 +123,11 @@ pub fn encode_key(k: KeyEvent, modes: &Modes) -> Vec<u8> {
             }
         }
         KeyCode::Esc => {
-            if kitty { csi_u(27, m) } else { with_alt(m, vec![0x1b]) }
+            if kitty {
+                csi_u(27, m)
+            } else {
+                with_alt(m, vec![0x1b])
+            }
         }
         KeyCode::Up => cursor_key('A', m, modes.app_cursor),
         KeyCode::Down => cursor_key('B', m, modes.app_cursor),

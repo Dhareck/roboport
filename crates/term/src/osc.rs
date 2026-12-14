@@ -5,7 +5,10 @@ const MAX_OSC: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
-    Notify { title: String, body: String },
+    Notify {
+        title: String,
+        body: String,
+    },
     /// ConEmu/Windows Terminal progress state: 0 none, 1 normal, 2 error, 3 busy, 4 paused
     Progress(u8),
 }
@@ -135,10 +138,7 @@ mod tests {
 
     #[test]
     fn notify_variants() {
-        assert_eq!(
-            scan(&[b"x\x1b]9;hello\x07y"]),
-            vec![OscEvent::Notify { title: "".into(), body: "hello".into() }]
-        );
+        assert_eq!(scan(&[b"x\x1b]9;hello\x07y"]), vec![OscEvent::Notify { title: "".into(), body: "hello".into() }]);
         assert_eq!(
             scan(&[b"\x1b]777;notify;Claude;needs input\x1b\\"]),
             vec![OscEvent::Notify { title: "Claude".into(), body: "needs input".into() }]
