@@ -355,8 +355,8 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let line = match &app.message {
         Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(ACCENT))),
         None => Line::from(vec![
-            Span::styled(" ◈ ", Style::new().fg(ACCENT)),
-            Span::styled("roboport", Style::new().fg(DIM).add_modifier(Modifier::BOLD)),
+            Span::styled(" roboport", Style::new().fg(DIM).add_modifier(Modifier::BOLD)),
+            Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), Style::new().fg(DIM)),
         ]),
     };
     f.render_widget(Paragraph::new(line), area);
