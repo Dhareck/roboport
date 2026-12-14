@@ -73,6 +73,27 @@ pub struct PaneInner {
     pub exit_code: Option<i32>,
     pub is_shell: bool,
     pub closed: bool,
+    /// Foreground program of a local pane, for panes with no title
+    fg: Option<(i32, String)>,
+}
+
+impl PaneInner {
+    /// The title from the program, or else the name of the foreground program
+    pub fn title(&self) -> &str {
+        match (self.term.title(), &self.fg) {
+            ("", Some((_, name))) => name,
+            (t, _) => t,
+        }
+    }
+
+    fn refresh_fg(&mut self) {
+        let Backend::Local(pty) = &self.backend else { return };
+        match pty.foreground() {
+            Some(pgid) if self.fg.as_ref().is_some_and(|(p, _)| *p == pgid) => {}
+            Some(pgid) => self.fg = roboport_term::pty::command_name(pgid).map(|n| (pgid, n)),
+            None => self.fg = None,
+        }
+    }
 }
 
 pub struct Pane {
@@ -303,7 +324,7 @@ impl Runner {
         let pane = Arc::new(Pane {
             id,
             session,
-            inner: Mutex::new(PaneInner { term, backend, generation: 1, exit_code: None, is_shell, closed: false }),
+            inner: Mutex::new(PaneInner { term, backend, generation: 1, exit_code: None, is_shell, closed: false, fg: None }),
             last_activity: AtomicU64::new(now()),
         });
         let Some(reader) = reader else { return Ok(pane) };
@@ -328,11 +349,29 @@ impl Runner {
         self.pane_exited(&pane);
     }
 
+    /// Update the foreground program names, for panes without a title
+    pub fn poll_foreground(&self) {
+        let panes: Vec<Arc<Pane>> = self.state().panes.values().cloned().collect();
+        let mut changed = Vec::new();
+        for pane in panes {
+            let mut p = pane.lock();
+            let before = p.title().to_owned();
+            p.refresh_fg();
+            if p.title() != before {
+                changed.push(pane.session);
+            }
+        }
+        changed.dedup();
+        for sid in changed {
+            self.emit(RunnerEvent::Session(sid));
+        }
+    }
+
     /// Program output into the pane emulator
     fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
         let (events, changed) = {
             let mut p = pane.lock();
-            let before = (p.term.status(), p.term.title().to_owned());
+            let before = (p.term.status(), p.title().to_owned());
             let events = p.term.feed(bytes);
             for ev in &events {
                 if let TermEvent::PtyWrite(reply) = ev {
@@ -340,7 +379,8 @@ impl Runner {
                 }
             }
             p.generation += 1;
-            let after = (p.term.status(), p.term.title().to_owned());
+            p.refresh_fg();
+            let after = (p.term.status(), p.title().to_owned());
             (events, before != after)
         };
         pane.last_activity.store(now(), Ordering::Relaxed);
@@ -508,7 +548,7 @@ impl Runner {
                 let ps = p.term.status();
                 status = if any { status.max(ps) } else { ps };
                 any = true;
-                panes.push(PaneInfo { id, title: p.term.title().to_owned(), status: ps, exit_code: p.exit_code });
+                panes.push(PaneInfo { id, title: p.title().to_owned(), status: ps, exit_code: p.exit_code });
             }
             tabs.push(TabInfo {
                 id: t.id,
@@ -523,9 +563,10 @@ impl Runner {
             .and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane))
             .map(|p| p.title.clone())
             .unwrap_or_default();
-        // An agent session without a user name takes the topic from the agent title
-        let name = match roboport_proto::title_topic(&title) {
-            Some(topic) if !s.named && s.harness.is_some() => topic.to_owned(),
+        // A session without a user name takes the title of the first tab
+        let first = tabs.first().and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane));
+        let name = match first.and_then(|p| roboport_proto::title_topic(&p.title)) {
+            Some(topic) if !s.named => topic.to_owned(),
             _ => s.name.clone(),
         };
         SessionInfo {

@@ -505,8 +505,8 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
         let y = inner.y + 1 + (i - skip) as u16;
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
         let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
-        if !s.title.is_empty() {
-            spans.push(Span::styled(format!("  {}", s.title), Style::new().fg(DIM)));
+        if let Some(topic) = roboport_proto::title_topic(&s.title).filter(|t| *t != s.name) {
+            spans.push(Span::styled(format!("  {topic}"), Style::new().fg(DIM)));
         }
         let style = if i == p.selected { Style::new().bg(Color::Indexed(8)) } else { Style::new() };
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));

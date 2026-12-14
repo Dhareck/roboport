@@ -69,6 +69,17 @@ pub fn run(config: Config) -> Result<()> {
             let r = runner.clone();
             tokio::task::spawn_blocking(move || r.cleanup_stale_vms()).await?;
         }
+        {
+            // A program that starts in silence changes no output, so poll the foreground programs
+            let r = runner.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+                loop {
+                    tick.tick().await;
+                    r.poll_foreground();
+                }
+            });
+        }
         let mut shutdown = runner.shutdown_signal();
         let mut term = signal(SignalKind::terminate())?;
         let mut int = signal(SignalKind::interrupt())?;

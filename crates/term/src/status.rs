@@ -12,7 +12,7 @@ pub struct StatusTracker {
 /// Braille spinners and the spinner glyphs that agent CLIs put at the start of the title
 fn title_says_busy(title: &str) -> bool {
     match title.trim_start().chars().next() {
-        Some(c) => ('\u{2801}'..='\u{28FF}').contains(&c) || "✢✶✻✽".contains(c),
+        Some(c) => roboport_proto::is_busy_glyph(c),
         None => false,
     }
 }
@@ -96,6 +96,9 @@ mod tests {
         s.on_title("✳ Claude Code");
         assert_eq!(s.status(), AgentStatus::Idle);
         s.on_title("⠂ Fixing tests");
+        assert_eq!(s.status(), AgentStatus::Working);
+        s.on_title("✳ Fixing tests");
+        s.on_title("◑ Fixing tests");
         assert_eq!(s.status(), AgentStatus::Working);
         s.on_title("✳ Fixing tests");
         s.on_attention();

@@ -45,9 +45,21 @@ pub fn spawn(spec: SpawnSpec) -> Result<(Pty, Box<dyn Read + Send>)> {
 }
 
 impl Pty {
+    /// Process group in the foreground of the PTY, when it is not the pane program itself
+    pub fn foreground(&self) -> Option<i32> {
+        let pgid = self.master.process_group_leader()?;
+        (self.child.process_id() != Some(pgid as u32)).then_some(pgid)
+    }
+
     pub fn resize(&self, size: Size) -> Result<()> {
         self.master
             .resize(PtySize { rows: size.rows.max(1), cols: size.cols.max(2), pixel_width: 0, pixel_height: 0 })
             .context("resize pty")
     }
+}
+
+/// Program name of a process, from /proc
+pub fn command_name(pid: i32) -> Option<String> {
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(crate::sanitize(name.trim())).filter(|n| !n.is_empty())
 }

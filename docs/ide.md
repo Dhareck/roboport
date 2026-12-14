@@ -14,7 +14,9 @@ After you close the IDE, all sessions continue to run in the runner.
 The sidebar:
 - groups sessions by project, which is the name of the git repository of the session folder
 - shows `vm` after the name of a DevVM session
-- shows the topic from the agent title as the name of an agent session that has no name from you, for example `fix-parser`
+- names a session that has no name from you after the title of its first tab:
+  - an agent session shows the topic from the agent title, for example `fix-parser`
+  - a shell session shows the program that runs, for example `nvim`, and `shell` at the prompt
 - keeps a name that you set with rename or `-n`
 
 ## Status icons

@@ -77,11 +77,16 @@ pub enum SplitDir {
     Vertical,
 }
 
+/// A spinner glyph at the start of an agent title: braille spinners, the Claude stars and half circles
+pub fn is_busy_glyph(c: char) -> bool {
+    ('\u{2801}'..='\u{28FF}').contains(&c) || "✢✶✻✽◐◓◑◒".contains(c)
+}
+
 /// The title without the leading status glyph, or None when the title has no topic
 pub fn title_topic(title: &str) -> Option<&str> {
     let t = title.trim_start();
     let t = match t.chars().next() {
-        Some(c) if ('\u{2801}'..='\u{28FF}').contains(&c) || "✢✶✻✽✳·*".contains(c) => &t[c.len_utf8()..],
+        Some(c) if is_busy_glyph(c) || "✳·*".contains(c) => &t[c.len_utf8()..],
         _ => t,
     };
     let t = t.trim();
@@ -269,6 +274,7 @@ mod title_tests {
     fn topic() {
         assert_eq!(title_topic("✳ set-session-name"), Some("set-session-name"));
         assert_eq!(title_topic("⠂ Fixing tests"), Some("Fixing tests"));
+        assert_eq!(title_topic("◐ Slow counting"), Some("Slow counting"));
         assert_eq!(title_topic("✳ Claude Code"), None);
         assert_eq!(title_topic("  "), None);
         assert_eq!(title_topic("vim"), Some("vim"));
