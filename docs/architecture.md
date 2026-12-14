@@ -36,12 +36,14 @@ flowchart LR
 | `roboport-tui` | `crates/tui` | the IDE and the full-screen attach view (ratatui) |
 | `roboport-devvm` | `crates/devvm` | VM start, image build, egress proxy, GitHub token swap, repo copy, config sync |
 | `roboport-guest` | `crates/guest` | the static guest agent for the VM |
+| `roboport-agent-cli` | `crates/agent-cli` | `roboport-agent`, the static agent API program in the VM |
 | `roboport` | `crates/cli` | the `roboport` program and all commands |
 
 ## Protocol
 - A frame is a 4-byte little-endian length, then a `postcard` payload; the limit is 16 MiB
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
 - `HostToGuest` and `GuestToHost` in `crates/proto/src/guest.rs` are the VM protocol
+- `AgentRequest` and `AgentReply` in `crates/proto/src/agent.rs` are the agent API; they travel as bytes inside `GuestToHost::Agent` and `HostToGuest::AgentReply`
 - The first client message must be `Hello`; the runner answers with its version and the profile
 - `PROTOCOL_VERSION` changes when the messages change
 
@@ -88,6 +90,18 @@ sequenceDiagram
 
 - `proxy::Policy` holds the allowlist; `github::Mitm` handles `github.com` and `api.github.com`
 
+## The agent API path
+1. `roboport-agent` writes 1 frame to `/run/roboport/agent.sock` in the VM
+2. The guest agent sends the bytes as `GuestToHost::Agent { id, data }`, without decoding
+3. `route_vm_events` gives the bytes to `Runner::agent_request` with the session id of that VM link
+4. `crates/runner/src/agent.rs` decodes with `from_payload` (16 KiB limit, no extra bytes) and checks the fields in `plan_child`
+5. `policy::widening` in `crates/core/src/policy.rs` lists the access that the parent does not have
+6. Empty list: `create_inner` starts the helper; else the runner sends `ServerMsg::Approval` to subscribed owner clients and waits for `ClientMsg::Approve`
+7. The runner sends `HostToGuest::AgentReply`; the guest agent writes the bytes back to `roboport-agent`
+
+- Each DevVM session has its own `Access` (network, secrets, GitHub); `start_vm` puts it into the VM config
+- The IDE draws the approval band in `Areas::approval`, below all other areas; see `crates/tui/src/app.rs`
+
 ## Repo copy and fetch
 - `repo::prepare` makes `git bundle create HEAD --branches --tags` and `git diff HEAD --binary` on the host
 - The VM clones the bundle, applies the patch, sets `origin` and the git identity, and makes the session branch
@@ -117,7 +131,7 @@ cargo fmt --all
 ```
 
 - `rustfmt.toml` sets 120 columns
-- The guest agent must build for `x86_64-unknown-linux-musl` with static linking; `devvm/guest.Containerfile` does the build in podman
+- The guest agent and `roboport-agent` must build for `x86_64-unknown-linux-musl` with static linking; `devvm/guest.Containerfile` does the build in podman
 
 ## Test with a separate runner
 Use a separate runner, so tests do not touch your own sessions:

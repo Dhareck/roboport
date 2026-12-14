@@ -18,6 +18,7 @@ flowchart LR
 - [The IDE](ide.md): the full-screen view with the sidebar, panes, tabs and keys
 - [DevVM sessions](devvm.md): run agents in a VM, get the work back, and configure the network
 - [Secrets and tokens](secrets.md): store the Claude and GitHub tokens safely
+- [Agent API](agent-api.md): let an agent in a DevVM start helper sessions, and approve requests for more access
 
 ## Reference
 - [The command line](cli.md): every `roboport` command and option

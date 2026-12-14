@@ -10,10 +10,12 @@ After you close the IDE, all sessions continue to run in the runner.
 - **Tab bar** (top right): the tabs of the active session, each with a status icon
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
 - **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the roboport name and version
+- **Approval band** (bottom, full width): shows only when an agent in a DevVM asks for more access; see [Approvals](#approvals)
 
 The sidebar:
 - groups sessions by project, which is the name of the git repository of the session folder
 - shows `vm` after the name of a DevVM session
+- shows a mark before the name of a helper session that an agent started
 - names a session that has no name from you after the title of its first tab:
   - an agent session shows the topic from the agent title, for example `fix-parser`
   - a shell session shows the program that runs, for example `nvim`, and `shell` at the prompt
@@ -176,6 +178,15 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 - roboport sends no notification for the session that you look at
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
+
+## Approvals
+An agent in a DevVM can ask for a helper session with more access than its own (see [Agent API](agent-api.md)).
+Then the IDE shows the approval band at the bottom of the screen:
+- The band is outside all panes, so no program can draw it or change its text
+- Lines that start with `+` show the access that the asking session does not have
+- All other parts of the screen are dim, and all keys go to the band
+- `y` approves; `n` or `Esc` denies; the keys work 1 second after the band shows
+- With no answer in 5 minutes, roboport denies the request
 
 ## Links
 A program can show links (OSC 8), for example `ls --hyperlink` or links in Claude output.

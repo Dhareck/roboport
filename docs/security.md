@@ -50,7 +50,17 @@ flowchart LR
 - **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
 - **Change your config**: config sync goes from your home into the VM only
 - **Use your clipboard**: programs in VMs cannot write to the clipboard, and no program can read the clipboard
-- **Control other sessions**: the VM can talk only to its own guest agent; the guest agent has no runner commands
+- **Control other sessions**: the VM can talk only to its own guest agent; through the [agent API](agent-api.md) the VM can only start, list and stop its own helper sessions, and never type into or read another session
+- **Start a naked session**: the runner refuses this request from a VM, also with your approval
+- **Get more access through a helper**: a helper with more domains, ports or secrets than its parent needs your approval in the IDE
+
+## Agent API
+An agent in a DevVM can ask the runner for a helper session with `roboport-agent`.
+- The runner finds the asking session from the VM link that carried the request, never from data in the request
+- The runner decodes and checks each request: size limits, name and domain checks, rate limits, a limit on the number of helpers
+- Same or less access: the runner starts the helper at once
+- More access: an approval band in the IDE, outside all panes; while the band shows, all keys go to the band only
+- See [Agent API](agent-api.md)
 
 ## Layers around the VM
 1. The agent runs as the user `agent`, not as root, in the VM

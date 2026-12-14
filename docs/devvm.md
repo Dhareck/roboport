@@ -115,6 +115,7 @@ sequenceDiagram
 - **The agent config**: copies of the files in the `sync` list (see below)
 - **Claude login**: the token from `roboport secret set claude`, as the variable `CLAUDE_CODE_OAUTH_TOKEN`
 - **GitHub**: a fake token; the proxy swaps the fake token for your real token on allowed requests
+- **`roboport-agent`**: a program that lets the agent start helper sessions; see [Agent API](agent-api.md)
 
 ## Get the work back
 Tell the agent to commit its work.
