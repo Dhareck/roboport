@@ -1573,6 +1573,7 @@ dependencies = [
  "anyhow",
  "libc",
  "roboport-core",
+ "roboport-devvm",
  "roboport-proto",
  "roboport-term",
  "tokio",

@@ -15,6 +15,10 @@ pub fn uid() -> u32 {
 
 /// Private per-user directory for the socket, mode 0700
 pub fn runtime_dir() -> PathBuf {
+    // Separate runners for tests, without moving the runtime dir of podman
+    if let Some(d) = env_dir("ROBOPORT_RUNTIME_DIR") {
+        return d;
+    }
     match env_dir("XDG_RUNTIME_DIR") {
         Some(d) => d.join("roboport"),
         None => std::env::temp_dir().join(format!("roboport-{}", uid())),

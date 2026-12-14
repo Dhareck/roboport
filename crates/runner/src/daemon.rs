@@ -65,6 +65,10 @@ pub fn run(config: Config) -> Result<()> {
         let listener = bind(&sock)?;
         tracing::info!("runner listening on {}", sock.display());
         let runner = Runner::new(config);
+        {
+            let r = runner.clone();
+            tokio::task::spawn_blocking(move || r.cleanup_stale_vms()).await?;
+        }
         let mut shutdown = runner.shutdown_signal();
         let mut term = signal(SignalKind::terminate())?;
         let mut int = signal(SignalKind::interrupt())?;

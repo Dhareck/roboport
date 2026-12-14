@@ -40,6 +40,9 @@ enum Cmd {
         /// Do not attach, print the session id
         #[arg(short, long)]
         detach: bool,
+        /// Run in a DevVM (microVM) instead of directly on this machine
+        #[arg(long)]
+        vm: bool,
     },
     /// Attach to a session (default: the most recently active one)
     #[command(alias = "a")]
@@ -189,7 +192,7 @@ async fn run(cli: Cli) -> Result<()> {
             let cwd = std::env::current_dir().unwrap_or_default();
             roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
         }
-        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach }) => {
+        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach, vm }) => {
             let command = if !command.is_empty() {
                 CommandSpec::Argv(command)
             } else if shell {
@@ -203,8 +206,8 @@ async fn run(cli: Cli) -> Result<()> {
                 None => std::env::current_dir().ok(),
             };
             let mut c = connect().await?;
-            let req =
-                CreateSession { name, cwd, command, isolation: Isolation::Naked, size: roboport_tui::term_size() };
+            let isolation = if vm { Isolation::DevVm } else { Isolation::Naked };
+            let req = CreateSession { name, cwd, command, isolation, size: roboport_tui::term_size() };
             let id = c
                 .request(&ClientMsg::CreateSession(req), |m| match m {
                     ServerMsg::Created(id) => Some(id),

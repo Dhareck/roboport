@@ -431,7 +431,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     };
     let iso = match c.isolation {
         Isolation::Naked => "naked",
-        Isolation::DevVm => "devvm (not available yet)",
+        Isolation::DevVm => "devvm",
     };
     let rows = vec![
         Line::from(vec![label("Harness", Field::Harness), choice(&c.harnesses[c.harness], c.field == Field::Harness)]),

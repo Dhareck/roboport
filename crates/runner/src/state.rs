@@ -12,11 +12,12 @@ use anyhow::{Context, Result, bail};
 use roboport_core::config::Config;
 use roboport_core::layout::{self, Rect};
 use roboport_core::{policy, project};
+use roboport_devvm::vm::{self, StartSpec, VmEvent, VmHandle};
 use roboport_proto::*;
 use roboport_term::pty::{self, Pty, SpawnSpec};
 use roboport_term::vt::VtOptions;
 use roboport_term::{PaneTerm, TermEvent};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
@@ -26,9 +27,47 @@ pub enum RunnerEvent {
     Clipboard { session: SessionId, text: String },
 }
 
+/// Where the program of a pane runs
+pub enum Backend {
+    Local(Pty),
+    /// Program in the session VM; its proc id is the pane id
+    Vm(Arc<VmHandle>),
+}
+
+impl Backend {
+    fn write(&mut self, id: PaneId, bytes: &[u8]) -> Result<()> {
+        match self {
+            Backend::Local(pty) => {
+                pty.writer.write_all(bytes).context("write to pane")?;
+                pty.writer.flush().ok();
+            }
+            Backend::Vm(vm) => vm.input(id, bytes.to_vec()),
+        }
+        Ok(())
+    }
+
+    fn resize(&self, id: PaneId, size: Size) {
+        match self {
+            Backend::Local(pty) => {
+                let _ = pty.resize(size);
+            }
+            Backend::Vm(vm) => vm.resize(id, size),
+        }
+    }
+
+    fn kill(&mut self, id: PaneId) {
+        match self {
+            Backend::Local(pty) => {
+                let _ = pty.child.kill();
+            }
+            Backend::Vm(vm) => vm.kill(id),
+        }
+    }
+}
+
 pub struct PaneInner {
     pub term: PaneTerm,
-    pub pty: Pty,
+    pub backend: Backend,
     pub generation: u64,
     pub exit_code: Option<i32>,
     pub is_shell: bool,
@@ -67,6 +106,7 @@ struct Session {
     created_at: u64,
     /// Connection whose viewport decides pane sizes
     size_owner: Option<u64>,
+    vm: Option<Arc<VmHandle>>,
 }
 
 #[derive(Default)]
@@ -114,10 +154,53 @@ pub struct Runner {
     shutdown: watch::Sender<bool>,
     outer: Mutex<OuterColors>,
     next_conn: AtomicU64,
+    /// Marks the VM containers of this runner
+    vm_label: String,
 }
 
 /// argv, extra env, is a shell
 type Resolved = (Vec<String>, Vec<(String, String)>, bool);
+
+/// Same for every start of the runner with the same runtime dir
+fn vm_label() -> String {
+    let mut h = DefaultHasher::new();
+    roboport_core::paths::runtime_dir().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+fn vms_dir() -> PathBuf {
+    roboport_core::paths::state_dir().join("vms")
+}
+
+const GUEST_HOME: &str = "/home/agent";
+
+/// Environment of programs in a DevVM
+fn guest_env() -> Vec<(String, String)> {
+    let proxy = format!("http://127.0.0.1:{}", roboport_proto::guest::PROXY_PORT);
+    [
+        ("HOME", GUEST_HOME),
+        ("USER", "agent"),
+        ("LOGNAME", "agent"),
+        ("SHELL", "/bin/sh"),
+        ("PATH", "/home/agent/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
+        ("LANG", "C.UTF-8"),
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("http_proxy", &proxy),
+        ("https_proxy", &proxy),
+        ("HTTP_PROXY", &proxy),
+        ("HTTPS_PROXY", &proxy),
+        ("no_proxy", "localhost,127.0.0.1"),
+        ("NO_PROXY", "localhost,127.0.0.1"),
+        // Claude Code on musl, and no traffic that the allowlist blocks anyway
+        ("USE_BUILTIN_RIPGREP", "0"),
+        ("DISABLE_AUTOUPDATER", "1"),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -148,6 +231,7 @@ impl Runner {
             shutdown: watch::channel(false).0,
             outer: Mutex::new(OuterColors::default()),
             next_conn: AtomicU64::new(1),
+            vm_label: vm_label(),
         })
     }
 
@@ -181,8 +265,13 @@ impl Runner {
 
     // ---- spawning ----
 
-    fn resolve(&self, cmd: &CommandSpec) -> Result<Resolved> {
+    fn resolve(&self, cmd: &CommandSpec, in_vm: bool) -> Result<Resolved> {
         Ok(match cmd {
+            CommandSpec::Shell if in_vm => (
+                ["/bin/sh", "-c", "command -v bash >/dev/null && exec bash -l; exec sh -l"].map(String::from).to_vec(),
+                Vec::new(),
+                true,
+            ),
             CommandSpec::Shell => (vec![self.config.shell()], Vec::new(), true),
             CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
             CommandSpec::Argv(_) => bail!("empty command"),
@@ -207,13 +296,25 @@ impl Runner {
         cmd: &CommandSpec,
         cwd: &Path,
         size: Size,
+        vm: Option<&Arc<VmHandle>>,
     ) -> Result<Arc<Pane>> {
-        let (argv, mut env, is_shell) = self.resolve(cmd)?;
+        let (argv, extra, is_shell) = self.resolve(cmd, vm.is_some())?;
+        let mut env = if vm.is_some() { guest_env() } else { Vec::new() };
+        env.extend(extra);
         env.push(("ROBOPORT".into(), "1".into()));
         env.push(("ROBOPORT_SESSION".into(), session.to_string()));
         env.push(("ROBOPORT_PANE".into(), id.to_string()));
         let size = Size::new(size.cols.max(2), size.rows.max(1));
-        let (pty, reader) = pty::spawn(SpawnSpec { argv: &argv, cwd, env: &env, size })?;
+        let (backend, reader) = match vm {
+            Some(vm) => {
+                vm.exec(id, argv, env, GUEST_HOME.into(), size);
+                (Backend::Vm(Arc::clone(vm)), None)
+            }
+            None => {
+                let (pty, reader) = pty::spawn(SpawnSpec { argv: &argv, cwd, env: &env, size })?;
+                (Backend::Local(pty), Some(reader))
+            }
+        };
         let mut term = PaneTerm::new(
             size,
             VtOptions {
@@ -225,9 +326,10 @@ impl Runner {
         let pane = Arc::new(Pane {
             id,
             session,
-            inner: Mutex::new(PaneInner { term, pty, generation: 1, exit_code: None, is_shell, closed: false }),
+            inner: Mutex::new(PaneInner { term, backend, generation: 1, exit_code: None, is_shell, closed: false }),
             last_activity: AtomicU64::new(now()),
         });
+        let Some(reader) = reader else { return Ok(pane) };
         let runner = Arc::clone(self);
         let p = Arc::clone(&pane);
         std::thread::Builder::new()
@@ -244,38 +346,40 @@ impl Runner {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            let (events, changed) = {
-                let mut p = pane.lock();
-                let before = (p.term.status(), p.term.title().to_owned());
-                let events = p.term.feed(&buf[..n]);
-                for ev in &events {
-                    if let TermEvent::PtyWrite(bytes) = ev {
-                        let _ = p.pty.writer.write_all(bytes);
-                        let _ = p.pty.writer.flush();
-                    }
-                }
-                p.generation += 1;
-                let after = (p.term.status(), p.term.title().to_owned());
-                (events, before != after)
-            };
-            pane.last_activity.store(now(), Ordering::Relaxed);
-            for ev in events {
-                match ev {
-                    TermEvent::Notify { title, body } => {
-                        self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
-                    }
-                    TermEvent::ClipboardStore(text) => {
-                        self.emit(RunnerEvent::Clipboard { session: pane.session, text })
-                    }
-                    TermEvent::PtyWrite(_) => {}
-                }
-            }
-            if changed {
-                self.emit(RunnerEvent::Session(pane.session));
-            }
-            self.bump();
+            self.feed(&pane, &buf[..n]);
         }
         self.pane_exited(&pane);
+    }
+
+    /// Program output into the pane emulator
+    fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
+        let (events, changed) = {
+            let mut p = pane.lock();
+            let before = (p.term.status(), p.term.title().to_owned());
+            let events = p.term.feed(bytes);
+            for ev in &events {
+                if let TermEvent::PtyWrite(reply) = ev {
+                    let _ = p.backend.write(pane.id, reply);
+                }
+            }
+            p.generation += 1;
+            let after = (p.term.status(), p.term.title().to_owned());
+            (events, before != after)
+        };
+        pane.last_activity.store(now(), Ordering::Relaxed);
+        for ev in events {
+            match ev {
+                TermEvent::Notify { title, body } => {
+                    self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
+                }
+                TermEvent::ClipboardStore(text) => self.emit(RunnerEvent::Clipboard { session: pane.session, text }),
+                TermEvent::PtyWrite(_) => {}
+            }
+        }
+        if changed {
+            self.emit(RunnerEvent::Session(pane.session));
+        }
+        self.bump();
     }
 
     fn pane_exited(&self, pane: &Arc<Pane>) {
@@ -286,16 +390,25 @@ impl Runner {
             if p.closed {
                 return;
             }
-            if let Ok(Some(status)) = p.pty.child.try_wait() {
+            if let Backend::Local(pty) = &mut p.backend
+                && let Ok(Some(status)) = pty.child.try_wait()
+            {
                 code = Some(status.exit_code() as i32);
                 break;
             }
             drop(p);
             std::thread::sleep(Duration::from_millis(50));
         }
+        self.finish_pane(pane, code.unwrap_or(-1));
+    }
+
+    fn finish_pane(&self, pane: &Arc<Pane>, code: i32) {
         let is_shell = {
             let mut p = pane.lock();
-            p.exit_code = Some(code.unwrap_or(-1));
+            if p.closed || p.exit_code.is_some() {
+                return;
+            }
+            p.exit_code = Some(code);
             p.term.on_exit();
             p.generation += 1;
             p.is_shell
@@ -317,7 +430,7 @@ impl Runner {
         {
             let mut p = pane.lock();
             p.closed = true;
-            let _ = p.pty.child.kill();
+            p.backend.kill(pane_id);
         }
         let Some((sid, tab_idx)) = st.find_pane(pane_id) else {
             return;
@@ -338,13 +451,52 @@ impl Runner {
             }
         }
         if session.tabs.is_empty() {
-            st.sessions.remove(&sid);
+            let removed = st.sessions.remove(&sid);
+            if let Some(vm) = removed.and_then(|s| s.vm) {
+                std::thread::spawn(move || vm.stop());
+            }
             self.emit(RunnerEvent::Removed(sid));
         } else {
             self.emit(RunnerEvent::Session(sid));
         }
         drop(st);
         self.bump();
+    }
+
+    // ---- DevVMs ----
+
+    /// Removes VMs of an earlier runner that crashed. Blocks
+    pub fn cleanup_stale_vms(&self) {
+        vm::cleanup_stale(&self.vm_label, &vms_dir());
+    }
+
+    fn start_vm(self: &Arc<Self>, sid: SessionId) -> Result<Arc<VmHandle>> {
+        let nonce: u32 = rand_u32();
+        let name = format!("roboport-vm-{sid}-{nonce:08x}");
+        let (tx, rx) = mpsc::unbounded_channel();
+        let _guard = tokio::runtime::Handle::try_current().context("DevVMs need the async runtime")?.enter();
+        let handle = vm::start(
+            StartSpec {
+                config: self.config.devvm.clone(),
+                dir: vms_dir().join(&name),
+                name,
+                runner_label: self.vm_label.clone(),
+            },
+            tx,
+        );
+        let runner = Arc::downgrade(self);
+        tokio::spawn(async move { route_vm_events(runner, sid, rx).await });
+        Ok(handle)
+    }
+
+    fn session_panes(&self, sid: SessionId) -> Vec<Arc<Pane>> {
+        let st = self.state();
+        let Some(s) = st.sessions.get(&sid) else { return Vec::new() };
+        s.tabs.iter().flat_map(|t| layout::panes(&t.layout)).filter_map(|id| st.panes.get(&id).cloned()).collect()
+    }
+
+    fn pane(&self, id: PaneId) -> Option<Arc<Pane>> {
+        self.state().panes.get(&id).cloned()
     }
 
     // ---- queries ----
@@ -425,9 +577,6 @@ impl Runner {
 
     pub fn create_session(self: &Arc<Self>, profile: Profile, req: CreateSession) -> Result<SessionId> {
         policy::may_create(profile, req.isolation).map_err(anyhow::Error::msg)?;
-        if req.isolation == Isolation::DevVm {
-            bail!("DevVM sessions are not available yet");
-        }
         let cwd = req
             .cwd
             .filter(|d| d.is_dir())
@@ -452,7 +601,16 @@ impl Runner {
             let mut st = self.state();
             (st.next(), st.next(), st.next())
         };
-        let pane = self.spawn_pane(sid, pid, &req.command, &cwd, req.size)?;
+        let vm = (req.isolation == Isolation::DevVm).then(|| self.start_vm(sid)).transpose()?;
+        let pane = match self.spawn_pane(sid, pid, &req.command, &cwd, req.size, vm.as_ref()) {
+            Ok(p) => p,
+            Err(e) => {
+                if let Some(vm) = vm {
+                    std::thread::spawn(move || vm.stop());
+                }
+                return Err(e);
+            }
+        };
         let mut st = self.state();
         let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
         st.panes.insert(pid, pane);
@@ -469,6 +627,7 @@ impl Runner {
                 active_tab: 0,
                 created_at: now(),
                 size_owner: None,
+                vm,
             },
         );
         drop(st);
@@ -503,7 +662,7 @@ impl Runner {
     }
 
     pub fn new_tab(self: &Arc<Self>, profile: Profile, sid: SessionId, cmd: Option<CommandSpec>) -> Result<()> {
-        let (tid, pid, cmd, cwd, size) = {
+        let (tid, pid, cmd, cwd, size, vm) = {
             let mut st = self.state();
             self.check_session(&st, profile, sid)?;
             let (tid, pid) = (st.next(), st.next());
@@ -514,9 +673,9 @@ impl Runner {
                 .and_then(|t| st.panes.get(&t.active_pane))
                 .map(|p| p.lock().term.vt().size())
                 .unwrap_or(Size::new(80, 24));
-            (tid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), size)
+            (tid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), size, s.vm.clone())
         };
-        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size)?;
+        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size, vm.as_ref())?;
         let mut st = self.state();
         st.panes.insert(pid, pane);
         let Some(s) = st.sessions.get_mut(&sid) else { bail!("session is gone") };
@@ -536,7 +695,7 @@ impl Runner {
         dir: SplitDir,
         cmd: Option<CommandSpec>,
     ) -> Result<()> {
-        let (sid, pid, cmd, cwd, size) = {
+        let (sid, pid, cmd, cwd, size, vm) = {
             let mut st = self.state();
             let (sid, _) = st.find_pane(target).context("no such pane")?;
             self.check_session(&st, profile, sid)?;
@@ -547,9 +706,9 @@ impl Runner {
                 SplitDir::Horizontal => Size::new(size.cols / 2, size.rows),
                 SplitDir::Vertical => Size::new(size.cols, size.rows / 2),
             };
-            (sid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), half)
+            (sid, pid, cmd.unwrap_or(CommandSpec::Shell), s.cwd.clone(), half, s.vm.clone())
         };
-        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size)?;
+        let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size, vm.as_ref())?;
         let mut st = self.state();
         st.panes.insert(pid, pane);
         let (sid2, tab_idx) = st.find_pane(target).context("pane is gone")?;
@@ -601,8 +760,7 @@ impl Runner {
             let before = p.term.status();
             let bytes = p.term.input(ev);
             if !bytes.is_empty() {
-                p.pty.writer.write_all(&bytes).context("write to pane")?;
-                p.pty.writer.flush().ok();
+                p.backend.write(pane.id, &bytes)?;
             }
             p.generation += 1;
             before != p.term.status()
@@ -658,9 +816,14 @@ impl Runner {
     }
 
     pub fn shutdown(&self) {
+        let vms: Vec<Arc<VmHandle>> = self.state().sessions.values_mut().filter_map(|s| s.vm.take()).collect();
         let ids: Vec<PaneId> = self.state().panes.keys().copied().collect();
         for id in ids {
             self.remove_pane(id);
+        }
+        let stops: Vec<_> = vms.into_iter().map(|vm| std::thread::spawn(move || vm.stop())).collect();
+        for t in stops {
+            let _ = t.join();
         }
         let _ = self.shutdown.send(true);
     }
@@ -692,7 +855,7 @@ impl Runner {
             let want = Size::new(rect.w, rect.h);
             if owner && rect.w >= 2 && rect.h >= 1 && p.term.vt().size() != want {
                 p.term.resize(want);
-                let _ = p.pty.resize(want);
+                p.backend.resize(id, want);
                 p.generation += 1;
             }
             let seen = view.seen.entry(id).or_default();
@@ -730,5 +893,61 @@ impl Runner {
         let visible = layout::panes(&tab.layout);
         view.seen.retain(|id, _| visible.contains(id));
         Some(out)
+    }
+}
+
+fn rand_u32() -> u32 {
+    let mut b = [0u8; 4];
+    // SAFETY: valid buffer and length
+    unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), 0) };
+    u32::from_ne_bytes(b)
+}
+
+/// Dim status line written into the panes of a starting VM
+fn vm_note(text: &str) -> Vec<u8> {
+    format!("\x1b[2mroboport: {}\x1b[0m\r\n", roboport_term::sanitize(text)).into_bytes()
+}
+
+async fn route_vm_events(runner: std::sync::Weak<Runner>, sid: SessionId, mut rx: mpsc::UnboundedReceiver<VmEvent>) {
+    let mut ready = false;
+    while let Some(ev) = rx.recv().await {
+        let Some(r) = runner.upgrade() else { return };
+        match ev {
+            VmEvent::Log(line) if !ready => {
+                for p in r.session_panes(sid) {
+                    r.feed(&p, &vm_note(&line));
+                }
+            }
+            VmEvent::Log(_) => {}
+            VmEvent::Ready => ready = true,
+            VmEvent::Output { id, data } => {
+                if let Some(p) = r.pane(id) {
+                    r.feed(&p, &data);
+                }
+            }
+            VmEvent::Exited { id, code } => {
+                if let Some(p) = r.pane(id) {
+                    tokio::task::spawn_blocking(move || r.finish_pane(&p, code));
+                }
+            }
+            VmEvent::Error { id, msg } => {
+                tracing::warn!(session = sid, "guest: {msg}");
+                if let Some(p) = id.and_then(|id| r.pane(id)) {
+                    r.feed(&p, &vm_note(&msg));
+                }
+            }
+            VmEvent::Proxy(e) => {
+                let verdict = if e.allowed { "allow" } else { "deny" };
+                tracing::info!(session = sid, "egress {verdict} {}:{} {}", e.host, e.port, e.reason);
+            }
+            VmEvent::Stopped(why) => {
+                for p in r.session_panes(sid) {
+                    r.feed(&p, &vm_note(&format!("VM stopped: {why}")));
+                    let r2 = Arc::clone(&r);
+                    tokio::task::spawn_blocking(move || r2.finish_pane(&p, -1));
+                }
+                return;
+            }
+        }
     }
 }

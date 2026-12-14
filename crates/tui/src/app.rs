@@ -729,12 +729,8 @@ impl App {
                     }
                     CK::Enter if newline && c.field == Field::Prompt => c.prompt.insert("\n"),
                     CK::Enter => {
-                        if c.isolation == Isolation::DevVm {
-                            c.error = Some("DevVM sessions are not available yet".into());
-                        } else {
-                            self.submit_composer(&c);
-                            return Effect::None;
-                        }
+                        self.submit_composer(&c);
+                        return Effect::None;
                     }
                     CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => c.move_field(1),
                     CK::BackTab | CK::Up if !(c.field == Field::Prompt && k.code == CK::Up) => c.move_field(-1),
