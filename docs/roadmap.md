@@ -32,10 +32,10 @@ Done:
 - Resize panes with the keyboard
 - Terminal title with the number of waiting sessions and the pane title
 - A clear message and a one-key replacement for a runner with another protocol version
+- A question about helper sessions when a parent session is killed
+- Shell completions for the CLI
 
 Open:
-- Shell completions for the CLI
-- A question about helper sessions when a parent session is killed
 - Fix the ASD-STE100 findings in the documents
 - Test the agent API limits in a real DevVM
 - Check a real `git push` from a DevVM

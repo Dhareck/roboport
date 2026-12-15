@@ -1,9 +1,12 @@
+mod complete;
+
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap_complete::{ArgValueCompleter, CompleteEnv};
 use roboport_core::config::Config;
 use roboport_proto::*;
 use roboport_runner::conn::{self, Connection};
@@ -46,23 +49,34 @@ enum Cmd {
     },
     /// Attach to a session (default: the most recently active one)
     #[command(alias = "a")]
-    Attach { target: Option<String> },
+    Attach {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: Option<String>,
+    },
     /// List sessions
     #[command(alias = "list")]
     Ls,
     /// Kill a session and its processes
     Kill {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
         target: String,
         /// Also kill the sessions that this session started, and theirs
         #[arg(long)]
         with_helpers: bool,
     },
     /// Print the screen of a session's active pane
-    Capture { target: Option<String> },
+    Capture {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: Option<String>,
+    },
     /// Copy the branch of a DevVM session into your repo (roboport/<name>-<id>)
-    Fetch { target: String },
+    Fetch {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: String,
+    },
     /// Type text and keys into a session's active pane
     Send {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
         target: String,
         /// Text to type
         text: Option<String>,
@@ -75,6 +89,8 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RunnerCmd,
     },
+    /// Print the script that adds tab completion to a shell
+    Completions { shell: complete::Shell },
     /// Manage secrets for DevVMs (encrypted with systemd-creds)
     Secret {
         #[command(subcommand)]
@@ -442,6 +458,7 @@ async fn run(cli: Cli) -> Result<()> {
             }
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
         }
+        Some(Cmd::Completions { shell }) => complete::registration(shell, &mut std::io::stdout())?,
         Some(Cmd::Secret { cmd }) => match cmd {
             SecretCmd::Set { name } => {
                 roboport_core::secrets::check_name(&name)?;
@@ -504,6 +521,8 @@ async fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Answers a shell that asks for completions (COMPLETE is set) and exits
+    CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
     if let Some(Cmd::Runner { cmd: RunnerCmd::Start }) = &cli.cmd {
         tracing_subscriber::fmt()

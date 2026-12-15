@@ -133,6 +133,30 @@ The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
 Your working tree and your current branch do not change.
 See [DevVM sessions](devvm.md#get-the-work-back).
 
+## roboport completions
+```bash
+roboport completions bash
+roboport completions zsh
+roboport completions fish
+```
+
+Prints a script that adds tab completion for `roboport` to your shell.
+The script asks `roboport` for the completions each time you push the tab key, so new commands and options work after an update.
+Load the script again when you update roboport.
+
+Add 1 line to the start file of your shell:
+
+| Shell | File | Line |
+|---|---|---|
+| bash | `~/.bashrc` | `source <(roboport completions bash)` |
+| zsh | `~/.zshrc`, after `compinit` | `source <(roboport completions zsh)` |
+| fish | `~/.config/fish/config.fish` | `roboport completions fish \| source` |
+
+- `roboport att` and the tab key gives `attach`
+- `roboport attach` and the tab key shows the names of your sessions; type digits to see the ids
+- Session names complete only while the runner runs; completion never starts the runner
+- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send` and `fetch`
+
 ## roboport secret
 ```bash
 roboport secret set NAME
