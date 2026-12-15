@@ -21,6 +21,39 @@ pub struct ConnWriter {
     wr: Box<dyn AsyncWrite + Unpin + Send>,
 }
 
+/// The runner has another protocol version than this client
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolMismatch {
+    /// None when the runner is too old to say
+    pub runner_protocol: Option<u32>,
+    pub runner_version: Option<String>,
+    pub sessions: Option<u32>,
+}
+
+impl ProtocolMismatch {
+    /// What is wrong and what it costs to replace the runner
+    pub fn describe(&self) -> String {
+        let versions = match (self.runner_protocol, &self.runner_version) {
+            (Some(p), Some(v)) => format!("protocol {p}, roboport {v}; this roboport uses protocol {PROTOCOL_VERSION}"),
+            _ => format!("this roboport uses protocol {PROTOCOL_VERSION}"),
+        };
+        let cost = match self.sessions {
+            Some(1) => "Stopping it ends 1 session.".to_owned(),
+            Some(n) => format!("Stopping it ends {n} sessions."),
+            None => "Stopping it ends all its sessions.".to_owned(),
+        };
+        format!("The runner is from another roboport version ({versions}).\n{cost}")
+    }
+}
+
+impl std::fmt::Display for ProtocolMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}\nRun: roboport runner stop", self.describe())
+    }
+}
+
+impl std::error::Error for ProtocolMismatch {}
+
 pub struct Connection {
     pub reader: ConnReader,
     pub writer: ConnWriter,
@@ -60,11 +93,25 @@ impl Connection {
         let mut reader = ConnReader { rd: Box::new(rd), dec: FrameDecoder::new(), buf: vec![0; 64 * 1024] };
         let mut writer = ConnWriter { wr: Box::new(wr) };
         writer.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, client: client.into() }).await?;
-        let profile = match reader.recv().await? {
-            Some(ServerMsg::Hello { profile, .. }) => profile,
-            Some(ServerMsg::Error(e)) => bail!("runner refused the connection: {e}"),
-            Some(other) => bail!("unexpected first message from runner: {other:?}"),
-            None => bail!("runner closed the connection"),
+        let unknown = ProtocolMismatch { runner_protocol: None, runner_version: None, sessions: None };
+        // A runner of an older version can answer with bytes that decode as another message or not at all
+        let profile = match reader.recv().await {
+            Ok(Some(ServerMsg::Hello { version, runner_version, profile, sessions })) => {
+                if version != PROTOCOL_VERSION {
+                    return Err(ProtocolMismatch {
+                        runner_protocol: Some(version),
+                        runner_version: Some(runner_version),
+                        sessions: Some(sessions),
+                    }
+                    .into());
+                }
+                profile
+            }
+            Ok(Some(ServerMsg::Error(e))) if !e.starts_with("protocol version") => {
+                bail!("runner refused the connection: {e}")
+            }
+            Ok(None) => bail!("runner closed the connection"),
+            Ok(Some(_)) | Err(_) => return Err(unknown.into()),
         };
         Ok(Self { reader, writer, profile })
     }

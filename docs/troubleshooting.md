@@ -22,6 +22,14 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 ### `shift+enter` does not reach `claude`
 - Use a terminal with the kitty keyboard protocol, for example kitty, ghostty, foot or WezTerm
 
+### "The runner is from another roboport version"
+- This happens after an update: the running runner is older than the `roboport` program
+- In the IDE (`roboport`), roboport shows how many sessions stop and asks `Stop the old runner now? [y/n]`
+  - Push `y` to stop the old runner and start a new one; the sessions of the old runner end
+  - Push `n` or `Esc` to keep the old runner and leave
+- In other commands, run `roboport runner stop`; the next command starts a new runner
+- `roboport runner stop` also works with a runner too old to answer; it sends the runner a stop signal
+
 ### A config change has no effect
 - The runner reads the configuration at its start
 - Run `roboport runner stop`; the next `roboport` command starts the runner with the new configuration

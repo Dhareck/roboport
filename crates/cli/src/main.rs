@@ -158,6 +158,53 @@ async fn connect() -> Result<Connection> {
     conn::connect_local(&exe()?, "cli").await
 }
 
+/// Connect for the IDE. An old runner gets a question: stop it now and start a new one
+async fn connect_ide() -> Result<Connection> {
+    let e = match connect().await {
+        Ok(c) => return Ok(c),
+        Err(e) => e,
+    };
+    let Some(m) = e.downcast_ref::<conn::ProtocolMismatch>() else {
+        return Err(e);
+    };
+    if !std::io::stdin().is_terminal() {
+        return Err(e);
+    }
+    eprintln!("{}", m.describe());
+    if !roboport_tui::confirm("Stop the old runner now?")? {
+        eprintln!("Run: roboport runner stop");
+        std::process::exit(1);
+    }
+    stop_runner().await?;
+    connect().await
+}
+
+/// Stop the runner. False when none runs. A runner of another version gets SIGTERM
+async fn stop_runner() -> Result<bool> {
+    let Some(stream) = conn::try_connect_local().await else {
+        return Ok(false);
+    };
+    let cred = stream.peer_cred().ok();
+    let (rd, wr) = stream.into_split();
+    match Connection::from_stream(rd, wr, "cli").await {
+        Ok(mut c) => {
+            c.send(&ClientMsg::Shutdown).await?;
+            // The runner closes the connection when it stops
+            while c.recv().await.ok().flatten().is_some() {}
+        }
+        // A runner of another version: stop it with SIGTERM, which it handles like Shutdown
+        Err(e) => {
+            let pid = cred.filter(|c| c.uid() == unsafe { libc::getuid() }).and_then(|c| c.pid()).ok_or(e)?;
+            // SAFETY: plain kill(2) on the PID of our own runner
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            while conn::try_connect_local().await.is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+    Ok(true)
+}
+
 async fn list(c: &mut Connection) -> Result<Vec<SessionInfo>> {
     c.request(&ClientMsg::ListSessions, |m| match m {
         ServerMsg::Sessions(s) => Some(s),
@@ -239,7 +286,7 @@ async fn run(cli: Cli) -> Result<()> {
             if !std::io::stdout().is_terminal() {
                 bail!("the IDE needs a terminal");
             }
-            let c = connect().await?;
+            let c = connect_ide().await?;
             let cwd = std::env::current_dir().unwrap_or_default();
             roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
         }
@@ -407,31 +454,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Runner { cmd }) => match cmd {
             RunnerCmd::Start => unreachable!("handled before the async runtime"),
-            RunnerCmd::Stop => match conn::try_connect_local().await {
-                Some(stream) => {
-                    let cred = stream.peer_cred().ok();
-                    let (rd, wr) = stream.into_split();
-                    match Connection::from_stream(rd, wr, "cli").await {
-                        Ok(mut c) => {
-                            c.send(&ClientMsg::Shutdown).await?;
-                            // The runner closes the connection when it stops
-                            while c.recv().await.ok().flatten().is_some() {}
-                        }
-                        // A runner of another version: stop it with SIGTERM, which it handles like Shutdown
-                        Err(e) => {
-                            let pid =
-                                cred.filter(|c| c.uid() == unsafe { libc::getuid() }).and_then(|c| c.pid()).ok_or(e)?;
-                            // SAFETY: plain kill(2) on the PID of our own runner
-                            unsafe { libc::kill(pid, libc::SIGTERM) };
-                            while conn::try_connect_local().await.is_some() {
-                                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                            }
-                        }
-                    }
+            RunnerCmd::Stop => {
+                if stop_runner().await? {
                     println!("runner stopped");
+                } else {
+                    println!("runner is not running");
                 }
-                None => println!("runner is not running"),
-            },
+            }
             RunnerCmd::Status => match conn::try_connect_local().await {
                 Some(stream) => {
                     let (rd, wr) = stream.into_split();

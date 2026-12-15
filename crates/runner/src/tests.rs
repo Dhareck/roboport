@@ -253,3 +253,76 @@ async fn resize_pane_moves_the_split_line() {
     assert!(err.to_string().contains("no split line"), "{err}");
     runner.shutdown();
 }
+
+#[tokio::test]
+async fn runner_tells_an_old_client_what_it_uses() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let runner = Runner::new(Config::default());
+    let req = CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv("sleep 5"),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    runner.create_session(Profile::Owner, req).unwrap();
+    let (mut client, server) = tokio::io::duplex(1 << 16);
+    let (srd, swr) = tokio::io::split(server);
+    tokio::spawn(crate::server::serve(runner.clone(), srd, swr, Profile::Owner));
+    client.write_all(&encode(&ClientMsg::Hello { version: 3, client: "old".into() })).await.unwrap();
+    let mut dec = FrameDecoder::new();
+    let mut buf = [0u8; 4096];
+    let mut got = Vec::new();
+    while got.len() < 2 {
+        let n = client.read(&mut buf).await.unwrap();
+        assert!(n > 0);
+        dec.push(&buf[..n]);
+        while let Some(m) = dec.next_msg::<ServerMsg>().unwrap() {
+            got.push(m);
+        }
+    }
+    match &got[0] {
+        ServerMsg::Hello { version, sessions, .. } => assert_eq!((*version, *sessions), (PROTOCOL_VERSION, 1)),
+        other => panic!("first message: {other:?}"),
+    }
+    assert!(matches!(&got[1], ServerMsg::Error(e) if e.starts_with("protocol version 3")));
+    runner.shutdown();
+}
+
+/// Connect to a fake runner that answers Hello with `reply` bytes
+async fn mismatch_from(reply: Vec<u8>) -> crate::conn::ProtocolMismatch {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (client, mut server) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        let mut buf = [0u8; 256];
+        let _ = server.read(&mut buf).await;
+        let _ = server.write_all(&reply).await;
+        // Keep the pipe open until the client is done
+        let _ = server.read(&mut buf).await;
+    });
+    let (crd, cwr) = tokio::io::split(client);
+    let err = Connection::from_stream(crd, cwr, "test").await.err().expect("connection must fail");
+    err.downcast_ref::<crate::conn::ProtocolMismatch>().expect("typed error").clone()
+}
+
+#[tokio::test]
+async fn client_reports_a_runner_with_another_protocol() {
+    let hello = ServerMsg::Hello { version: 3, runner_version: "0.0.9".into(), profile: Profile::Owner, sessions: 2 };
+    let m = mismatch_from(encode(&hello)).await;
+    assert_eq!(m.runner_protocol, Some(3));
+    assert_eq!(m.sessions, Some(2));
+    let text = m.to_string();
+    assert!(text.contains("protocol 3, roboport 0.0.9"), "{text}");
+    assert!(text.contains("ends 2 sessions"), "{text}");
+    assert!(text.ends_with("Run: roboport runner stop"), "{text}");
+}
+
+#[tokio::test]
+async fn client_reports_a_runner_too_old_to_answer() {
+    // A frame that is not a ServerMsg
+    let mut frame = 3u32.to_le_bytes().to_vec();
+    frame.extend([250, 250, 250]);
+    let m = mismatch_from(frame).await;
+    assert_eq!(m, crate::conn::ProtocolMismatch { runner_protocol: None, runner_version: None, sessions: None });
+    assert!(m.to_string().contains("ends all its sessions"));
+}

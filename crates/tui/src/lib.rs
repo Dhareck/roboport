@@ -328,6 +328,29 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     Ok(outcome)
 }
 
+/// Ask a yes or no question and read one key. Esc and ctrl+c answer no
+pub fn confirm(question: &str) -> Result<bool> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    eprint!("{question} [y/n] ");
+    std::io::stderr().flush()?;
+    terminal::enable_raw_mode()?;
+    let answer = loop {
+        match read() {
+            Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Char('y' | 'Y') => break Ok(true),
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => break Ok(false),
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break Ok(false),
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(e.into()),
+        }
+    };
+    let _ = terminal::disable_raw_mode();
+    eprintln!();
+    answer
+}
+
 /// Size of the controlling terminal, or 80x24
 pub fn term_size() -> Size {
     terminal::size().map(|(w, h)| Size::new(w, h)).unwrap_or(Size::new(80, 24))

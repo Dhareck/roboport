@@ -44,7 +44,10 @@ flowchart LR
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
 - `HostToGuest` and `GuestToHost` in `crates/proto/src/guest.rs` are the VM protocol
 - `AgentRequest` and `AgentReply` in `crates/proto/src/agent.rs` are the agent API; they travel as bytes inside `GuestToHost::Agent` and `HostToGuest::AgentReply`
-- The first client message must be `Hello`; the runner answers with its version and the profile
+- The first client message must be `Hello`; the runner answers with its version, the profile and the number of sessions
+- `ServerMsg::Hello`, `ServerMsg::Error` and `ClientMsg::Hello` must stay the first variants with the same fields
+  - A client reads the answer to `Hello` from a runner of any version, and shows the user what to do on a version mismatch
+  - A test in `crates/proto/src/lib.rs` checks this
 - `PROTOCOL_VERSION` changes when the messages change
 
 ## The runner

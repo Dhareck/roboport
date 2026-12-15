@@ -123,15 +123,18 @@ impl Conn {
         let p = self.profile;
         match msg {
             ClientMsg::Hello { version, .. } => {
+                let hello = ServerMsg::Hello {
+                    version: PROTOCOL_VERSION,
+                    runner_version: env!("CARGO_PKG_VERSION").into(),
+                    profile: p,
+                    sessions: r.list(p).len() as u32,
+                };
+                // The client reads the Hello and the Error, so it can tell the user what to do
+                self.out.push(hello);
                 if version != PROTOCOL_VERSION {
                     bail!("protocol version {version} is not supported, the runner uses {PROTOCOL_VERSION}");
                 }
                 self.hello = true;
-                self.out.push(ServerMsg::Hello {
-                    version: PROTOCOL_VERSION,
-                    runner_version: env!("CARGO_PKG_VERSION").into(),
-                    profile: p,
-                });
                 return Ok(());
             }
             ClientMsg::DeclareProfile(req) => {

@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -262,11 +262,15 @@ pub enum ClientMsg {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
+    /// Hello and Error stay first and keep their fields, so a client can read them from any runner
     Hello {
         version: u32,
         runner_version: String,
         profile: Profile,
+        /// Number of sessions the runner has
+        sessions: u32,
     },
+    Error(String),
     Sessions(Vec<SessionInfo>),
     SessionUpdated(SessionInfo),
     SessionRemoved(SessionId),
@@ -289,8 +293,25 @@ pub enum ServerMsg {
     Approval(agent::ApprovalInfo),
     /// The approval is answered or timed out
     ApprovalDone(u64),
-    Error(String),
     Pong,
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::*;
+
+    /// A client must read the answer to Hello from a runner of any version
+    #[test]
+    fn handshake_variants_stay_first() {
+        let hello =
+            encode(&ServerMsg::Hello { version: 9, runner_version: "x".into(), profile: Profile::Owner, sessions: 2 });
+        // 4 bytes of length, then the variant number and the version
+        assert_eq!(&hello[4..6], &[0, 9]);
+        let err = encode(&ServerMsg::Error("e".into()));
+        assert_eq!(&err[4..], &[1, 1, b'e']);
+        let client = encode(&ClientMsg::Hello { version: 9, client: "c".into() });
+        assert_eq!(&client[4..6], &[0, 9]);
+    }
 }
 
 #[cfg(test)]
