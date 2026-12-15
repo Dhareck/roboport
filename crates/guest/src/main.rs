@@ -7,7 +7,6 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
@@ -284,6 +283,8 @@ fn agent_listener(state: Shared, control: Control) {
 struct Proc {
     pid: i32,
     master: File,
+    /// Input for the program; a thread writes it, so a full PTY never blocks the link
+    input: Sender<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -353,8 +354,17 @@ fn exec(state: &Shared, out: &Sender<GuestToHost>, e: Exec) -> std::io::Result<(
     let child = cmd.spawn()?;
     let pid = child.id() as i32;
     let reader = master.try_clone()?;
-    st.procs.insert(e.id, Proc { pid, master });
+    let mut writer = master.try_clone()?;
+    let (input, input_rx) = channel::<Vec<u8>>();
+    st.procs.insert(e.id, Proc { pid, master, input });
     drop(st);
+    std::thread::spawn(move || {
+        for data in input_rx {
+            if writer.write_all(&data).is_err() {
+                break;
+            }
+        }
+    });
 
     let (state, out, id) = (Arc::clone(state), out.clone(), e.id);
     std::thread::spawn(move || {
@@ -393,37 +403,53 @@ fn safe_home_path(path: &str) -> Option<&Path> {
     inside.then_some(p)
 }
 
-/// No directory on the way may be a symlink that the agent planted
-fn no_symlink_parents(p: &Path) -> std::io::Result<()> {
-    for dir in p.ancestors().skip(1).take_while(|d| d.starts_with(AGENT_HOME)) {
-        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(std::io::Error::other("symlink in path"));
+fn cvt(rc: libc::c_int) -> std::io::Result<libc::c_int> {
+    if rc < 0 { Err(std::io::Error::last_os_error()) } else { Ok(rc) }
+}
+
+/// The directory of a home path, opened one level at a time with O_NOFOLLOW, and the file name.
+/// The agent owns these directories, so a path check before the open could race with a symlink swap
+fn open_parent(path: &str, create: bool) -> std::io::Result<(OwnedFd, CString)> {
+    let p = safe_home_path(path).ok_or_else(|| std::io::Error::other("path outside agent home"))?;
+    let rel = p.strip_prefix(AGENT_HOME).map_err(std::io::Error::other)?;
+    walk(Path::new(AGENT_HOME), rel, create)
+}
+
+fn walk(base: &Path, rel: &Path, create: bool) -> std::io::Result<(OwnedFd, CString)> {
+    let names: Vec<CString> = rel
+        .components()
+        .map(|c| CString::new(c.as_os_str().as_encoded_bytes()).map_err(std::io::Error::other))
+        .collect::<Result<_, _>>()?;
+    let Some((file, dirs)) = names.split_last() else { return Err(std::io::Error::other("no file name")) };
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_RDONLY;
+    let home = cstr(&base.to_string_lossy());
+    // SAFETY: valid C strings; every new fd is owned at once
+    let mut dir = unsafe { OwnedFd::from_raw_fd(cvt(libc::open(home.as_ptr(), flags))?) };
+    for name in dirs {
+        // SAFETY: valid dir fd and C string
+        if create && unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o755) } == 0 {
+            // SAFETY: as above; no symlink following
+            unsafe { libc::fchownat(dir.as_raw_fd(), name.as_ptr(), AGENT_UID, AGENT_UID, libc::AT_SYMLINK_NOFOLLOW) };
         }
+        // SAFETY: as above
+        dir = unsafe { OwnedFd::from_raw_fd(cvt(libc::openat(dir.as_raw_fd(), name.as_ptr(), flags))?) };
     }
-    Ok(())
+    Ok((dir, file.clone()))
 }
 
 fn write_file(path: &str, data: &[u8], append: bool) -> std::io::Result<()> {
-    let p = safe_home_path(path).ok_or_else(|| std::io::Error::other("path outside agent home"))?;
-    let chown = |p: &Path| {
-        let c = cstr(&p.to_string_lossy());
-        // SAFETY: lchown with a valid C string; no symlink following
-        unsafe { libc::lchown(c.as_ptr(), AGENT_UID, AGENT_UID) };
-    };
-    if let Some(parent) = p.parent() {
-        no_symlink_parents(p)?;
-        std::fs::create_dir_all(parent)?;
-        for dir in parent.ancestors().take_while(|d| d.starts_with(AGENT_HOME)) {
-            chown(dir);
+    let (dir, name) = open_parent(path, true)?;
+    // SAFETY: valid dir fd and C strings; the new fd is owned at once
+    let mut f = unsafe {
+        if !append {
+            libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0);
         }
-    }
-    if !append {
-        let _ = std::fs::remove_file(p);
-    }
-    let mut f =
-        std::fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(p)?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        File::from_raw_fd(cvt(libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o600))?)
+    };
     f.write_all(data)?;
-    chown(p);
+    // SAFETY: fd that we own
+    unsafe { libc::fchown(f.as_raw_fd(), AGENT_UID, AGENT_UID) };
     Ok(())
 }
 
@@ -431,9 +457,10 @@ const CHUNK: usize = 4 * 1024 * 1024;
 
 fn read_file(id: u64, path: &str, out: &Sender<GuestToHost>) {
     let res = (|| -> std::io::Result<()> {
-        let p = safe_home_path(path).ok_or_else(|| std::io::Error::other("path outside agent home"))?;
-        no_symlink_parents(p)?;
-        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(p)?;
+        let (dir, name) = open_parent(path, false)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: valid dir fd and C string; the new fd is owned at once
+        let mut f = unsafe { File::from_raw_fd(cvt(libc::openat(dir.as_raw_fd(), name.as_ptr(), flags))?) };
         let mut buf = vec![0u8; CHUNK];
         loop {
             let mut n = 0;
@@ -465,9 +492,8 @@ fn handle(state: &Shared, out: &Sender<GuestToHost>, msg: HostToGuest) {
             }
         }
         HostToGuest::Input { id, data } => {
-            let st = state.lock().unwrap();
-            if let Some(p) = st.procs.get(&id) {
-                let _ = (&p.master).write_all(&data);
+            if let Some(p) = state.lock().unwrap().procs.get(&id) {
+                let _ = p.input.send(data);
             }
         }
         HostToGuest::Resize { id, size } => {
@@ -593,5 +619,21 @@ mod tests {
         assert!(safe_home_path("/home/agent/../root/x").is_none());
         assert!(safe_home_path("/etc/passwd").is_none());
         assert!(safe_home_path("home/agent/x").is_none());
+    }
+
+    #[test]
+    fn walk_never_follows_symlinks() {
+        let base = std::env::temp_dir().join(format!("roboport-walk-test-{}", std::process::id()));
+        let outside = base.join("outside");
+        let home = base.join("home");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("link")).unwrap();
+        assert!(walk(&home, Path::new("link/x"), true).is_err());
+        let (_, name) = walk(&home, Path::new("a/b/file"), true).unwrap();
+        assert_eq!(name.as_bytes(), b"file");
+        assert!(home.join("a/b").is_dir());
+        assert!(walk(&home, Path::new("c/file"), false).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

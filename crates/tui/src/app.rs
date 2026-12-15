@@ -415,6 +415,8 @@ impl App {
             }
             ServerMsg::SessionRemoved(id) => {
                 self.sessions.remove(&id);
+                // A new runner can give this id to another session
+                self.folded.remove(&id);
                 if self.attached == Some(id) {
                     self.session_gone();
                 }

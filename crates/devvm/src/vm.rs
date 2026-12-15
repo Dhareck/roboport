@@ -411,6 +411,10 @@ async fn run(
                     break;
                 }
             }
+            // The link is gone: waiting runs and reads get "the VM stopped"
+            let mut p = pending.lock().unwrap();
+            p.runs.clear();
+            p.reads.clear();
         })
     };
 
@@ -453,7 +457,25 @@ async fn run(
     }
     let _ = events.send(VmEvent::Ready);
 
-    while let Some(cmd) = rx.recv().await {
+    let mut reader_task = reader_task;
+    let mut reader_done = false;
+    let mut exited = None;
+    loop {
+        // A VM that dies while nothing is sent must still end the session
+        let cmd = tokio::select! {
+            cmd = rx.recv() => match cmd {
+                Some(cmd) => cmd,
+                None => break,
+            },
+            _ = &mut reader_task => {
+                reader_done = true;
+                break;
+            }
+            st = child.wait() => {
+                exited = Some(st);
+                break;
+            }
+        };
         let res = match cmd {
             Cmd::Msg(mut msg) => {
                 // Secrets live only in the memory of the runner and of the guest programs
@@ -475,7 +497,12 @@ async fn run(
             break;
         }
     }
-    let _ = tokio::time::timeout(Duration::from_secs(5), reader_task).await;
+    if !reader_done {
+        let _ = tokio::time::timeout(Duration::from_secs(5), reader_task).await;
+    }
+    if let Some(st) = exited {
+        bail!("the VM exited ({:?}), see {}", st.ok(), spec.dir.join("vmm.log").display());
+    }
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     Ok(())
 }

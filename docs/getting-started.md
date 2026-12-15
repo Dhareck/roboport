@@ -100,8 +100,10 @@ After the agent commits its work, copy its branch into your repo:
 
 ```bash
 roboport fetch "fix the failing test"
-git log roboport/fix-the-failing-test-1
+git log roboport/fix-the-failing-test-1-a3f9
 ```
+
+The branch name ends with the session id and 4 random hex digits, so a new session never replaces the branch of an earlier one. `roboport fetch` prints the name.
 
 The work with a DevVM session follows a loop:
 

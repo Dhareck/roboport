@@ -88,10 +88,13 @@ async fn git_str(root: &Path, args: &[&str]) -> Option<String> {
     }
 }
 
-/// git@github.com:o/r.git -> https://github.com/o/r.git; the VM has HTTPS only
+/// git@github.com:o/r.git -> https://github.com/o/r.git; the VM has HTTPS only.
+/// User and password in the URL never go into the VM
 pub fn https_url(url: &str) -> Option<String> {
-    if url.starts_with("https://") {
-        return Some(url.to_string());
+    if let Some(rest) = url.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        return (!host.is_empty()).then(|| format!("https://{host}/{path}"));
     }
     let rest = url.strip_prefix("git@").or_else(|| url.strip_prefix("ssh://git@"))?;
     let (host, path) = rest.split_once(':').or_else(|| rest.split_once('/'))?;
@@ -200,6 +203,10 @@ mod tests {
         assert_eq!(https_url("ssh://git@github.com/me/repo").as_deref(), Some("https://github.com/me/repo"));
         assert_eq!(https_url("https://x.org/a").as_deref(), Some("https://x.org/a"));
         assert_eq!(https_url("/local/path"), None);
+        assert_eq!(
+            https_url("https://me:ghp_secret@github.com/me/repo.git").as_deref(),
+            Some("https://github.com/me/repo.git")
+        );
         assert_eq!(sq("it's"), r"'it'\''s'");
     }
 }

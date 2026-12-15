@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -53,10 +53,7 @@ pub enum Backend {
 impl Backend {
     fn write(&mut self, id: PaneId, bytes: &[u8]) -> Result<()> {
         match self {
-            Backend::Local(pty) => {
-                pty.writer.write_all(bytes).context("write to pane")?;
-                pty.writer.flush().ok();
-            }
+            Backend::Local(pty) => pty.write(bytes)?,
             Backend::Vm(vm) => vm.input(id, bytes.to_vec()),
         }
         Ok(())
@@ -450,6 +447,7 @@ impl Runner {
                 changed.push(pane.session);
             }
         }
+        changed.sort_unstable();
         changed.dedup();
         for sid in changed {
             self.emit(RunnerEvent::Session(sid));
@@ -561,6 +559,10 @@ impl Runner {
                     .insert(tab_idx, Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active });
             }
             None => {
+                // Tabs after the removed one move one place to the left
+                if tab_idx < session.active_tab {
+                    session.active_tab -= 1;
+                }
                 if session.active_tab >= session.tabs.len() {
                     session.active_tab = session.tabs.len().saturating_sub(1);
                 }
@@ -766,7 +768,8 @@ impl Runner {
                 dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
                 origin: repo::origin_url(&root),
                 host_root: root,
-                branch: format!("roboport/{}-{sid}", repo::branch_slug(&name)),
+                // Session ids start again at 1 with each runner, and a fetch replaces the host branch
+                branch: format!("roboport/{}-{sid}-{:04x}", repo::branch_slug(&name), rand_u32() & 0xffff),
             });
             Some(self.start_vm(sid, repo, access)?)
         } else {

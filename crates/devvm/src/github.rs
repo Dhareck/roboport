@@ -216,10 +216,15 @@ impl Mitm {
             let (method, target) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string());
             let allowed = token_allowed(host, &method, &target, &self.auth.repos);
             let mut out = format!("{}\r\n", lines[0]);
-            let (mut length, mut chunked, mut close) = (0u64, false, false);
+            let (mut length, mut chunked, mut close) = (None::<u64>, None::<bool>, false);
+            let mut host_seen = false;
             for l in &lines[1..] {
+                // Folded lines and odd names are where proxies and servers disagree
                 let Some((k, v)) = l.split_once(':') else { bail!("bad header") };
-                let (k, v) = (k.trim(), v.trim());
+                if k.is_empty() || k.bytes().any(|b| !(b.is_ascii_alphanumeric() || b"-_".contains(&b))) {
+                    bail!("bad header name");
+                }
+                let v = v.trim();
                 match k.to_ascii_lowercase().as_str() {
                     "authorization" => {
                         if let Some(v) = rewrite_auth(v, &self.auth, allowed) {
@@ -227,13 +232,33 @@ impl Mitm {
                         }
                         continue;
                     }
-                    "content-length" => length = v.parse().context("bad content-length")?,
-                    "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+                    // One framing header only, with one plain value, so GitHub reads the same body
+                    "content-length" => {
+                        if length.replace(v.parse().context("bad content-length")?).is_some() {
+                            bail!("more than one Content-Length");
+                        }
+                    }
+                    "transfer-encoding" => {
+                        if !v.eq_ignore_ascii_case("chunked") || chunked.replace(true).is_some() {
+                            bail!("unsupported Transfer-Encoding");
+                        }
+                    }
+                    "host" => {
+                        let name = v.strip_suffix(":443").unwrap_or(v);
+                        if host_seen || !name.eq_ignore_ascii_case(host) {
+                            bail!("Host header does not match the TLS name");
+                        }
+                        host_seen = true;
+                    }
                     "connection" => close = v.eq_ignore_ascii_case("close"),
                     _ => {}
                 }
                 out.push_str(&format!("{l}\r\n"));
             }
+            if length.is_some() && chunked.is_some() {
+                bail!("both Content-Length and Transfer-Encoding");
+            }
+            let (length, chunked) = (length.unwrap_or(0), chunked.unwrap_or(false));
             out.push_str("\r\n");
             uw.write_all(out.as_bytes()).await?;
             if chunked {
@@ -277,8 +302,9 @@ where
                 }
             }
         }
-        let n = tokio::io::copy(&mut (&mut *cr).take(size + 2), uw).await?;
-        if n != size + 2 {
+        let want = size.checked_add(2).context("bad chunk")?;
+        let n = tokio::io::copy(&mut (&mut *cr).take(want), uw).await?;
+        if n != want {
             bail!("body ended early");
         }
     }
@@ -360,7 +386,7 @@ mod tests {
     async fn request_stream_rewrite() {
         let m = Mitm::new(auth()).unwrap();
         assert!(m.ca_pem().contains("BEGIN CERTIFICATE"));
-        let input = b"POST /me/proj.git/git-receive-pack HTTP/1.1\r\nHost: github.com\r\nAuthorization: token FAKE\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\nPOST /repos/evil/x/issues HTTP/1.1\r\nHost: api.github.com\r\nAuthorization: token FAKE\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_vec();
+        let input = b"POST /me/proj.git/git-receive-pack HTTP/1.1\r\nHost: github.com\r\nAuthorization: token FAKE\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\nPOST /evil/x.git/git-receive-pack HTTP/1.1\r\nHost: github.com\r\nAuthorization: token FAKE\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi".to_vec();
         let mut cr = BufReader::new(&input[..]);
         let mut out = Vec::new();
         m.requests(&mut cr, &mut out, "github.com").await.unwrap();
@@ -368,7 +394,30 @@ mod tests {
         assert!(s.contains("Authorization: token REAL\r\nTransfer-Encoding"), "{s}");
         assert!(s.contains("4\r\nabcd\r\n0\r\n\r\n"));
         // The second request goes to another repo: the fake token is dropped, not replaced
-        let second = &s[s.find("POST /repos").unwrap()..];
+        let second = &s[s.find("POST /evil").unwrap()..];
         assert!(!second.contains("Authorization") && second.ends_with("\r\n\r\nhi"), "{second}");
+    }
+
+    #[tokio::test]
+    async fn ambiguous_framing_is_refused() {
+        let m = Mitm::new(auth()).unwrap();
+        let head = "POST /me/proj.git/git-receive-pack HTTP/1.1\r\nHost: github.com\r\n";
+        for extra in [
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n",
+            "Content-Length: 1\r\nContent-Length: 2\r\n",
+            "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n",
+            "Transfer-Encoding: gzip, chunked\r\n",
+            "X-A: 1\r\n folded: x\r\n",
+        ] {
+            let input = format!("{head}{extra}\r\n");
+            let mut cr = BufReader::new(input.as_bytes());
+            assert!(m.requests(&mut cr, &mut Vec::new(), "github.com").await.is_err(), "{extra}");
+        }
+        let other_host = "GET / HTTP/1.1\r\nHost: api.github.com\r\n\r\n";
+        let mut cr = BufReader::new(other_host.as_bytes());
+        assert!(m.requests(&mut cr, &mut Vec::new(), "github.com").await.is_err());
+        let huge_chunk = format!("{head}Transfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n");
+        let mut cr = BufReader::new(huge_chunk.as_bytes());
+        assert!(m.requests(&mut cr, &mut Vec::new(), "github.com").await.is_err());
     }
 }
