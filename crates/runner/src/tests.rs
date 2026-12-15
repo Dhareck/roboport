@@ -326,3 +326,45 @@ async fn client_reports_a_runner_too_old_to_answer() {
     assert_eq!(m, crate::conn::ProtocolMismatch { runner_protocol: None, runner_version: None, sessions: None });
     assert!(m.to_string().contains("ends all its sessions"));
 }
+
+fn plain_session(runner: &std::sync::Arc<Runner>) -> SessionId {
+    let req = CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv("sleep 5"),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    runner.create_session(Profile::Owner, req).unwrap()
+}
+
+fn ids(runner: &std::sync::Arc<Runner>) -> Vec<SessionId> {
+    runner.list(Profile::Owner).into_iter().map(|s| s.id).collect()
+}
+
+#[tokio::test]
+async fn kill_without_helpers_keeps_them() {
+    let runner = Runner::new(Config::default());
+    let parent = plain_session(&runner);
+    let child = runner.create_helper_for_test(parent, "sleep 5").unwrap();
+    let grandchild = runner.create_helper_for_test(child, "sleep 5").unwrap();
+    let other = plain_session(&runner);
+    runner.kill_session(Profile::Owner, parent, false).unwrap();
+    let left = ids(&runner);
+    assert!(!left.contains(&parent));
+    assert!(left.contains(&child) && left.contains(&grandchild) && left.contains(&other));
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn kill_with_helpers_kills_all_descendants() {
+    let runner = Runner::new(Config::default());
+    let parent = plain_session(&runner);
+    let child = runner.create_helper_for_test(parent, "sleep 5").unwrap();
+    let grandchild = runner.create_helper_for_test(child, "sleep 5").unwrap();
+    let other = plain_session(&runner);
+    runner.kill_session(Profile::Owner, parent, true).unwrap();
+    assert_eq!(ids(&runner), [other]);
+    assert!(runner.session_info(Profile::Owner, grandchild).is_none());
+    runner.shutdown();
+}

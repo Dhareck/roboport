@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -194,7 +194,11 @@ pub enum ClientMsg {
     /// Receive session events
     Subscribe,
     CreateSession(CreateSession),
-    KillSession(SessionId),
+    KillSession {
+        id: SessionId,
+        /// Kill all sessions that this session started, and theirs, too
+        with_helpers: bool,
+    },
     RenameSession {
         id: SessionId,
         name: String,

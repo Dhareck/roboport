@@ -820,11 +820,24 @@ impl Runner {
         Ok(sid)
     }
 
-    pub fn kill_session(&self, profile: Profile, id: SessionId) -> Result<()> {
+    /// Kill a session, and with `with_helpers` all sessions that it started, and theirs
+    pub fn kill_session(&self, profile: Profile, id: SessionId, with_helpers: bool) -> Result<()> {
         let panes: Vec<PaneId> = {
             let st = self.state();
             self.check_session(&st, profile, id)?;
-            st.sessions[&id].tabs.iter().flat_map(|t| layout::panes(&t.layout)).collect()
+            let mut ids = vec![id];
+            if with_helpers {
+                let mut i = 0;
+                while i < ids.len() {
+                    let parent = ids[i];
+                    ids.extend(st.sessions.values().filter(|s| s.parent == Some(parent)).map(|s| s.id));
+                    i += 1;
+                }
+                for helper in &ids[1..] {
+                    self.check_session(&st, profile, *helper)?;
+                }
+            }
+            ids.iter().flat_map(|s| st.sessions[s].tabs.iter().flat_map(|t| layout::panes(&t.layout))).collect()
         };
         for p in panes {
             self.remove_pane(p);
@@ -1119,7 +1132,7 @@ impl Runner {
                     return Some(AgentReply::Denied("not a session that you started".into()));
                 }
                 drop(st);
-                match self.kill_session(Profile::Owner, id) {
+                match self.kill_session(Profile::Owner, id, false) {
                     Ok(()) => AgentReply::Ok(AgentOk::Killed),
                     Err(e) => AgentReply::Error(format!("{e:#}")),
                 }
@@ -1181,6 +1194,21 @@ impl Runner {
             }
         });
         None
+    }
+
+    /// A naked session with a parent, for tests (real helper sessions need a VM)
+    #[cfg(test)]
+    pub(crate) fn create_helper_for_test(self: &Arc<Self>, parent: SessionId, cmd: &str) -> Result<SessionId> {
+        let depth = self.state().sessions.get(&parent).context("no such parent")?.depth + 1;
+        let req = CreateSession {
+            name: None,
+            cwd: Some("/".into()),
+            command: CommandSpec::Argv(vec!["sh".into(), "-c".into(), cmd.into()]),
+            isolation: Isolation::Naked,
+            size: Size::new(40, 10),
+        };
+        let access = Access::from_config(&self.config.devvm);
+        self.create_inner(req, Some(ChildCtx { access, parent, depth }))
     }
 
     fn create_child(self: &Arc<Self>, parent: SessionId, plan: ChildPlan) -> AgentReply {

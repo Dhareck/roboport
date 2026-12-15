@@ -86,10 +86,14 @@ If the runner does not run, the command prints `runner is not running`.
 ## roboport kill
 ```bash
 roboport kill TARGET
+roboport kill TARGET --with-helpers
 ```
 
 Stops all programs of the session and removes the session.
 For a DevVM session, roboport also stops and removes the VM.
+
+- Without `--with-helpers`, the helper sessions of the session continue to run and move to the top level
+- With `--with-helpers`, roboport also kills the helper sessions that the session started, and the helper sessions of those
 
 ## roboport capture
 ```bash

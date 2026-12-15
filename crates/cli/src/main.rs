@@ -51,7 +51,12 @@ enum Cmd {
     #[command(alias = "list")]
     Ls,
     /// Kill a session and its processes
-    Kill { target: String },
+    Kill {
+        target: String,
+        /// Also kill the sessions that this session started, and theirs
+        #[arg(long)]
+        with_helpers: bool,
+    },
     /// Print the screen of a session's active pane
     Capture { target: Option<String> },
     /// Copy the branch of a DevVM session into your repo (roboport/<name>-<id>)
@@ -368,13 +373,25 @@ async fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
-        Some(Cmd::Kill { target }) => {
+        Some(Cmd::Kill { target, with_helpers }) => {
             let mut c = connect().await?;
             let sessions = list(&mut c).await?;
             let id = resolve(&sessions, &target)?;
-            c.send(&ClientMsg::KillSession(id)).await?;
+            let mut ids = vec![id];
+            if with_helpers {
+                let mut i = 0;
+                while i < ids.len() {
+                    let parent = ids[i];
+                    ids.extend(sessions.iter().filter(|s| s.parent == Some(parent)).map(|s| s.id));
+                    i += 1;
+                }
+            }
+            c.send(&ClientMsg::KillSession { id, with_helpers }).await?;
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
-            println!("killed session {id}");
+            match ids.len() {
+                1 => println!("killed session {id}"),
+                n => println!("killed session {id} and {} helper sessions ({n} in all)", n - 1),
+            }
         }
         Some(Cmd::Fetch { target }) => {
             let mut c = connect().await?;

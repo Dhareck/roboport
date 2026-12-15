@@ -890,11 +890,13 @@ impl App {
         }
         match ov {
             Overlay::Help => {}
-            Overlay::ConfirmKill(id) => {
-                if matches!(k.code, CK::Char('y') | CK::Char('Y')) {
-                    self.send(ClientMsg::KillSession(id));
+            Overlay::ConfirmKill(id) => match k.code {
+                CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillSession { id, with_helpers: false }),
+                CK::Char('a') | CK::Char('A') if self.descendants(id) > 0 => {
+                    self.send(ClientMsg::KillSession { id, with_helpers: true });
                 }
-            }
+                _ => {}
+            },
             Overlay::Rename(id, mut buf) => {
                 if k.code == CK::Enter {
                     self.send(ClientMsg::RenameSession { id, name: buf.text.clone() });
@@ -1321,6 +1323,44 @@ mod tests {
         assert_eq!(clean_title("a\x1b\\b\x07c\nd"), "a\\bcd");
         assert_eq!(clean_title(&"x".repeat(80)), format!("{}...", "x".repeat(57)));
         assert_eq!(clean_title(&"x".repeat(60)), "x".repeat(60));
+    }
+
+    fn app_with_helper() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        for (id, parent) in [(1, None), (2, Some(1)), (3, None)] {
+            app.sessions.insert(id, SessionInfo { id, parent, ..Default::default() });
+        }
+        (app, rx)
+    }
+
+    #[test]
+    fn kill_dialog_offers_helpers() {
+        let (mut app, mut rx) = app_with_helper();
+        app.overlay = Some(Overlay::ConfirmKill(1));
+        app.on_event(key(CK::Char('a')));
+        assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: true }]);
+        app.overlay = Some(Overlay::ConfirmKill(1));
+        app.on_event(key(CK::Char('y')));
+        assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+        // Draw the dialog with the helper count
+        app.term_size = Size::new(80, 24);
+        app.overlay = Some(Overlay::ConfirmKill(1));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String =
+            (0..24).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+        assert!(text.contains("It has 1 helper session."), "{text}");
+    }
+
+    #[test]
+    fn kill_dialog_without_helpers_ignores_a() {
+        let (mut app, mut rx) = app_with_helper();
+        app.overlay = Some(Overlay::ConfirmKill(3));
+        app.on_event(key(CK::Char('a')));
+        assert!(sent(&mut rx).is_empty());
+        assert!(app.overlay.is_none());
     }
 
     #[test]

@@ -135,7 +135,10 @@ A helper session that an agent starts with the [agent API](agent-api.md) shows u
 
 - A folded parent shows the number of hidden helper sessions after its name, for example `fix-login +2`
 - A tree goes into the "N more..." line only if all sessions in the tree are idle
-- If you kill a parent session, its helper sessions move to the top level of the project
+- If you kill a parent session, the kill dialog shows how many helper sessions it has
+  - `y` kills only this session; the helper sessions move to the top level of the project
+  - `a` kills this session and all its helper sessions
+  - Any other key cancels
 - The session finder shows the parent name after the name of a helper session
 
 ## The composer

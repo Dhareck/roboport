@@ -159,7 +159,7 @@ impl Conn {
                 let id = r.create_session(p, req)?;
                 self.out.push(ServerMsg::Created(id));
             }
-            ClientMsg::KillSession(id) => r.kill_session(p, id)?,
+            ClientMsg::KillSession { id, with_helpers } => r.kill_session(p, id, with_helpers)?,
             ClientMsg::RenameSession { id, name } => r.rename(p, id, &name)?,
             ClientMsg::Attach { session, viewport } => {
                 let view = View { conn: self.id, session, viewport, seen: HashMap::new() };

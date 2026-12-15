@@ -120,10 +120,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Some(Overlay::ConfirmKill(id)) => {
             let name = app.sessions.get(id).map(|s| s.name.clone()).unwrap_or_default();
-            let r = centered(full, 50, 4);
+            let helpers = app.descendants(*id);
+            let mut text = vec![Line::from(format!("Kill session '{name}'?"))];
+            if helpers > 0 {
+                let noun = if helpers == 1 { "helper session" } else { "helper sessions" };
+                text.push(Line::from(format!("It has {helpers} {noun}.")));
+                text.push(Line::from("y: this session only   a: with helpers"));
+                text.push(Line::from("any other key: cancel"));
+            } else {
+                text.push(Line::from("y: kill   any other key: cancel"));
+            }
+            let r = centered(full, 50, text.len() as u16 + 2);
             f.render_widget(Clear, r);
-            let text =
-                vec![Line::from(format!("Kill session '{name}'?")), Line::from("y: kill   any other key: cancel")];
             f.render_widget(Paragraph::new(text).block(popup_block(" Confirm ")), r);
         }
         Some(Overlay::Help) => draw_help(f, app, full),
