@@ -101,6 +101,8 @@ pub struct Ui {
     /// Desktop notifications when an agent waits for input
     pub notifications: bool,
     pub mouse: bool,
+    /// Set the title of the outer terminal to the waiting count and the pane title
+    pub set_title: bool,
     /// Folders that hold projects; their subfolders show in the composer Dir list
     pub project_dirs: Vec<String>,
     /// A built-in theme name
@@ -189,6 +191,7 @@ impl Default for Ui {
             theme: "terminal".into(),
             colors: BTreeMap::new(),
             mouse: true,
+            set_title: true,
         }
     }
 }
@@ -247,6 +250,13 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert_eq!(c.ui.prefix, "ctrl+space");
         assert!(c.harness.contains_key("claude"));
+        assert!(c.ui.set_title);
+    }
+
+    #[test]
+    fn set_title_can_be_turned_off() {
+        let c = Config::parse("[ui]\nset_title = false\n").unwrap();
+        assert!(!c.ui.set_title);
     }
 
     #[test]

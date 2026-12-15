@@ -197,6 +197,18 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
 
+## Terminal title
+The IDE sets the title of the terminal window or tab, if `set_title` is on.
+
+- The title is `roboport`, then the number of waiting sessions in brackets, then the title of the active pane
+- Example: `roboport (2 waiting) - fix the login bug`
+- The title changes when a session starts or stops to wait, or when the pane title changes
+- When you close the IDE, the terminal gets its old title back
+- roboport removes control characters from the pane title and cuts the title at 60 characters
+- The title shows in the IDE only; `roboport attach` does not set it
+
+Some terminals do not restore the old title.
+
 ## Approvals
 An agent in a DevVM can ask for a helper session with more access than its own (see [Agent API](agent-api.md)).
 Then the IDE shows the approval band at the bottom of the screen:

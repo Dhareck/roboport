@@ -53,14 +53,18 @@ pub enum Outcome {
 struct TermGuard {
     kitty: bool,
     mouse: bool,
+    title: bool,
 }
 
 impl TermGuard {
-    fn enter(mouse: bool) -> Result<(Self, roboport_proto::OuterColors)> {
+    fn enter(mouse: bool, title: bool) -> Result<(Self, roboport_proto::OuterColors)> {
         terminal::enable_raw_mode()?;
         let colors = outer::query();
         let kitty = terminal::supports_keyboard_enhancement().unwrap_or(false);
         let mut out = stdout();
+        if title {
+            push_title(&mut out)?;
+        }
         execute!(out, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange)?;
         if mouse {
             execute!(out, EnableMouseCapture)?;
@@ -74,7 +78,7 @@ impl TermGuard {
                 )
             )?;
         }
-        Ok((Self { kitty, mouse }, colors))
+        Ok((Self { kitty, mouse, title }, colors))
     }
 
     fn leave(&self) {
@@ -92,12 +96,19 @@ impl TermGuard {
             SetCursorStyle::DefaultUserShape,
             LeaveAlternateScreen
         );
+        if self.title {
+            let _ = write!(out, "\x1b[23;2t");
+            let _ = out.flush();
+        }
         let _ = terminal::disable_raw_mode();
     }
 
     fn resume(&self) -> Result<()> {
         terminal::enable_raw_mode()?;
         let mut out = stdout();
+        if self.title {
+            push_title(&mut out)?;
+        }
         execute!(out, EnterAlternateScreen, EnableBracketedPaste, EnableFocusChange)?;
         if self.mouse {
             execute!(out, EnableMouseCapture)?;
@@ -119,6 +130,13 @@ impl Drop for TermGuard {
     fn drop(&mut self) {
         self.leave();
     }
+}
+
+/// Save the title of the outer terminal, so leaving can restore it
+fn push_title(out: &mut impl Write) -> Result<()> {
+    write!(out, "\x1b[22;2t")?;
+    out.flush()?;
+    Ok(())
 }
 
 fn cursor_style(shape: CursorShape) -> SetCursorStyle {
@@ -195,7 +213,8 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     let mode = if opts.attach.is_some() { Mode::Attach } else { Mode::Ide };
     theme::init(&opts.config.ui.theme, &opts.config.ui.colors)?;
     let mut app = App::new(mode, opts.config.clone(), opts.cwd.clone(), cli_tx)?;
-    let (guard, colors) = TermGuard::enter(opts.config.ui.mouse)?;
+    let set_title = mode == Mode::Ide && opts.config.ui.set_title;
+    let (guard, colors) = TermGuard::enter(opts.config.ui.mouse, set_title)?;
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = terminal::disable_raw_mode();
@@ -217,6 +236,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let mut last_shape = None;
+    let mut last_title = String::new();
     let outcome = loop {
         let mut effect = Effect::None;
         tokio::select! {
@@ -283,6 +303,13 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
                     queue!(out, cursor_style(s))?;
                 }
                 last_shape = shape;
+            }
+            if set_title {
+                let title = app.title();
+                if title != last_title {
+                    write!(out, "\x1b]2;{title}\x1b\\")?;
+                    last_title = title;
+                }
             }
             for text in app.clipboard.drain(..) {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(text);

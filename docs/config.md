@@ -13,6 +13,7 @@ sidebar_width = 30
 collapse_idle_after = 3600
 notifications = true
 mouse = true
+set_title = true
 project_dirs = ["~/dev", "~/docs"]
 theme = "terminal"
 
@@ -60,6 +61,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `collapse_idle_after` | `3600` | seconds of no activity before an idle session goes into "N more..." |
 | `notifications` | `true` | send desktop notifications with `notify-send`, from the IDE or, with no IDE open, from the runner |
 | `mouse` | `true` | use the mouse in the IDE |
+| `set_title` | `true` | set the title of the terminal window or tab; see [Terminal title](ide.md#terminal-title) |
 | `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
 | `theme` | `"terminal"` | the colors of the IDE; see [Themes](#themes) |
 

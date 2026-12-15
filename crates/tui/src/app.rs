@@ -149,6 +149,26 @@ impl App {
         self.attached.and_then(|id| self.sessions.get(&id))
     }
 
+    /// Title for the outer terminal: waiting count and the title of the active pane
+    pub fn title(&self) -> String {
+        let waiting = self.sessions.values().filter(|s| s.status.is_waiting()).count();
+        let mut t = String::from("roboport");
+        if waiting > 0 {
+            t.push_str(&format!(" ({waiting} waiting)"));
+        }
+        let pane = self.session().and_then(|s| s.active_tab()).and_then(|tab| {
+            tab.panes.iter().find(|p| p.id == tab.active_pane).and_then(|p| roboport_proto::title_topic(&p.title))
+        });
+        if let Some(topic) = pane {
+            let topic = clean_title(topic);
+            if !topic.is_empty() {
+                t.push_str(" - ");
+                t.push_str(&topic);
+            }
+        }
+        t
+    }
+
     pub fn active_pane(&self) -> Option<PaneId> {
         self.session()?.active_tab().map(|t| t.active_pane)
     }
@@ -1104,6 +1124,19 @@ pub struct Areas {
 }
 
 /// The text lines of an approval band: title, the runner lines, the key hint
+/// A pane title is safe for an OSC sequence: no control characters, at most 60 characters
+fn clean_title(s: &str) -> String {
+    const MAX: usize = 60;
+    let s: String = s.chars().filter(|c| !c.is_control()).collect();
+    let s = s.trim();
+    if s.chars().count() <= MAX {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(MAX - 3).collect();
+    out.push_str("...");
+    out
+}
+
 pub fn approval_text(a: &ApprovalInfo) -> Vec<(bool, String)> {
     let mut v = vec![(false, a.title.clone())];
     v.extend(a.lines.iter().map(|l| (l.wider, l.text.clone())));
@@ -1239,6 +1272,55 @@ mod tests {
         assert_eq!(sent(&mut rx), [want(SplitDir::Horizontal, -1), want(SplitDir::Vertical, 1)]);
         app.on_event(key(CK::Esc));
         assert!(!app.prefix_pending);
+    }
+
+    fn titled(statuses: &[AgentStatus], pane_title: &str) -> App {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        for (i, st) in statuses.iter().enumerate() {
+            let id = i as u64 + 1;
+            let pane = PaneInfo { id: 10 + id, title: pane_title.into(), status: *st, exit_code: None };
+            let tab = TabInfo {
+                id,
+                name: "1".into(),
+                layout: Layout::Pane(10 + id),
+                active_pane: 10 + id,
+                zoomed: None,
+                panes: vec![pane],
+            };
+            app.sessions.insert(id, SessionInfo { id, status: *st, tabs: vec![tab], ..Default::default() });
+        }
+        app
+    }
+
+    #[test]
+    fn title_has_waiting_count_and_pane_title() {
+        use AgentStatus::*;
+        let mut app = titled(&[], "");
+        assert_eq!(app.title(), "roboport");
+        let mut app1 = titled(&[Idle], "fix the bug");
+        app1.attached = Some(1);
+        assert_eq!(app1.title(), "roboport - fix the bug");
+        // A busy glyph is not part of the topic
+        let mut busy = titled(&[Working], "\u{2810} fix the bug");
+        busy.attached = Some(1);
+        assert_eq!(busy.title(), "roboport - fix the bug");
+        // All 4 waiting statuses count
+        app = titled(&[Waiting, Question, Plan, Permission, Idle], "x");
+        assert_eq!(app.title(), "roboport (4 waiting)");
+        app.attached = Some(2);
+        assert_eq!(app.title(), "roboport (4 waiting) - x");
+        // No topic
+        let mut plain = titled(&[Idle], "Claude Code");
+        plain.attached = Some(1);
+        assert_eq!(plain.title(), "roboport");
+    }
+
+    #[test]
+    fn pane_title_cannot_break_the_osc_sequence() {
+        assert_eq!(clean_title("a\x1b\\b\x07c\nd"), "a\\bcd");
+        assert_eq!(clean_title(&"x".repeat(80)), format!("{}...", "x".repeat(57)));
+        assert_eq!(clean_title(&"x".repeat(60)), "x".repeat(60));
     }
 
     #[test]
