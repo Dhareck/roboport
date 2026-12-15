@@ -28,6 +28,7 @@ flowchart LR
 
 ## For developers
 - [Architecture](architecture.md): crates, protocol, data flow, and how to test
+- [Roadmap](roadmap.md): what is done, what is next, and what is planned for later
 
 ## Words used in these documents
 - _Session_: one task, for example one agent; a session has one or more tabs
