@@ -115,7 +115,7 @@ sequenceDiagram
 - **The agent config**: copies of the files in the `sync` list (see below)
 - **Claude login**: the token from `roboport secret set claude`, as the variable `CLAUDE_CODE_OAUTH_TOKEN`
 - **GitHub**: a fake token; the proxy swaps the fake token for your real token on allowed requests
-- **`roboport-agent`**: a program that lets the agent start helper sessions; see [Agent API](agent-api.md)
+- `roboport-agent`: a program that lets the agent start helper sessions; see [Agent API](agent-api.md)
 
 ## Get the work back
 Tell the agent to commit its work.
@@ -235,7 +235,9 @@ su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 - The script runs as root, one time, when roboport builds the image
 - The script has network access; the agent never runs at that time
 - A change to `setup` or `base_image` makes roboport build a new image on the next start
-- roboport keeps the newest image in `~/.local/share/roboport/images/`, and removes older images that no VM start used in the last 24 hours. Sessions that run continue to work, because each session has its own copy of the disk
+- roboport keeps the newest image in `~/.local/share/roboport/images/`
+- roboport removes older images that no VM start used in the last 24 hours
+- Sessions that run continue to work, because each session has its own copy of the disk
 
 ## Limits
 - The agent can read its own Claude token, and can send the token to the allowed domains; keep the allowlist small

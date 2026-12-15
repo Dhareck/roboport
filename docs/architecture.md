@@ -43,11 +43,11 @@ flowchart LR
 - A frame is a 4-byte little-endian length, then a `postcard` payload; the limit is 16 MiB
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
 - `HostToGuest` and `GuestToHost` in `crates/proto/src/guest.rs` are the VM protocol
-- `AgentRequest` and `AgentReply` in `crates/proto/src/agent.rs` are the agent API; they travel as bytes inside `GuestToHost::Agent` and `HostToGuest::AgentReply`
+- `AgentRequest` and `AgentReply` in `crates/proto/src/agent.rs` are the agent API; they travel as bytes in `GuestToHost::Agent` and `HostToGuest::AgentReply`
 - The first client message must be `Hello`; the runner answers with its version, the profile and the number of sessions
 - `ServerMsg::Hello`, `ServerMsg::Error` and `ClientMsg::Hello` must stay the first variants with the same fields
   - A client reads the answer to `Hello` from a runner of any version, and shows the user what to do on a version mismatch
-  - A test in `crates/proto/src/lib.rs` checks this
+  - A test in `crates/proto/src/lib.rs` checks the variant order
 - `PROTOCOL_VERSION` changes when the messages change
 
 ## The runner
@@ -102,7 +102,7 @@ sequenceDiagram
 6. Empty list: `create_inner` starts the helper; else the runner sends `ServerMsg::Approval` to subscribed owner clients and waits for `ClientMsg::Approve`
 7. The runner sends `HostToGuest::AgentReply`; the guest agent writes the bytes back to `roboport-agent`
 
-- Each DevVM session has its own `Access` (network, secrets, GitHub); `start_vm` puts it into the VM config
+- Each DevVM session has its own `Access` (network, secrets, GitHub); `start_vm` puts the `Access` into the VM config
 - The IDE draws the approval band in `Areas::approval`, below all other areas; see `crates/tui/src/app.rs`
 
 ## Repo copy and fetch

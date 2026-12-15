@@ -135,7 +135,7 @@ A helper session that an agent starts with the [agent API](agent-api.md) shows u
 
 - A folded parent shows the number of hidden helper sessions after its name, for example `fix-login +2`
 - A tree goes into the "N more..." line only if all sessions in the tree are idle
-- If you kill a parent session, the kill dialog shows how many helper sessions it has
+- If you kill a parent session, the kill dialog shows how many helper sessions the parent has
   - `y` kills only this session; the helper sessions move to the top level of the project
   - `a` kills this session and all its helper sessions
   - Any other key cancels
@@ -206,16 +206,16 @@ The IDE sets the title of the terminal window or tab, if `set_title` is on.
 - The title is `roboport`, then the number of waiting sessions in brackets, then the title of the active pane
 - Example: `roboport (2 waiting) - fix the login bug`
 - The title changes when a session starts or stops to wait, or when the pane title changes
-- When you close the IDE, the terminal gets its old title back
+- After you close the IDE, the terminal gets its old title back
 - roboport removes control characters from the pane title and cuts the title at 60 characters
-- The title shows in the IDE only; `roboport attach` does not set it
+- The title shows in the IDE only; `roboport attach` does not set the title
 
 Some terminals do not restore the old title.
 
 ## Approvals
 An agent in a DevVM can ask for a helper session with more access than its own (see [Agent API](agent-api.md)).
 Then the IDE shows the approval band at the bottom of the screen:
-- The band is outside all panes, so no program can draw it or change its text
+- The band is separate from all panes, so only the IDE can draw the band or change its text
 - Lines that start with `+` show the access that the asking session does not have
 - All other parts of the screen are dim, and all keys go to the band
 - `y` approves; `n` or `Esc` denies; the keys work 1 second after the band shows

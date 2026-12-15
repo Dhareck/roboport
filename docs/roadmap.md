@@ -1,6 +1,6 @@
 # Roadmap
 This page shows where roboport is going.
-The open issues on GitHub hold the details of each item.
+The open issues on GitHub hold the details of each planned change.
 The order of the later phases can change.
 
 ```mermaid
@@ -14,7 +14,7 @@ flowchart LR
 ## Aim
 - Run many coding agents at the same time
 - See at once which agent needs you
-- Keep the agents away from your files and secrets when you want that
+- Keep the agents away from your files and secrets if you want that
 
 ## Phase 0: Foundation (done)
 - The runner, the protocol and the terminal emulation
@@ -32,11 +32,11 @@ Done:
 - Resize panes with the keyboard
 - Terminal title with the number of waiting sessions and the pane title
 - A clear message and a one-key replacement for a runner with another protocol version
-- A question about helper sessions when a parent session is killed
+- A question about helper sessions if you kill a parent session
 - Shell completions for the CLI
+- All documents pass the style checks
 
 Open:
-- Fix the ASD-STE100 findings in the documents
 - Test the agent API limits in a real DevVM
 - Check a real `git push` from a DevVM
 
@@ -46,7 +46,9 @@ Gate for the release: the DevVM checks pass in a real VM.
 Aim: an update or a restart does not lose work, and DevVM use feels safe.
 
 - Sessions come back after a runner restart
-- A done state and an archive for sessions; this shares the saved session record with the item above, so do both together
+- A done state and an archive for sessions
+  - The archive and the restart of sessions use the same saved session record
+  - Build them together
 - Review a DevVM branch before `fetch`
 - Settings for each project for DevVM sessions
 - Search in the pane scrollback
@@ -54,7 +56,7 @@ Aim: an update or a restart does not lose work, and DevVM use feels safe.
 
 ## Phase 3: Reach (v2)
 Aim: roboport is useful on more than one machine.
-The order of these items can change.
+The order of the points below can change.
 
 - Remote runner over SSH; the remote profile and `runner stdio` are the base
 - A read-only view of the agent's files in a DevVM
@@ -64,7 +66,7 @@ The order of these items can change.
 Aim: more ways to reach the same runner.
 
 - A libghostty-vt backend, if the present terminal emulation limits the user
-- A web UI; it needs a stable protocol and a clear way to sign in first
+- A web UI; the web UI needs a stable protocol and a clear way to sign in first
 
 ## Work in all phases
 ### Protocol
@@ -81,10 +83,10 @@ Aim: more ways to reach the same runner.
 - Move them into CI when a runner with KVM is available
 
 ### Documents
-- Write for ASD-STE100 and add a diagram when it helps the reader
+- Write in simple technical English, and add a diagram if a diagram helps the reader
 - Keep one note for each release
 
 ## Risks
-- The protocol changes often, and each change needs a restart of the runner; restart of sessions after a runner restart lowers this cost
-- DevVM depends on rootless podman and vsock, so it is the hardest part to test
+- The protocol changes often, and each change needs a restart of the runner; saved sessions lower the cost of that restart
+- DevVM depends on rootless podman and vsock, so DevVM is the hardest part to test
 - Remote and web access raise the cost of a security mistake
