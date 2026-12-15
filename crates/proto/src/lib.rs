@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -143,6 +143,8 @@ pub struct TabInfo {
     pub name: String,
     pub layout: Layout,
     pub active_pane: PaneId,
+    /// The pane that fills the tab, when zoomed
+    pub zoomed: Option<PaneId>,
     pub panes: Vec<PaneInfo>,
 }
 
@@ -230,6 +232,8 @@ pub enum ClientMsg {
     },
     ClosePane(PaneId),
     FocusPane(PaneId),
+    /// Zoom the pane to the full tab, or restore the layout when it is zoomed already
+    ToggleZoom(PaneId),
     /// Scrollback in lines, positive goes up into history
     Scroll {
         pane: PaneId,

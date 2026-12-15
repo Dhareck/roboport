@@ -182,6 +182,7 @@ impl Conn {
             ClientMsg::Split { pane, dir, command } => r.split(p, pane, dir, command)?,
             ClientMsg::ClosePane(pane) => r.close_pane(p, pane)?,
             ClientMsg::FocusPane(pane) => r.focus_pane(p, pane)?,
+            ClientMsg::ToggleZoom(pane) => r.toggle_zoom(p, pane)?,
             ClientMsg::Scroll { pane, delta } => r.scroll(p, pane, delta)?,
             ClientMsg::OuterColors(c) => {
                 if p == Profile::Owner {

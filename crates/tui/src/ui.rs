@@ -279,11 +279,11 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
             let title = t.panes.iter().find(|p| p.id == t.active_pane).map(|p| p.title.as_str()).unwrap_or("");
             let status = t.panes.iter().map(|p| p.status).max().unwrap_or_default();
             let exit = t.panes.iter().find_map(|p| p.exit_code);
-            (roboport_proto::title_topic(title).unwrap_or(title).to_owned(), status, exit)
+            (roboport_proto::title_topic(title).unwrap_or(title).to_owned(), status, exit, t.zoomed.is_some())
         })
         .collect();
     let active = s.active_tab;
-    for (i, (title, status, exit)) in tabs.into_iter().enumerate() {
+    for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
         let style = if i == active {
             Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
         } else {
@@ -293,7 +293,8 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         if i == active {
             glyph.style = glyph.style.bg(th().accent);
         }
-        let label = format!(" {} {} ", i + 1, truncate(&title, 20));
+        let mark = if zoomed { "[z] " } else { "" };
+        let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
         hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
         x += w;
@@ -320,7 +321,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let Some(tab) = s.active_tab() else { return };
     let base = roboport_core::Rect::new(0, 0, area.width, area.height);
-    let rects = layout::rects(&tab.layout, base);
+    let rects = layout::visible_rects(&tab.layout, tab.zoomed, base);
     let to_screen = |r: roboport_core::Rect| Rect::new(area.x + r.x, area.y + r.y, r.w, r.h);
     let active = tab.active_pane;
     let active_rect = rects.iter().find(|(id, _)| *id == active).map(|(_, r)| to_screen(*r));
@@ -349,7 +350,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     // Separators, highlighted next to the active pane
-    for sep in layout::separators(&tab.layout, base) {
+    for sep in layout::visible_separators(&tab.layout, tab.zoomed, base) {
         for i in 0..sep.len {
             let (x, y) = if sep.vertical { (sep.x, sep.y + i) } else { (sep.x + i, sep.y) };
             let (x, y) = (area.x + x, area.y + y);

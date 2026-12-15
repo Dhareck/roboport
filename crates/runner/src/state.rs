@@ -126,6 +126,7 @@ struct Tab {
     name: String,
     layout: Layout,
     active_pane: PaneId,
+    zoomed: Option<PaneId>,
 }
 
 struct Session {
@@ -545,12 +546,14 @@ impl Runner {
         };
         let session = st.sessions.get_mut(&sid).unwrap();
         let tab = session.tabs.remove(tab_idx);
+        let zoomed = tab.zoomed.filter(|z| *z != pane_id);
         match layout::remove(tab.layout, pane_id) {
             Some(new_layout) => {
                 let active = if tab.active_pane == pane_id { layout::panes(&new_layout)[0] } else { tab.active_pane };
-                session
-                    .tabs
-                    .insert(tab_idx, Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active });
+                session.tabs.insert(
+                    tab_idx,
+                    Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active, zoomed },
+                );
             }
             None => {
                 // Tabs after the removed one move one place to the left
@@ -662,6 +665,7 @@ impl Runner {
                 name: t.name.clone(),
                 layout: t.layout.clone(),
                 active_pane: t.active_pane,
+                zoomed: t.zoomed,
                 panes,
             });
         }
@@ -790,7 +794,13 @@ impl Runner {
                 cwd,
                 isolation: req.isolation,
                 harness,
-                tabs: vec![Tab { id: tid, name: "1".into(), layout: Layout::Pane(pid), active_pane: pid }],
+                tabs: vec![Tab {
+                    id: tid,
+                    name: "1".into(),
+                    layout: Layout::Pane(pid),
+                    active_pane: pid,
+                    zoomed: None,
+                }],
                 active_tab: 0,
                 created_at: now(),
                 size_owner: None,
@@ -853,7 +863,7 @@ impl Runner {
         st.panes.insert(pid, pane);
         let Some(s) = st.sessions.get_mut(&sid) else { bail!("session is gone") };
         let n = s.tabs.len() + 1;
-        s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid });
+        s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid, zoomed: None });
         s.active_tab = s.tabs.len() - 1;
         drop(st);
         self.emit(RunnerEvent::Session(sid));
@@ -888,6 +898,8 @@ impl Runner {
         let tab = &mut st.sessions.get_mut(&sid2).unwrap().tabs[tab_idx];
         layout::split(&mut tab.layout, target, dir, pid);
         tab.active_pane = pid;
+        // The new pane must be visible
+        tab.zoomed = None;
         drop(st);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
@@ -919,7 +931,24 @@ impl Runner {
         self.check_session(&st, profile, sid)?;
         let s = st.sessions.get_mut(&sid).unwrap();
         s.active_tab = tab_idx;
-        s.tabs[tab_idx].active_pane = pane;
+        let tab = &mut s.tabs[tab_idx];
+        tab.active_pane = pane;
+        // Another pane takes the zoom, so the focused pane stays visible
+        if tab.zoomed.is_some() {
+            tab.zoomed = Some(pane);
+        }
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn toggle_zoom(&self, profile: Profile, pane: PaneId) -> Result<()> {
+        let mut st = self.state();
+        let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
+        self.check_session(&st, profile, sid)?;
+        let tab = &mut st.sessions.get_mut(&sid).unwrap().tabs[tab_idx];
+        tab.zoomed = if tab.zoomed.is_some() { None } else { Some(pane) };
         drop(st);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
@@ -1200,7 +1229,7 @@ impl Runner {
         let owner = s.size_owner == Some(view.conn);
         let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);
         let mut out = Vec::new();
-        for (id, rect) in layout::rects(&tab.layout, area) {
+        for (id, rect) in layout::visible_rects(&tab.layout, tab.zoomed, area) {
             let Some(pane) = st.panes.get(&id) else {
                 continue;
             };
@@ -1242,7 +1271,8 @@ impl Runner {
             out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset });
         }
         // Forget panes that are no longer visible so they redraw fully when shown again
-        let visible = layout::panes(&tab.layout);
+        let visible: Vec<PaneId> =
+            layout::visible_rects(&tab.layout, tab.zoomed, area).into_iter().map(|(id, _)| id).collect();
         view.seen.retain(|id, _| visible.contains(id));
         Some(out)
     }
