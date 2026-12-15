@@ -175,7 +175,8 @@ impl App {
             main.width -= w + 1;
         }
         let mut tabbar = None;
-        if self.session().is_some_and(|s| s.tabs.len() > 1) && main.height > 2 {
+        let zoomed = |s: &SessionInfo| s.active_tab().is_some_and(|t| t.zoomed.is_some());
+        if self.session().is_some_and(|s| s.tabs.len() > 1 || zoomed(s)) && main.height > 2 {
             tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
             main.y += 1;
             main.height -= 1;
@@ -670,7 +671,7 @@ impl App {
             return Effect::None;
         };
         let area = roboport_core::Rect::new(0, 0, self.viewport.cols, self.viewport.rows);
-        let rects = layout::rects(&tab.layout, area);
+        let rects = layout::visible_rects(&tab.layout, tab.zoomed, area);
         match layout::neighbor(&rects, tab.active_pane, dir) {
             Some(p) => self.focus_pane(p),
             None if dir == Direction::Left && self.sidebar_visible => self.focus = Focus::Sidebar,
@@ -716,6 +717,7 @@ impl App {
             ("v", "split right"),
             ("s", "split down"),
             ("x", "close pane"),
+            ("z", "zoom pane"),
             ("h/j/k/l", "focus pane"),
             ("[ / ]", "prev/next tab"),
             ("n / p", "next/prev session"),
@@ -767,6 +769,11 @@ impl App {
             CK::Char('x') => {
                 if let Some(p) = pane {
                     self.send(ClientMsg::ClosePane(p));
+                }
+            }
+            CK::Char('z') => {
+                if let Some(p) = pane {
+                    self.send(ClientMsg::ToggleZoom(p));
                 }
             }
             CK::Char('g') => match self.session() {

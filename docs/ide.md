@@ -84,6 +84,7 @@ flowchart LR
 | `v` or `%` | split the pane to the right |
 | `s` or `-` | split the pane down |
 | `x` | close the pane |
+| `z` | zoom the pane to the full tab, or restore the layout (the tab bar shows `[z]`) |
 | `h` `j` `k` `l` | move to the pane on the left, below, above, right |
 | `[` and `]` | go to the previous or next tab |
 | `1` to `9` | go to tab 1 to 9 |

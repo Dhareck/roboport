@@ -190,3 +190,37 @@ async fn closing_an_earlier_tab_keeps_the_active_tab() {
     assert_eq!(info.tabs[info.active_tab].id, active);
     runner.shutdown();
 }
+
+#[tokio::test]
+async fn zoom_resizes_the_pane_and_restores_it() {
+    let runner = Runner::new(Config::default());
+    let mut c = connect(&runner, Profile::Owner).await;
+    let script = "trap 'stty size' WINCH; sleep 0.3; stty size; while :; do sleep 0.05; done";
+    let id = c
+        .request(&create(script, Isolation::Naked), |m| match m {
+            ServerMsg::Created(id) => Some(id),
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let pane = runner.session_info(Profile::Owner, id).unwrap().tabs[0].active_pane;
+    runner.split(Profile::Owner, pane, SplitDir::Horizontal, Some(argv("sleep 5"))).unwrap();
+    // The split makes the new pane active, so focus the first pane again
+    runner.focus_pane(Profile::Owner, pane).unwrap();
+    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(41, 8) }).await.unwrap();
+    let sizes = |s: &[String]| s.iter().filter(|l| l.starts_with("8 ")).cloned().collect::<Vec<_>>();
+    let screen = screen_until(&mut c, |s| sizes(s) == ["8 20"]).await;
+    assert_eq!(sizes(&screen), ["8 20"], "screen: {screen:?}");
+
+    c.send(&ClientMsg::ToggleZoom(pane)).await.unwrap();
+    let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 41")).await;
+    assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 41"), "screen: {screen:?}");
+    let tab = &runner.session_info(Profile::Owner, id).unwrap().tabs[0];
+    assert_eq!(tab.zoomed, Some(pane));
+
+    c.send(&ClientMsg::ToggleZoom(pane)).await.unwrap();
+    let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 20") && sizes(s).len() == 3).await;
+    assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 20"), "screen: {screen:?}");
+    assert_eq!(runner.session_info(Profile::Owner, id).unwrap().tabs[0].zoomed, None);
+    runner.shutdown();
+}

@@ -82,6 +82,22 @@ pub fn rects(layout: &Layout, area: Rect) -> Vec<(PaneId, Rect)> {
     out
 }
 
+/// Rectangles of the visible panes. A zoomed pane fills the area alone
+pub fn visible_rects(layout: &Layout, zoomed: Option<PaneId>, area: Rect) -> Vec<(PaneId, Rect)> {
+    match zoomed {
+        Some(id) if panes(layout).contains(&id) => vec![(id, area)],
+        _ => rects(layout, area),
+    }
+}
+
+/// Separators of the visible layout. A zoomed tab has none
+pub fn visible_separators(layout: &Layout, zoomed: Option<PaneId>, area: Rect) -> Vec<Separator> {
+    match zoomed {
+        Some(id) if panes(layout).contains(&id) => Vec::new(),
+        _ => separators(layout, area),
+    }
+}
+
 pub fn separators(layout: &Layout, area: Rect) -> Vec<Separator> {
     let mut out = Vec::new();
     collect_seps(layout, area, &mut out);
@@ -203,6 +219,19 @@ mod tests {
         let l = remove(l, 1).unwrap();
         assert_eq!(l, Layout::Pane(3));
         assert_eq!(remove(l, 3), None);
+    }
+
+    #[test]
+    fn zoomed_pane_fills_area() {
+        let mut l = Layout::Pane(1);
+        split(&mut l, 1, SplitDir::Horizontal, 2);
+        let area = Rect::new(0, 0, 81, 25);
+        assert_eq!(visible_rects(&l, Some(2), area), vec![(2, area)]);
+        assert!(visible_separators(&l, Some(2), area).is_empty());
+        assert_eq!(visible_rects(&l, None, area), rects(&l, area));
+        // A zoom on a pane that is not in the layout is ignored
+        assert_eq!(visible_rects(&l, Some(9), area), rects(&l, area));
+        assert_eq!(visible_separators(&l, Some(9), area).len(), 1);
     }
 
     #[test]
