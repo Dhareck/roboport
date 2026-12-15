@@ -32,7 +32,17 @@ pub struct OscScanner {
 
 impl OscScanner {
     pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscEvent>) {
-        for &b in bytes {
+        let mut i = 0;
+        while i < bytes.len() {
+            // Most output holds no escape at all: skip to the next one
+            if matches!(self.state, State::Ground) {
+                match bytes[i..].iter().position(|&b| b == 0x1b) {
+                    Some(n) => i += n,
+                    None => return,
+                }
+            }
+            let b = bytes[i];
+            i += 1;
             self.state = match std::mem::take(&mut self.state) {
                 State::Ground => {
                     if b == 0x1b {

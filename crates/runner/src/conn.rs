@@ -127,8 +127,8 @@ async fn local_stream(exe: &Path) -> Result<UnixStream> {
         return Ok(s);
     }
     spawn_daemon(exe)?;
-    for _ in 0..250 {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    for _ in 0..1000 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
         if let Some(s) = try_connect_local().await {
             return Ok(s);
         }

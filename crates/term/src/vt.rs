@@ -29,6 +29,14 @@ pub trait Vt: Send {
     fn size(&self) -> Size;
     /// One row of the current view
     fn line(&self, row: u16) -> Vec<Cell>;
+    /// Hash of one row: equal rows give equal hashes, without building the cells
+    fn line_hash(&self, row: u16) -> u64 {
+        let mut h = FastHash::default();
+        for c in self.line(row) {
+            h.cell(&c);
+        }
+        h.0
+    }
     fn cursor(&self) -> Cursor;
     fn modes(&self) -> Modes;
     /// Positive goes up into history
@@ -232,6 +240,34 @@ impl Vt for AlacrittyVt {
         out
     }
 
+    fn line_hash(&self, row: u16) -> u64 {
+        let grid = self.term.grid();
+        let line = Line(row as i32 - grid.display_offset() as i32);
+        let r = &grid[line];
+        let mut h = FastHash::default();
+        for x in 0..self.term.columns() {
+            let c = &r[Column(x)];
+            h.cell(&Cell {
+                ch: if c.c == '\t' { ' ' } else { c.c },
+                extra: None,
+                fg: map_color(c.fg),
+                bg: map_color(c.bg),
+                flags: map_flags(c.flags),
+                link: None,
+            });
+            if let Some(z) = c.zerowidth() {
+                h.word(1 + z.len() as u64);
+                for &ch in z {
+                    h.word(ch as u64);
+                }
+            }
+            if let Some(link) = c.hyperlink().and_then(|l| safe_link(l.uri())) {
+                h.bytes(link.as_bytes());
+            }
+        }
+        h.0
+    }
+
     fn cursor(&self) -> Cursor {
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
@@ -281,6 +317,47 @@ impl Vt for AlacrittyVt {
 }
 
 /// A link from a program goes to the real terminal, so keep only plain web and mail links
+/// Cheap multiply-rotate hash, for change detection only
+#[derive(Default)]
+struct FastHash(u64);
+
+impl FastHash {
+    #[inline]
+    fn word(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn bytes(&mut self, b: &[u8]) {
+        self.word(b.len() as u64);
+        for chunk in b.chunks(8) {
+            let mut w = [0u8; 8];
+            w[..chunk.len()].copy_from_slice(chunk);
+            self.word(u64::from_le_bytes(w));
+        }
+    }
+
+    fn color(c: Color) -> u64 {
+        match c {
+            Color::Default => 0,
+            Color::Indexed(i) => 1 << 32 | i as u64,
+            Color::Rgb(Rgb { r, g, b }) => 2 << 32 | (r as u64) << 16 | (g as u64) << 8 | b as u64,
+        }
+    }
+
+    #[inline]
+    fn cell(&mut self, c: &Cell) {
+        self.word(c.ch as u64 | (c.flags as u64) << 32);
+        self.word(Self::color(c.fg));
+        self.word(Self::color(c.bg));
+        if let Some(e) = &c.extra {
+            self.bytes(e.as_bytes());
+        }
+        if let Some(l) = &c.link {
+            self.bytes(l.as_bytes());
+        }
+    }
+}
+
 fn safe_link(uri: &str) -> Option<String> {
     let lower = uri.to_ascii_lowercase();
     let scheme_ok = ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s));
@@ -374,5 +451,19 @@ mod tests {
         assert_eq!(text(&v, 0), "line3");
         v.scroll_to_bottom();
         assert_eq!(v.display_offset(), 0);
+    }
+
+    #[test]
+    fn line_hash_tracks_every_cell_field() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"abc\r\nabc\r\nabc\x1b[31m\r\n\x1b[1mabc\r\n\x1b[0mabe\r\n", &mut ev);
+        let h: Vec<u64> = (0..5).map(|r| v.line_hash(r)).collect();
+        assert_eq!(h[0], h[1]);
+        assert_ne!(h[0], h[3]);
+        assert_ne!(h[0], h[4]);
+        let before = v.line_hash(0);
+        v.feed(b"\x1b[1;1H\x1b[44mabc", &mut ev);
+        assert_ne!(before, v.line_hash(0));
     }
 }

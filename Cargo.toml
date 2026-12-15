@@ -14,3 +14,8 @@ roboport-term = { path = "crates/term" }
 roboport-runner = { path = "crates/runner" }
 roboport-tui = { path = "crates/tui" }
 roboport-devvm = { path = "crates/devvm" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

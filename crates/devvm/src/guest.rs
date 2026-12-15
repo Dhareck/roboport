@@ -53,7 +53,7 @@ pub async fn connect(socket: &Path, timeout: Duration) -> Result<(GuestReader, G
             Err(e) if tokio::time::Instant::now() >= deadline => {
                 return Err(e).context("guest agent did not answer");
             }
-            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
         }
     }
 }

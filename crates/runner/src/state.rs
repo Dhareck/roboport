@@ -239,12 +239,6 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn hash_line(cells: &[Cell]) -> u64 {
-    let mut h = DefaultHasher::new();
-    cells.hash(&mut h);
-    h.finish()
-}
-
 fn short_name(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().take(5).collect();
     let mut name = words.join(" ");
@@ -1229,11 +1223,10 @@ impl Runner {
             seen.hashes.resize(size.rows as usize, 0);
             let mut lines = Vec::new();
             for row in 0..size.rows {
-                let cells = vt.line(row);
-                let h = hash_line(&cells);
+                let h = vt.line_hash(row);
                 if seen.hashes[row as usize] != h || seen.size != size {
                     seen.hashes[row as usize] = h;
-                    lines.push((row, cells));
+                    lines.push((row, vt.line(row)));
                 }
             }
             let cursor = vt.cursor();
