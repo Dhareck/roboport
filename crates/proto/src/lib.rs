@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -234,6 +234,12 @@ pub enum ClientMsg {
     FocusPane(PaneId),
     /// Zoom the pane to the full tab, or restore the layout when it is zoomed already
     ToggleZoom(PaneId),
+    /// Move the nearest split line of the pane on this axis by `cells`; negative goes left or up
+    ResizePane {
+        pane: PaneId,
+        dir: SplitDir,
+        cells: i16,
+    },
     /// Scrollback in lines, positive goes up into history
     Scroll {
         pane: PaneId,

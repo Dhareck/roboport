@@ -143,6 +143,8 @@ struct Session {
     created_at: u64,
     /// Connection whose viewport decides pane sizes
     size_owner: Option<u64>,
+    /// Pane area of the size owner
+    viewport: Size,
     vm: Option<Arc<VmHandle>>,
     /// What the VM can reach and use; DevVM sessions only
     access: Option<Access>,
@@ -804,6 +806,7 @@ impl Runner {
                 active_tab: 0,
                 created_at: now(),
                 size_owner: None,
+                viewport: Size::default(),
                 vm,
                 access,
                 parent,
@@ -949,6 +952,25 @@ impl Runner {
         self.check_session(&st, profile, sid)?;
         let tab = &mut st.sessions.get_mut(&sid).unwrap().tabs[tab_idx];
         tab.zoomed = if tab.zoomed.is_some() { None } else { Some(pane) };
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn resize_pane(&self, profile: Profile, pane: PaneId, dir: SplitDir, cells: i16) -> Result<()> {
+        let mut st = self.state();
+        let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
+        self.check_session(&st, profile, sid)?;
+        let s = st.sessions.get_mut(&sid).unwrap();
+        let area = Rect::new(0, 0, s.viewport.cols, s.viewport.rows);
+        let tab = &mut s.tabs[tab_idx];
+        if tab.zoomed.is_some() {
+            bail!("unzoom the pane first");
+        }
+        if !layout::resize(&mut tab.layout, pane, dir, cells, area) {
+            bail!("no split line to move");
+        }
         drop(st);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
@@ -1215,7 +1237,9 @@ impl Runner {
     pub fn attach(&self, profile: Profile, view: &View) -> Result<()> {
         let mut st = self.state();
         self.check_session(&st, profile, view.session)?;
-        st.sessions.get_mut(&view.session).unwrap().size_owner = Some(view.conn);
+        let s = st.sessions.get_mut(&view.session).unwrap();
+        s.size_owner = Some(view.conn);
+        s.viewport = view.viewport;
         drop(st);
         self.bump();
         Ok(())

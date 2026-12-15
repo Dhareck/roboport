@@ -719,6 +719,7 @@ impl App {
             ("x", "close pane"),
             ("z", "zoom pane"),
             ("h/j/k/l", "focus pane"),
+            ("H/J/K/L", "resize pane (repeats)"),
             ("[ / ]", "prev/next tab"),
             ("n / p", "next/prev session"),
             ("f", "find session"),
@@ -770,6 +771,19 @@ impl App {
                 if let Some(p) = pane {
                     self.send(ClientMsg::ClosePane(p));
                 }
+            }
+            CK::Char(c @ ('H' | 'J' | 'K' | 'L')) => {
+                let (dir, cells) = match c {
+                    'H' => (SplitDir::Horizontal, -1),
+                    'L' => (SplitDir::Horizontal, 1),
+                    'K' => (SplitDir::Vertical, -1),
+                    _ => (SplitDir::Vertical, 1),
+                };
+                if let Some(p) = pane {
+                    self.send(ClientMsg::ResizePane { pane: p, dir, cells });
+                }
+                // The menu stays open, so the key repeats
+                self.prefix_pending = true;
             }
             CK::Char('z') => {
                 if let Some(p) = pane {
@@ -1199,6 +1213,32 @@ mod tests {
         app.on_event(key(CK::Char('y')));
         assert!(app.approvals.is_empty());
         assert!(sent(&mut rx).contains(&ClientMsg::Approve { id: 7, allow: true }));
+    }
+
+    #[test]
+    fn resize_keys_repeat_while_the_menu_is_open() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        let tab = TabInfo {
+            id: 1,
+            name: "1".into(),
+            layout: Layout::Pane(5),
+            active_pane: 5,
+            zoomed: None,
+            panes: Vec::new(),
+        };
+        app.sessions.insert(1, SessionInfo { id: 1, tabs: vec![tab], ..Default::default() });
+        app.attached = Some(1);
+        app.prefix_pending = true;
+        let shift = |c| Event::Key(CKE::new(CK::Char(c), CM::SHIFT));
+        app.on_event(shift('H'));
+        assert!(app.prefix_pending);
+        app.on_event(shift('J'));
+        assert!(app.prefix_pending);
+        let want = |dir, cells| ClientMsg::ResizePane { pane: 5, dir, cells };
+        assert_eq!(sent(&mut rx), [want(SplitDir::Horizontal, -1), want(SplitDir::Vertical, 1)]);
+        app.on_event(key(CK::Esc));
+        assert!(!app.prefix_pending);
     }
 
     #[test]

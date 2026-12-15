@@ -86,6 +86,7 @@ flowchart LR
 | `x` | close the pane |
 | `z` | zoom the pane to the full tab, or restore the layout (the tab bar shows `[z]`) |
 | `h` `j` `k` `l` | move to the pane on the left, below, above, right |
+| `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `Esc` ends it |
 | `[` and `]` | go to the previous or next tab |
 | `1` to `9` | go to tab 1 to 9 |
 | `n` and `p` | go to the next or previous session |

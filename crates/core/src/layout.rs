@@ -122,6 +122,37 @@ fn walk(layout: &Layout, area: Rect, f: &mut impl FnMut(&Layout, Rect)) {
     }
 }
 
+/// Move the nearest split line of `target` on axis `dir` by `cells`; negative goes left or up
+pub fn resize(layout: &mut Layout, target: PaneId, dir: SplitDir, cells: i16, area: Rect) -> bool {
+    let Layout::Split { dir: d, ratio, first, second } = layout else {
+        return false;
+    };
+    let (a, b, _) = split_area(*d, *ratio, area);
+    let done = if panes(first).contains(&target) {
+        resize(first, target, dir, cells, a)
+    } else if panes(second).contains(&target) {
+        resize(second, target, dir, cells, b)
+    } else {
+        return false;
+    };
+    if done {
+        return true;
+    }
+    if *d != dir {
+        return false;
+    }
+    let avail = match dir {
+        SplitDir::Horizontal => area.w.saturating_sub(1),
+        SplitDir::Vertical => area.h.saturating_sub(1),
+    } as i32;
+    if avail < 2 {
+        return false;
+    }
+    let want = (share(avail as u16, *ratio) as i32 + cells as i32).clamp(1, avail - 1);
+    *ratio = ((want * 1000 + avail - 1) / avail).clamp(1, 999) as u16;
+    true
+}
+
 pub fn panes(layout: &Layout) -> Vec<PaneId> {
     match layout {
         Layout::Pane(id) => vec![*id],
@@ -219,6 +250,40 @@ mod tests {
         let l = remove(l, 1).unwrap();
         assert_eq!(l, Layout::Pane(3));
         assert_eq!(remove(l, 3), None);
+    }
+
+    #[test]
+    fn resize_moves_the_nearest_split_line() {
+        let area = Rect::new(0, 0, 81, 25);
+        let mut l = Layout::Pane(1);
+        split(&mut l, 1, SplitDir::Horizontal, 2);
+        split(&mut l, 2, SplitDir::Vertical, 3);
+        // Pane 1 grows by 1 column, so the line moves right
+        assert!(resize(&mut l, 1, SplitDir::Horizontal, 1, area));
+        let r = rects(&l, area);
+        assert_eq!((r[0].1.w, r[1].1.w), (41, 39));
+        // Pane 3 has no horizontal split of its own, so its parent line moves
+        assert!(resize(&mut l, 3, SplitDir::Horizontal, -3, area));
+        assert_eq!(rects(&l, area)[0].1.w, 38);
+        // The vertical line moves down by 2 rows
+        assert!(resize(&mut l, 2, SplitDir::Vertical, 2, area));
+        let r = rects(&l, area);
+        assert_eq!((r[1].1.h, r[2].1.h), (14, 10));
+        // Both children keep 1 cell or more
+        assert!(resize(&mut l, 1, SplitDir::Horizontal, -500, area));
+        assert_eq!(rects(&l, area)[0].1.w, 1);
+        assert!(resize(&mut l, 1, SplitDir::Horizontal, 500, area));
+        assert_eq!(rects(&l, area)[1].1.w, 1);
+    }
+
+    #[test]
+    fn resize_without_a_split_on_the_axis_fails() {
+        let area = Rect::new(0, 0, 81, 25);
+        let mut l = Layout::Pane(1);
+        assert!(!resize(&mut l, 1, SplitDir::Horizontal, 1, area));
+        split(&mut l, 1, SplitDir::Horizontal, 2);
+        assert!(!resize(&mut l, 1, SplitDir::Vertical, 1, area));
+        assert!(!resize(&mut l, 9, SplitDir::Horizontal, 1, area));
     }
 
     #[test]
