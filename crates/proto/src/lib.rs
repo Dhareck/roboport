@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -303,6 +303,18 @@ pub enum ClientMsg {
         pane: PaneId,
         delta: i32,
     },
+    /// Search the scrollback of the pane; an empty query clears the matches
+    Search {
+        pane: PaneId,
+        query: String,
+    },
+    /// Go to the next or previous match; the view scrolls to it
+    SearchStep {
+        pane: PaneId,
+        forward: bool,
+    },
+    /// End the search and go back to the live view
+    SearchEnd(PaneId),
     OuterColors(OuterColors),
     /// Text of the active pane of a session, without attaching
     Capture(SessionId),

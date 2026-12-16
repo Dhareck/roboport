@@ -3,6 +3,7 @@
 pub mod keys;
 pub mod osc;
 pub mod pty;
+pub mod search;
 pub mod status;
 pub mod vt;
 
@@ -137,6 +138,19 @@ impl PaneTerm {
 
     pub fn scroll(&mut self, delta: i32) {
         self.vt.scroll(delta);
+    }
+
+    pub fn search(&mut self, query: &str) {
+        self.vt.search_set(query);
+    }
+
+    pub fn search_step(&mut self, forward: bool) {
+        self.vt.search_step(forward);
+    }
+
+    pub fn search_end(&mut self) {
+        self.vt.search_end();
+        self.vt.scroll_to_bottom();
     }
 
     pub fn resize(&mut self, size: Size) {

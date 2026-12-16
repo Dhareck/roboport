@@ -32,6 +32,10 @@ pub mod flags {
     pub const WIDE: u16 = 1 << 9;
     /// Second half of a wide char, draw nothing
     pub const WIDE_SPACER: u16 = 1 << 10;
+    /// Part of a search match
+    pub const MATCH: u16 = 1 << 11;
+    /// Part of the current search match
+    pub const MATCH_CURRENT: u16 = 1 << 12;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,6 +72,14 @@ pub struct Cursor {
     pub shape: CursorShape,
 }
 
+/// State of a scrollback search
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchInfo {
+    /// Number of the current match, from 1; 0 when there is no match
+    pub current: u32,
+    pub total: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PaneUpdate {
     pub pane: PaneId,
@@ -77,4 +89,6 @@ pub struct PaneUpdate {
     pub cursor: Cursor,
     /// Lines scrolled back into history, 0 = live view
     pub display_offset: u32,
+    /// Set while a search is active
+    pub search: Option<SearchInfo>,
 }
