@@ -392,6 +392,12 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             let sym = if sep.vertical { "│" } else { "─" };
             buf[(x, y)].set_symbol(sym).set_style(style);
         }
+        let r = if sep.vertical {
+            Rect::new(area.x + sep.x, area.y + sep.y, 1, sep.len)
+        } else {
+            Rect::new(area.x + sep.x, area.y + sep.y, sep.len, 1)
+        };
+        app.hits.push((r, Hit::Split { first: sep.first, second: sep.second, vertical: sep.vertical }));
     }
 
     if panes_focused

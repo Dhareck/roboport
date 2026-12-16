@@ -43,6 +43,18 @@ pub enum Hit {
     Sidebar(usize),
     Pane(PaneId, Rect),
     Tab(usize),
+    /// A split line between two panes
+    Split {
+        first: PaneId,
+        second: PaneId,
+        vertical: bool,
+    },
+}
+
+/// A mouse drag that started on a part of the IDE
+#[derive(Clone, Copy, Debug)]
+pub enum Drag {
+    Split { first: PaneId, second: PaneId, vertical: bool, last: (u16, u16) },
 }
 
 /// Work the event loop must do outside of `App`
@@ -76,6 +88,7 @@ pub struct App {
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
     pub hits: Vec<(Rect, Hit)>,
+    pub drag: Option<Drag>,
     /// Link runs of the last frame: x, y, width and URL
     pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
@@ -124,6 +137,7 @@ impl App {
             overlay: None,
             message: None,
             hits: Vec::new(),
+            drag: None,
             links: Vec::new(),
             term_focused: true,
             notify_body: HashMap::new(),
@@ -1035,6 +1049,9 @@ impl App {
         if self.overlay.is_some() || !self.approvals.is_empty() {
             return;
         }
+        if self.drag.is_some() && self.on_drag(m) {
+            return;
+        }
         let hit = self
             .hits
             .iter()
@@ -1065,6 +1082,11 @@ impl App {
                 MouseEventKind::ScrollUp => self.move_selection(-1),
                 _ => {}
             },
+            Some(Hit::Split { first, second, vertical }) => {
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    self.drag = Some(Drag::Split { first, second, vertical, last: (m.column, m.row) });
+                }
+            }
             Some(Hit::Tab(i)) => {
                 if let MouseEventKind::Down(CMB::Left) = m.kind {
                     self.select_tab(i);
@@ -1099,6 +1121,28 @@ impl App {
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
             None => {}
+        }
+    }
+
+    /// Move what a drag holds. Returns true when the event is used up
+    fn on_drag(&mut self, m: CME) -> bool {
+        let Some(Drag::Split { first, second, vertical, last }) = self.drag else {
+            return false;
+        };
+        match m.kind {
+            MouseEventKind::Drag(CMB::Left) => {
+                let cells = if vertical { m.column as i32 - last.0 as i32 } else { m.row as i32 - last.1 as i32 };
+                if cells != 0 {
+                    self.send(ClientMsg::ResizeSplit { first, second, cells: cells as i16 });
+                    self.drag = Some(Drag::Split { first, second, vertical, last: (m.column, m.row) });
+                }
+                true
+            }
+            MouseEventKind::Up(_) => {
+                self.drag = None;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1277,6 +1321,26 @@ mod tests {
         assert_eq!(sent(&mut rx), [want(SplitDir::Horizontal, -1), want(SplitDir::Vertical, 1)]);
         app.on_event(key(CK::Esc));
         assert!(!app.prefix_pending);
+    }
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+        Event::Mouse(CME { kind, column, row, modifiers: CM::NONE })
+    }
+
+    #[test]
+    fn dragging_a_split_line_sends_the_cell_delta() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.hits.push((Rect::new(40, 0, 1, 20), Hit::Split { first: 1, second: 2, vertical: true }));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 40, 5));
+        assert!(app.drag.is_some());
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 43, 5));
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 43, 9));
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 41, 9));
+        app.on_event(mouse(MouseEventKind::Up(CMB::Left), 41, 9));
+        assert!(app.drag.is_none());
+        let want = |cells| ClientMsg::ResizeSplit { first: 1, second: 2, cells };
+        assert_eq!(sent(&mut rx), [want(3), want(-2)]);
     }
 
     fn titled(statuses: &[AgentStatus], pane_title: &str) -> App {
