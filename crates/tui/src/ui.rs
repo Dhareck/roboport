@@ -402,20 +402,27 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         let mark = if zoomed { "[z] " } else { "" };
         let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
-        // The close mark is part of the tab, so it goes before the tab in the hit list
+        // The close mark takes 2 cells that stay free; it shows while the pointer is on the tab
         let cw = 2;
-        hits.push((Rect::new(x + w, area.y, cw, 1), Hit::TabClose(i)));
+        let shown = matches!(app.hover, Some(Hit::Tab(j) | Hit::TabClose(j)) if j == i);
+        if shown {
+            hits.push((Rect::new(x + w, area.y, cw, 1), Hit::TabClose(i)));
+        }
         hits.push((Rect::new(x, area.y, w + cw, 1), Hit::Tab(i)));
         x += w + cw;
         spans.push(Span::styled(" ", style));
         spans.push(glyph);
         spans.push(Span::styled(label, style));
-        let close_style = if app.hover == Some(Hit::TabClose(i)) {
-            Style::new().fg(th().error).add_modifier(Modifier::BOLD)
+        if shown {
+            let close_style = if app.hover == Some(Hit::TabClose(i)) {
+                Style::new().fg(th().error).add_modifier(Modifier::BOLD)
+            } else {
+                style
+            };
+            spans.push(Span::styled("x ", close_style));
         } else {
-            style
-        };
-        spans.push(Span::styled("x ", close_style));
+            spans.push(Span::styled("  ", style));
+        }
     }
     let lit = |h: Hit| {
         if app.hover == Some(h) {
@@ -426,7 +433,9 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     };
     if x + 3 <= area.x + area.width {
         hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
-        spans.push(Span::styled(" + ", lit(Hit::NewTab)));
+        // The hit area stays, so the pointer can find the hidden mark
+        let mark = if app.hover == Some(Hit::NewTab) { " + " } else { " . " };
+        spans.push(Span::styled(mark, lit(Hit::NewTab)));
         x += 3;
     }
     // Buttons for the active pane, in the free space at the right end; they show when the pointer is there

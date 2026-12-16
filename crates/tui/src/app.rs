@@ -1788,6 +1788,18 @@ mod tests {
     }
 
     #[test]
+    fn tab_close_mark_shows_only_on_the_hovered_tab() {
+        let (mut app, _rx) = two_tab_app();
+        let closes = |h: &[(Rect, Hit)]| h.iter().filter(|(_, h)| matches!(h, Hit::TabClose(_))).count();
+        assert_eq!(closes(&draw_hits(&mut app, 100)), 0);
+        app.hover = Some(Hit::Tab(1));
+        let hits = draw_hits(&mut app, 100);
+        assert_eq!(closes(&hits), 1);
+        assert!(hits.iter().any(|(_, h)| *h == Hit::TabClose(1)));
+        assert!(hits.iter().any(|(_, h)| *h == Hit::NewTab));
+    }
+
+    #[test]
     fn closing_the_last_tab_asks_first() {
         let (mut app, mut rx) = two_tab_app();
         app.sessions.get_mut(&1).unwrap().tabs.truncate(1);
