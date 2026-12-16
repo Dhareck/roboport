@@ -402,31 +402,11 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         let mark = if zoomed { "[z] " } else { "" };
         let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
-        // The close mark covers the last 2 cells of the tab while the pointer is on those cells
-        let cw = 2;
-        let shown = app.hover == Some(Hit::TabClose(i));
-        hits.push((Rect::new(x + w - cw, area.y, cw, 1), Hit::TabClose(i)));
         hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
         x += w;
         spans.push(Span::styled(" ", style));
         spans.push(glyph);
-        if shown {
-            let keep = label.width().saturating_sub(cw as usize);
-            let mut head = String::new();
-            for c in label.chars() {
-                if head.width() + c.to_string().width() > keep {
-                    break;
-                }
-                head.push(c);
-            }
-            while head.width() < keep {
-                head.push(' ');
-            }
-            spans.push(Span::styled(head, style));
-            spans.push(Span::styled("x ", Style::new().fg(th().error).add_modifier(Modifier::BOLD)));
-        } else {
-            spans.push(Span::styled(label, style));
-        }
+        spans.push(Span::styled(label, style));
     }
     let lit = |h: Hit| {
         if app.hover == Some(h) {
@@ -609,8 +589,7 @@ fn hint(h: Hit) -> Option<&'static str> {
         Hit::SidebarEdge => Some("drag: width, 2 clicks: hide"),
         Hit::Split { .. } => Some("drag: resize"),
         Hit::Sidebar(_) => Some("click: open"),
-        Hit::Tab(_) => Some("click: open tab"),
-        Hit::TabClose(_) => Some("click: close tab"),
+        Hit::Tab(_) => Some("click: open tab, middle-click: close"),
         Hit::NewTab => Some("click: new tab"),
         Hit::PaneButton(PaneAction::SplitRight) => Some("split right"),
         Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),

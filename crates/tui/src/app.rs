@@ -55,8 +55,6 @@ pub enum Hit {
     PickerRow(usize),
     /// A field of the composer
     ComposerField(Field),
-    /// The close mark of a tab
-    TabClose(usize),
     /// The `+` at the end of the tab bar
     NewTab,
     /// A button for the active pane, at the right of the tab bar
@@ -1280,11 +1278,6 @@ impl App {
                 MouseEventKind::ScrollDown => self.step_tab(1),
                 _ => {}
             },
-            Some(Hit::TabClose(i)) => {
-                if let MouseEventKind::Down(CMB::Left) = m.kind {
-                    self.close_tab(i);
-                }
-            }
             Some(Hit::NewTab) => {
                 if let (MouseEventKind::Down(CMB::Left), Some(id)) = (m.kind, self.attached) {
                     self.send(ClientMsg::NewTab { session: id, command: None });
@@ -1333,14 +1326,7 @@ impl App {
             Some(Hit::SidebarEdge) => "ew-resize",
             Some(Hit::Split { vertical: true, .. }) => "ew-resize",
             Some(Hit::Split { vertical: false, .. }) => "ns-resize",
-            Some(
-                Hit::SidebarHandle
-                | Hit::Tab(_)
-                | Hit::Sidebar(_)
-                | Hit::TabClose(_)
-                | Hit::NewTab
-                | Hit::PaneButton(_),
-            ) => "pointer",
+            Some(Hit::SidebarHandle | Hit::Tab(_) | Hit::Sidebar(_) | Hit::NewTab | Hit::PaneButton(_)) => "pointer",
             _ => "",
         }
     }
@@ -1703,12 +1689,9 @@ mod tests {
     #[test]
     fn tab_buttons_close_and_create_tabs() {
         let (mut app, mut rx) = two_tab_app();
-        app.hits.push((Rect::new(10, 0, 2, 1), Hit::TabClose(0)));
         app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
         app.hits.push((Rect::new(30, 0, 3, 1), Hit::NewTab));
         app.hits.push((Rect::new(40, 0, 3, 1), Hit::PaneButton(PaneAction::SplitRight)));
-        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 10, 0));
-        assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
         app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
         assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
         app.on_event(mouse(MouseEventKind::Down(CMB::Left), 31, 0));
@@ -1776,10 +1759,8 @@ mod tests {
         for (i, (a, ha)) in bar.iter().enumerate() {
             for (b, hb) in &bar[i + 1..] {
                 let touch = a.intersects(*b);
-                // A tab holds its own close mark, so only those two may overlap
-                let tab_pair = matches!((ha, hb), (Hit::TabClose(_), Hit::Tab(_)) | (Hit::Tab(_), Hit::TabClose(_)));
                 let zone_pair = matches!(ha, Hit::ButtonZone) || matches!(hb, Hit::ButtonZone);
-                assert!(!touch || tab_pair || zone_pair, "{ha:?} overlaps {hb:?}");
+                assert!(!touch || zone_pair, "{ha:?} overlaps {hb:?}");
             }
         }
         // A narrow bar has no room, so no buttons and no zone
@@ -1788,31 +1769,11 @@ mod tests {
     }
 
     #[test]
-    fn tab_close_mark_shows_only_on_its_corner() {
-        let (mut app, _rx) = two_tab_app();
-        let closes = |h: &[(Rect, Hit)]| h.iter().filter(|(_, h)| matches!(h, Hit::TabClose(_))).count();
-        let text = |app: &mut App| {
-            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
-            t.draw(|f| crate::ui::draw(f, app)).unwrap();
-            t.backend().buffer().content().iter().take(100).map(|c| c.symbol()).collect::<String>()
-        };
-        // The corner area exists always; the mark shows only with the pointer on it
-        assert_eq!(closes(&draw_hits(&mut app, 100)), 2);
-        app.hover = Some(Hit::Tab(1));
-        assert!(!text(&mut app).contains('x'));
-        app.hover = Some(Hit::TabClose(1));
-        assert!(text(&mut app).contains('x'));
-        let hits = draw_hits(&mut app, 100);
-        assert!(hits.iter().any(|(_, h)| *h == Hit::TabClose(1)));
-        assert!(hits.iter().any(|(_, h)| *h == Hit::NewTab));
-    }
-
-    #[test]
     fn closing_the_last_tab_asks_first() {
         let (mut app, mut rx) = two_tab_app();
         app.sessions.get_mut(&1).unwrap().tabs.truncate(1);
-        app.hits.push((Rect::new(10, 0, 2, 1), Hit::TabClose(0)));
-        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 10, 0));
+        app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
         assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
         assert!(sent(&mut rx).is_empty());
     }
