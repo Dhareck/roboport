@@ -1015,6 +1015,25 @@ impl Runner {
         Ok(())
     }
 
+    pub fn resize_split(&self, profile: Profile, first: PaneId, second: PaneId, cells: i16) -> Result<()> {
+        let mut st = self.state();
+        let (sid, tab_idx) = st.find_pane(first).context("no such pane")?;
+        self.check_session(&st, profile, sid)?;
+        let s = st.sessions.get_mut(&sid).unwrap();
+        let area = Rect::new(0, 0, s.viewport.cols, s.viewport.rows);
+        let tab = &mut s.tabs[tab_idx];
+        if tab.zoomed.is_some() {
+            bail!("unzoom the pane first");
+        }
+        if !layout::resize_between(&mut tab.layout, first, second, cells, area) {
+            bail!("no split line to move");
+        }
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
+        self.bump();
+        Ok(())
+    }
+
     pub fn input(&self, profile: Profile, pane: PaneId, ev: InputEvent) -> Result<()> {
         let pane = self.pane_checked(profile, pane)?;
         let changed = {

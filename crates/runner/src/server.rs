@@ -187,6 +187,7 @@ impl Conn {
             ClientMsg::FocusPane(pane) => r.focus_pane(p, pane)?,
             ClientMsg::ToggleZoom(pane) => r.toggle_zoom(p, pane)?,
             ClientMsg::ResizePane { pane, dir, cells } => r.resize_pane(p, pane, dir, cells)?,
+            ClientMsg::ResizeSplit { first, second, cells } => r.resize_split(p, first, second, cells)?,
             ClientMsg::Scroll { pane, delta } => r.scroll(p, pane, delta)?,
             ClientMsg::OuterColors(c) => {
                 if p == Profile::Owner {

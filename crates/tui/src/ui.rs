@@ -10,7 +10,7 @@ use roboport_core::layout;
 use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus, Hit, Item};
+use crate::app::{App, Drag, Focus, Hit, Item, PaneAction};
 use crate::overlay::{self, Field, Overlay};
 use crate::theme::th;
 
@@ -63,14 +63,27 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let full = f.area();
     app.hits.clear();
     app.links.clear();
+    app.popup = None;
     let areas = app.areas(full);
     if let Some(r) = areas.sidebar {
         draw_sidebar(f, app, r);
         let sep = Rect::new(r.x + r.width, r.y, 1, r.height);
-        let style = if app.focus == Focus::Sidebar { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
+        let grabbed = matches!(app.drag, Some(Drag::Sidebar));
+        let lit = grabbed || app.hover == Some(Hit::SidebarEdge);
+        let style =
+            if app.focus == Focus::Sidebar || lit { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
         for y in sep.y..sep.y + sep.height {
-            f.buffer_mut()[(sep.x, y)].set_symbol("│").set_style(style);
+            f.buffer_mut()[(sep.x, y)].set_symbol(if grabbed { "┃" } else { "│" }).set_style(style);
         }
+        app.hits.push((sep, Hit::SidebarEdge));
+    }
+    if let Some(r) = areas.handle {
+        for y in r.y..r.y + r.height {
+            let (sym, style) =
+                if y == r.y { ("»", Style::new().fg(th().accent)) } else { ("│", Style::new().fg(th().dim)) };
+            f.buffer_mut()[(r.x, y)].set_symbol(sym).set_style(style);
+        }
+        app.hits.push((r, Hit::SidebarHandle));
     }
     if let Some(r) = areas.tabbar {
         draw_tabbar(f, app, r);
@@ -106,11 +119,17 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.prefix_pending {
         draw_which_key(f, app, full);
     }
+    // A popup takes all clicks, so the parts below it have no hit areas
+    if app.overlay.is_some() {
+        app.hits.clear();
+    }
     match &app.overlay {
         Some(Overlay::Composer(_)) => draw_composer(f, app, full),
         Some(Overlay::Picker(_)) => draw_picker(f, app, full),
+        Some(Overlay::Menu(_)) => draw_menu(f, app, full),
         Some(Overlay::Rename(_, buf)) => {
             let r = centered(full, 50, 3);
+            app.popup = Some(r);
             f.render_widget(Clear, r);
             let block = popup_block(" Rename session ");
             let inner = block.inner(r);
@@ -122,17 +141,18 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let name = app.sessions.get(id).map(|s| s.name.clone()).unwrap_or_default();
             let helpers = app.descendants(*id);
             let mut text = vec![Line::from(format!("Kill session '{name}'?"))];
+            let mut buttons = vec![("[y] kill", 'y')];
             if helpers > 0 {
                 let noun = if helpers == 1 { "helper session" } else { "helper sessions" };
                 text.push(Line::from(format!("It has {helpers} {noun}.")));
-                text.push(Line::from("y: this session only   a: with helpers"));
-                text.push(Line::from("any other key: cancel"));
-            } else {
-                text.push(Line::from("y: kill   any other key: cancel"));
+                buttons = vec![("[y] this one", 'y'), ("[a] with helpers", 'a')];
             }
-            let r = centered(full, 50, text.len() as u16 + 2);
+            buttons.push(("[n] cancel", 'n'));
+            let r = centered(full, 50, text.len() as u16 + 3);
+            app.popup = Some(r);
             f.render_widget(Clear, r);
             f.render_widget(Paragraph::new(text).block(popup_block(" Confirm ")), r);
+            button_row(f, app, Rect::new(r.x + 1, r.y + r.height - 2, r.width - 2, 1), &buttons);
         }
         Some(Overlay::Saved(list)) => {
             let n = list.len();
@@ -147,14 +167,70 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 text.push(Line::from(format!("  and {} more", n - 8)));
             }
             text.push(Line::from(""));
-            text.push(Line::from("r: restore   d: dismiss   Esc: decide later"));
-            let r = centered(full, 70, text.len() as u16 + 2);
+            let r = centered(full, 70, text.len() as u16 + 3);
+            app.popup = Some(r);
             f.render_widget(Clear, r);
             f.render_widget(Paragraph::new(text).block(popup_block(" Saved sessions ")), r);
+            let buttons = [("[r] restore", 'r'), ("[d] dismiss", 'd'), ("[Esc] decide later", '\x1b')];
+            button_row(f, app, Rect::new(r.x + 1, r.y + r.height - 2, r.width - 2, 1), &buttons);
         }
         Some(Overlay::Help) => draw_help(f, app, full),
         None => {}
     }
+}
+
+/// A row of clickable buttons; each acts like its key
+fn button_row(f: &mut Frame, app: &mut App, area: Rect, buttons: &[(&str, char)]) {
+    let mut x = area.x;
+    for (label, key) in buttons {
+        let w = label.width() as u16;
+        if x + w > area.x + area.width {
+            break;
+        }
+        let r = Rect::new(x, area.y, w, 1);
+        let lit = app.hover == Some(Hit::Key(*key));
+        let style = if lit {
+            Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(th().accent)
+        };
+        f.render_widget(Paragraph::new(Span::styled(*label, style)), r);
+        app.hits.push((r, Hit::Key(*key)));
+        x += w + 2;
+    }
+}
+
+fn draw_menu(f: &mut Frame, app: &mut App, full: Rect) {
+    let Some(Overlay::Menu(menu)) = &app.overlay else { return };
+    let w = (menu.items.iter().map(|(l, _)| l.width()).max().unwrap_or(0) + 8).min(full.width as usize) as u16;
+    let h = (menu.items.len() as u16 + 2).min(full.height);
+    let x = menu.at.0.min(full.width.saturating_sub(w));
+    let y = menu.at.1.min(full.height.saturating_sub(h));
+    let r = Rect::new(x, y, w, h);
+    let rows: Vec<(Rect, char, Line)> = menu
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, key))| {
+            let style = if i == menu.selected {
+                Style::new().bg(th().selection_bg).fg(th().selection_fg)
+            } else {
+                Style::new()
+            };
+            let line = Line::from(vec![
+                Span::styled(format!(" {key} "), style.fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{label:<w$}", w = (w as usize).saturating_sub(5)), style),
+            ]);
+            (Rect::new(r.x + 1, r.y + 1 + i as u16, w.saturating_sub(2), 1), *key, line)
+        })
+        .collect();
+    f.render_widget(Clear, r);
+    f.render_widget(popup_block(""), r);
+    for (rect, key, line) in rows {
+        f.render_widget(Paragraph::new(line), rect);
+        app.hits.push((rect, Hit::Key(key)));
+    }
+    app.popup = Some(r);
 }
 
 /// Fixed style, drawn by the IDE outside all panes; the text comes from the runner
@@ -264,6 +340,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let mut line_style = Style::new();
         if idx == app.selected && sidebar_focused {
             line_style = line_style.bg(th().selection_bg).fg(th().selection_fg);
+        } else if app.hover == Some(Hit::Sidebar(idx)) {
+            line_style = line_style.fg(th().accent).add_modifier(Modifier::BOLD);
         } else if matches!(item, Item::Session(id) if Some(*id) == app.attached) {
             line_style = line_style.add_modifier(Modifier::BOLD);
         }
@@ -312,6 +390,8 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
         let style = if i == active {
             Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
+        } else if app.hover == Some(Hit::Tab(i)) {
+            Style::new().fg(th().accent).add_modifier(Modifier::UNDERLINED)
         } else {
             Style::new().fg(th().dim)
         };
@@ -327,6 +407,45 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::styled(" ", style));
         spans.push(glyph);
         spans.push(Span::styled(label, style));
+    }
+    let lit = |h: Hit| {
+        if app.hover == Some(h) {
+            Style::new().fg(th().accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(th().dim)
+        }
+    };
+    if x + 3 <= area.x + area.width {
+        hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
+        // The hit area stays, so the pointer can find the hidden mark
+        let mark = if app.hover == Some(Hit::NewTab) { " + " } else { "   " };
+        spans.push(Span::styled(mark, lit(Hit::NewTab)));
+        x += 3;
+    }
+    // Buttons for the active pane, in the free space at the right end; they show when the pointer is there
+    let buttons = [
+        (PaneAction::SplitRight, "[|]"),
+        (PaneAction::SplitDown, "[-]"),
+        (PaneAction::Zoom, "[z]"),
+        (PaneAction::Close, "[x]"),
+    ];
+    let bw = buttons.len() as u16 * 4;
+    let end = area.x + area.width;
+    // One cell stays free between the last tab or "+" and the zone
+    if x + 1 + bw <= end {
+        let zone = Rect::new(end - bw, area.y, bw, 1);
+        spans.push(Span::raw(" ".repeat((zone.x - x) as usize)));
+        let open = matches!(app.hover, Some(Hit::ButtonZone | Hit::PaneButton(_)));
+        if open {
+            for (i, (a, t)) in buttons.into_iter().enumerate() {
+                hits.push((Rect::new(zone.x + i as u16 * 4, area.y, 3, 1), Hit::PaneButton(a)));
+                spans.push(Span::styled(t, lit(Hit::PaneButton(a))));
+                spans.push(Span::raw(" "));
+            }
+        } else {
+            spans.push(Span::styled(format!("{:>w$}", "... ", w = bw as usize), Style::new().fg(th().dim)));
+        }
+        hits.push((zone, Hit::ButtonZone));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     app.hits.extend(hits);
@@ -388,10 +507,25 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
                 let grown = Rect::new(a.x.saturating_sub(1), a.y.saturating_sub(1), a.width + 2, a.height + 2);
                 grown.contains(Position::new(x, y))
             });
-            let style = if near && rects.len() > 1 { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
-            let sym = if sep.vertical { "│" } else { "─" };
+            let this = Hit::Split { first: sep.first, second: sep.second, vertical: sep.vertical };
+            let lit = app.hover == Some(this);
+            let grabbed = lit && app.drag.is_some();
+            let style =
+                if lit || (near && rects.len() > 1) { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
+            let sym = match (sep.vertical, grabbed) {
+                (true, false) => "│",
+                (true, true) => "┃",
+                (false, false) => "─",
+                (false, true) => "━",
+            };
             buf[(x, y)].set_symbol(sym).set_style(style);
         }
+        let r = if sep.vertical {
+            Rect::new(area.x + sep.x, area.y + sep.y, 1, sep.len)
+        } else {
+            Rect::new(area.x + sep.x, area.y + sep.y, sep.len, 1)
+        };
+        app.hits.push((r, Hit::Split { first: sep.first, second: sep.second, vertical: sep.vertical }));
     }
 
     if panes_focused
@@ -449,11 +583,36 @@ fn draw_screen(
     }
 }
 
+/// What a click or drag on a part of the IDE does
+fn hint(h: Hit) -> Option<&'static str> {
+    match h {
+        Hit::SidebarEdge => Some("drag: width, 2 clicks: hide"),
+        Hit::Split { .. } => Some("drag: resize"),
+        Hit::Sidebar(_) => Some("click: open"),
+        Hit::Tab(_) => Some("click: open tab, middle-click: close"),
+        Hit::NewTab => Some("click: new tab"),
+        Hit::PaneButton(PaneAction::SplitRight) => Some("split right"),
+        Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),
+        Hit::PaneButton(PaneAction::Zoom) => Some("zoom pane"),
+        Hit::PaneButton(PaneAction::Close) => Some("close pane"),
+        Hit::ButtonZone
+        | Hit::SidebarHandle
+        | Hit::Pane(..)
+        | Hit::Key(_)
+        | Hit::PickerRow(_)
+        | Hit::ComposerField(_) => None,
+    }
+}
+
 /// Last sidebar row: the latest message, or the roboport name
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
+    let hint = app.hover.and_then(hint);
     let line = match &app.message {
         Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().accent))),
+        None if hint.is_some() => {
+            Line::from(Span::styled(format!(" {}", truncate(hint.unwrap_or_default(), w)), Style::new().fg(th().dim)))
+        }
         None => Line::from(vec![
             Span::styled(" roboport", Style::new().fg(th().dim).add_modifier(Modifier::BOLD)),
             Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), Style::new().fg(th().dim)),
@@ -484,7 +643,7 @@ fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
     f.render_widget(Paragraph::new(lines).block(popup_block(&format!(" {} ", app.prefix.label()))), r);
 }
 
-fn draw_help(f: &mut Frame, app: &App, full: Rect) {
+fn draw_help(f: &mut Frame, app: &mut App, full: Rect) {
     let p = app.prefix.label();
     let mut lines = vec![Line::from(Span::styled(format!("After {p}:"), Style::new().add_modifier(Modifier::BOLD)))];
     for (k, l) in app.prefix_menu() {
@@ -497,16 +656,17 @@ fn draw_help(f: &mut Frame, app: &App, full: Rect) {
         ("alt+n / alt+p", "next / previous session"),
         ("alt+1..9", "select tab"),
         ("sidebar", "j/k move, enter open, r rename, x kill, c new, / find"),
-        ("mouse", "click to focus, wheel to scroll"),
+        ("mouse", "click, drag lines and sidebar edge, right-click a session"),
     ] {
         lines.push(Line::from(format!("  {k:<14} {l}")));
     }
     let r = centered(full, 70, lines.len() as u16 + 2);
+    app.popup = Some(r);
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new(lines).block(popup_block(" Keys ")), r);
 }
 
-fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
+fn draw_composer(f: &mut Frame, app: &mut App, full: Rect) {
     let Some(Overlay::Composer(c)) = &app.overlay else {
         return;
     };
@@ -514,6 +674,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     let prompt_h = 6u16;
     let h = (prompt_h + 2 + 4 + 3 + 2).min(full.height);
     let r = centered(full, w, h);
+    let mut new_hits = Vec::new();
     f.render_widget(Clear, r);
     let block = popup_block(" New session ");
     let inner = block.inner(r);
@@ -530,6 +691,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
     let mut y = inner.y;
     // Prompt
     let prompt_area = Rect::new(inner.x, y + 1, inner.width, prompt_h);
+    new_hits.push((Rect::new(inner.x, y, inner.width, prompt_h + 1), Hit::ComposerField(Field::Prompt)));
     f.render_widget(Paragraph::new(Line::from(label("Prompt", Field::Prompt))), Rect::new(inner.x, y, inner.width, 1));
     let pblock = Block::bordered().border_type(BorderType::Rounded).border_style(if c.field == Field::Prompt {
         Style::new().fg(th().accent)
@@ -568,6 +730,9 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
         Line::from(vec![label("Name", Field::Name), Span::raw("  "), Span::raw(c.name.text.as_str())]),
     ];
     f.render_widget(Paragraph::new(rows), Rect::new(inner.x, y, inner.width, 5));
+    for (i, field) in [(0, Field::Harness), (1, Field::Isolation), (3, Field::Dir), (4, Field::Name)] {
+        new_hits.push((Rect::new(inner.x, y + i, inner.width, 1), Hit::ComposerField(field)));
+    }
     let footer_y = inner.y + inner.height.saturating_sub(1);
     let footer = match &c.error {
         Some(e) => Line::from(Span::styled(e.clone(), Style::new().fg(th().error))),
@@ -602,6 +767,7 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
         }
     }
 
+    let popup = r;
     match c.field {
         Field::Prompt => {
             let row = crow - scroll;
@@ -611,15 +777,18 @@ fn draw_composer(f: &mut Frame, app: &App, full: Rect) {
         Field::Name => f.set_cursor_position(Position::new(inner.x + 13 + c.name.cursor_pos().1, y + 4)),
         _ => {}
     }
+    app.popup = Some(popup);
+    app.hits.extend(new_hits);
 }
 
-fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
+fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
     let Some(Overlay::Picker(p)) = &app.overlay else {
         return;
     };
     let list = overlay::filter(app.sessions.values(), &p.query.text);
     let h = (list.len() as u16 + 4).clamp(6, full.height.saturating_sub(4).max(6));
     let r = centered(full, 70, h);
+    app.popup = Some(r);
     f.render_widget(Clear, r);
     let block = popup_block(" Find session ");
     let inner = block.inner(r);
@@ -634,8 +803,10 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
     f.set_cursor_position(Position::new(inner.x + 2 + p.query.cursor_pos().1, inner.y));
     let rows = inner.height.saturating_sub(1) as usize;
     let skip = p.selected.saturating_sub(rows.saturating_sub(1));
+    let mut new_hits = Vec::new();
     for (i, s) in list.iter().enumerate().skip(skip).take(rows) {
         let y = inner.y + 1 + (i - skip) as u16;
+        new_hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::PickerRow(i)));
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
         let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
         if let Some(parent) = s.parent.and_then(|p| app.sessions.get(&p)) {
@@ -648,4 +819,5 @@ fn draw_picker(f: &mut Frame, app: &App, full: Rect) {
             if i == p.selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
     }
+    app.hits.extend(new_hits);
 }

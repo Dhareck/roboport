@@ -30,6 +30,7 @@ Aim: roboport is pleasant for one person on one machine.
 Done:
 - Zoom the active pane
 - Resize panes with the keyboard
+- Mouse use: drag split lines and the sidebar edge, hover hints, tab and pane buttons, session menu, mouse in popups
 - Terminal title with the number of waiting sessions and the pane title
 - A clear message and a one-key replacement for a runner with another protocol version
 - A question about helper sessions if you kill a parent session

@@ -184,11 +184,43 @@ Push `up` or `down` to select a line.
 You can also use `ctrl+p` and `ctrl+n`.
 
 ## Mouse
-If `mouse` is on in the configuration, you can use the mouse:
-- Click a session in the sidebar to open the session
-- Click a tab to open the tab
-- Use the wheel on the sidebar to move the selection
-- Click, drag and use the wheel in a pane; roboport sends the mouse events to the program, or scrolls the pane
+If `mouse` is on in the configuration, you can use the mouse.
+The keys do the same work, so the mouse is a second way.
+When the pointer is over a part of the IDE, the sidebar footer shows what a click does.
+
+| Where | Mouse action | Key |
+|---|---|---|
+| Sidebar row | click: open the session or fold a project | `enter` |
+| Sidebar row | right-click: menu with open, rename, kill and fold | `r`, `x`, `space` |
+| Sidebar row | middle-click: kill the session (asks first) | `x` |
+| Sidebar row | wheel: move the selection | `j`, `k` |
+| Sidebar edge | drag: change the width | |
+| Sidebar edge | double-click: hide the sidebar | prefix `b` |
+| Strip at the left (sidebar hidden) | click: show the sidebar | prefix `b` |
+| Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
+| Tab | click: open; middle-click: close; wheel: next or previous tab | prefix `[` `]` |
+| Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | prefix `t` |
+| `...` at the right end of the tab bar | point at it to show `[|]` `[-]` `[z]` `[x]`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
+| Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
+| Popup | click outside: close (not the composer, so your text stays) | `esc` |
+| Popup buttons | click: same as the key on the button | |
+| Session finder | click a row: open; wheel or hover: select | `enter`, `up`, `down` |
+| Composer | click a field to select it; click a choice to change it | `tab`, `left`, `right` |
+
+Notes:
+- The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
+- The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
+- Closing the last tab or the last pane asks first, because that kills the session.
+- The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
+- While the approval band shows, the mouse does nothing, so no click can approve a request.
+- With `mouse` off, the IDE does not capture the mouse, and the terminal does the selection.
+
+```mermaid
+flowchart LR
+    click["click or drag"] --> part{"Part of the IDE?"}
+    part -->|"sidebar, tab bar, line, popup"| ide["the IDE does the action"]
+    part -->|"inside a pane"| prog["the program gets the mouse event, or the pane scrolls"]
+```
 
 ## Notifications
 When an agent waits for your input, roboport shows a message in the sidebar footer.
