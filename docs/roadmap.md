@@ -35,10 +35,10 @@ Done:
 - A question about helper sessions if you kill a parent session
 - Shell completions for the CLI
 - All documents pass the style checks
+- A real DevVM test of the agent API limits (`devvm/check-agent-limits.sh`)
+- A real `git push` check from a DevVM with a real token (`devvm/check-github-push.sh`)
 
-Open:
-- Test the agent API limits in a real DevVM
-- Check a real `git push` from a DevVM
+No issue of phase 1 is open. Phase 1 is complete.
 
 Gate for the release: the DevVM checks pass in a real VM.
 
