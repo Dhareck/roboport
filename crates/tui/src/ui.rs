@@ -134,6 +134,32 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             f.render_widget(Clear, r);
             f.render_widget(Paragraph::new(text).block(popup_block(" Confirm ")), r);
         }
+        Some(Overlay::Saved(list)) => {
+            let n = list.len();
+            let noun = if n == 1 { "session" } else { "sessions" };
+            let mut text = vec![Line::from(format!("{n} {noun} from before the runner stopped:"))];
+            for s in list.iter().take(8) {
+                let mark = match (s.devvm, s.resumes, &s.harness) {
+                    (true, _, _) => match &s.branch {
+                        Some(b) => format!("lost (DevVM), branch {b}"),
+                        None => "lost (DevVM)".to_string(),
+                    },
+                    (false, true, _) => "resumes".to_string(),
+                    (false, false, Some(_)) => "fresh start".to_string(),
+                    (false, false, None) => "shell".to_string(),
+                };
+                let line: String = format!("  {}  ({mark})", s.name).chars().filter(|c| !c.is_control()).collect();
+                text.push(Line::from(line));
+            }
+            if n > 8 {
+                text.push(Line::from(format!("  and {} more", n - 8)));
+            }
+            text.push(Line::from(""));
+            text.push(Line::from("r: restore   d: dismiss   Esc: decide later"));
+            let r = centered(full, 70, text.len() as u16 + 2);
+            f.render_widget(Clear, r);
+            f.render_widget(Paragraph::new(text).block(popup_block(" Saved sessions ")), r);
+        }
         Some(Overlay::Help) => draw_help(f, app, full),
         None => {}
     }

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use roboport_core::config::{Config, ProjectFolder};
-use roboport_proto::{CommandSpec, Isolation, SessionId, SessionInfo};
+use roboport_proto::{CommandSpec, Isolation, SavedInfo, SessionId, SessionInfo};
 
 use crate::textbuf::TextBuf;
 
@@ -188,6 +188,8 @@ pub enum Overlay {
     Picker(Picker),
     Rename(SessionId, TextBuf),
     ConfirmKill(SessionId),
+    /// Sessions that the last runner saved before it stopped
+    Saved(Vec<SavedInfo>),
     Help,
 }
 

@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -59,6 +59,22 @@ pub enum CommandSpec {
     Harness { name: String, prompt: Option<String> },
     /// A raw argv
     Argv(Vec<String>),
+    /// A harness preset that continues its last conversation in the folder, without a prompt
+    Resume { name: String },
+}
+
+/// A session that a runner saved before it stopped
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedInfo {
+    pub id: u64,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub harness: Option<String>,
+    /// A DevVM session cannot restart; only its branch is left
+    pub devvm: bool,
+    pub branch: Option<String>,
+    /// The harness continues its conversation (false: it starts fresh)
+    pub resumes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +278,14 @@ pub enum ClientMsg {
     /// Stop the runner and all its sessions
     Shutdown,
     Ping,
+    /// Ask for the sessions that the last runner saved; owner profile only
+    ListSaved,
+    /// Start saved sessions again; an empty list means all that can restart
+    RestoreSaved {
+        ids: Vec<u64>,
+    },
+    /// Forget the saved sessions
+    DismissSaved,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -298,6 +322,8 @@ pub enum ServerMsg {
     /// The approval is answered or timed out
     ApprovalDone(u64),
     Pong,
+    /// Answer to ListSaved, RestoreSaved and DismissSaved
+    Saved(Vec<SavedInfo>),
 }
 
 #[cfg(test)]

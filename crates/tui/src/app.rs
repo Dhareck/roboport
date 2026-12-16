@@ -469,6 +469,12 @@ impl App {
                 }
             }
             ServerMsg::Fetched(msg) => self.say(format!("fetched {msg}")),
+            ServerMsg::Saved(list) => match (&self.overlay, list.is_empty()) {
+                (Some(Overlay::Saved(_)), true) => self.overlay = None,
+                (Some(Overlay::Saved(_)), false) => self.overlay = Some(Overlay::Saved(list)),
+                (None, false) if self.mode == Mode::Ide => self.overlay = Some(Overlay::Saved(list)),
+                _ => {}
+            },
             ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) => {}
         }
     }
@@ -896,6 +902,11 @@ impl App {
                     self.send(ClientMsg::KillSession { id, with_helpers: true });
                 }
                 _ => {}
+            },
+            Overlay::Saved(list) => match k.code {
+                CK::Char('r') | CK::Char('R') => self.send(ClientMsg::RestoreSaved { ids: Vec::new() }),
+                CK::Char('d') | CK::Char('D') => self.send(ClientMsg::DismissSaved),
+                _ => self.overlay = Some(Overlay::Saved(list)),
             },
             Overlay::Rename(id, mut buf) => {
                 if k.code == CK::Enter {
@@ -1352,6 +1363,48 @@ mod tests {
         let text: String =
             (0..24).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
         assert!(text.contains("It has 1 helper session."), "{text}");
+    }
+
+    fn saved(name: &str, devvm: bool) -> SavedInfo {
+        SavedInfo {
+            id: 1,
+            name: name.into(),
+            cwd: "/".into(),
+            harness: Some("claude".into()),
+            devvm,
+            branch: devvm.then(|| "roboport/x".to_string()),
+            resumes: !devvm,
+        }
+    }
+
+    #[test]
+    fn saved_popup_keys() {
+        let (mut app, mut rx) = app_with_helper();
+        app.on_server(ServerMsg::Saved(Vec::new()));
+        assert!(app.overlay.is_none());
+        app.on_server(ServerMsg::Saved(vec![saved("a", false), saved("b", true)]));
+        assert!(matches!(app.overlay, Some(Overlay::Saved(_))));
+        // Draw the popup
+        app.term_size = Size::new(100, 30);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String =
+            (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+        assert!(text.contains("2 sessions from before the runner stopped"), "{text}");
+        assert!(text.contains("(resumes)") && text.contains("lost (DevVM), branch roboport/x"), "{text}");
+        // Other keys keep the popup
+        app.on_event(key(CK::Char('x')));
+        assert!(matches!(app.overlay, Some(Overlay::Saved(_))));
+        app.on_event(key(CK::Char('r')));
+        assert_eq!(sent(&mut rx), [ClientMsg::RestoreSaved { ids: Vec::new() }]);
+        app.on_server(ServerMsg::Saved(vec![saved("b", true)]));
+        app.on_event(key(CK::Char('d')));
+        assert_eq!(sent(&mut rx), [ClientMsg::DismissSaved]);
+        // Esc closes it without a message
+        app.on_server(ServerMsg::Saved(vec![saved("b", true)]));
+        app.on_event(key(CK::Esc));
+        assert!(app.overlay.is_none() && sent(&mut rx).is_empty());
     }
 
     #[test]

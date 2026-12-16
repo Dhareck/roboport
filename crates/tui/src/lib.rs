@@ -227,7 +227,10 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     app.send(ClientMsg::OuterColors(colors));
     match opts.attach {
         Some(id) => app.attach(id),
-        None => app.send(ClientMsg::Subscribe),
+        None => {
+            app.send(ClientMsg::Subscribe);
+            app.send(ClientMsg::ListSaved);
+        }
     }
     if opts.open_composer {
         app.open_composer();

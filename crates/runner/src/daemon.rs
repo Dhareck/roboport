@@ -64,7 +64,7 @@ pub fn run(config: Config) -> Result<()> {
         let sock = paths::socket_path();
         let listener = bind(&sock)?;
         tracing::info!("runner listening on {}", sock.display());
-        let runner = Runner::new(config);
+        let runner = Runner::with_store(config, paths::state_dir());
         {
             let r = runner.clone();
             tokio::task::spawn_blocking(move || r.cleanup_stale_vms()).await?;
@@ -77,6 +77,7 @@ pub fn run(config: Config) -> Result<()> {
                 loop {
                     tick.tick().await;
                     r.poll_foreground();
+                    r.save_if_changed();
                 }
             });
         }

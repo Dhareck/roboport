@@ -194,6 +194,16 @@ impl Conn {
                 }
             }
             ClientMsg::Approve { id, allow } => r.approve(p, id, allow)?,
+            ClientMsg::ListSaved => self.out.push(ServerMsg::Saved(r.saved_list())),
+            ClientMsg::RestoreSaved { ids } => {
+                let result = r.restore_saved(p, &ids);
+                self.out.push(ServerMsg::Saved(r.saved_list()));
+                result?
+            }
+            ClientMsg::DismissSaved => {
+                r.dismiss_saved(p)?;
+                self.out.push(ServerMsg::Saved(r.saved_list()));
+            }
             ClientMsg::Shutdown => {
                 if p != Profile::Owner {
                     bail!("only the owner can stop the runner");

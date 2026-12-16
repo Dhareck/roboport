@@ -368,3 +368,152 @@ async fn kill_with_helpers_kills_all_descendants() {
     assert!(runner.session_info(Profile::Owner, grandchild).is_none());
     runner.shutdown();
 }
+
+/// A temporary folder that goes away at the end of a test, also when it fails
+struct TmpDir(std::path::PathBuf);
+
+impl TmpDir {
+    fn new(tag: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("roboport-runner-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        Self(d)
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn session_req(name: &str, command: CommandSpec) -> CreateSession {
+    CreateSession {
+        name: Some(name.into()),
+        cwd: Some("/".into()),
+        command,
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    }
+}
+
+#[tokio::test]
+async fn saved_sessions_survive_a_stop_and_restore() {
+    let dir = TmpDir::new("restore");
+    let a = Runner::with_store(Config::default(), dir.0.clone());
+    let sid = a.create_session(Profile::Owner, session_req("alpha", CommandSpec::Shell)).unwrap();
+    a.new_tab(Profile::Owner, sid, None).unwrap();
+    // A raw command and a helper session are not saved
+    plain_session(&a);
+    a.create_helper_for_test(sid, "sleep 5").unwrap();
+    a.shutdown();
+    // The stopped runner must not save its empty list
+    a.save_if_changed();
+
+    let b = Runner::with_store(Config::default(), dir.0.clone());
+    let offer = b.saved_list();
+    assert_eq!(offer.len(), 1);
+    assert_eq!((offer[0].name.as_str(), offer[0].devvm, offer[0].harness.clone()), ("alpha", false, None));
+    assert!(b.restore_saved(Profile::Remote, &[]).is_err());
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let list = b.list(Profile::Owner);
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].name.as_str(), list[0].tabs.len()), ("alpha", 2));
+    assert!(b.saved_list().is_empty());
+    b.shutdown();
+
+    // The restored session was live when b stopped, so the next runner offers it once, not twice
+    let c = Runner::with_store(Config::default(), dir.0.clone());
+    assert_eq!(c.saved_list().len(), 1);
+    c.dismiss_saved(Profile::Owner).unwrap();
+    assert!(Runner::with_store(Config::default(), dir.0.clone()).saved_list().is_empty());
+}
+
+#[tokio::test]
+async fn restore_adds_the_continue_arguments_of_the_harness() {
+    let dir = TmpDir::new("resume");
+    let mut config = Config::default();
+    config.harness.insert(
+        "h".into(),
+        roboport_core::config::Harness {
+            command: vec!["sh".into(), "-c".into(), "echo ARGS:\"$@\"; sleep 5".into(), "x".into()],
+            prompt_arg: true,
+            env: Default::default(),
+            claude_hooks: false,
+            continue_args: vec!["--continue".into()],
+        },
+    );
+    let a = Runner::with_store(config.clone(), dir.0.clone());
+    a.create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .unwrap();
+    a.shutdown();
+
+    let b = Runner::with_store(config, dir.0.clone());
+    assert!(b.saved_list()[0].resumes);
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let sid = b.list(Profile::Owner)[0].id;
+    let mut seen = Vec::new();
+    for _ in 0..50 {
+        seen = b.capture(Profile::Owner, sid).unwrap();
+        if seen.iter().any(|l| l == "ARGS:--continue") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen.iter().any(|l| l == "ARGS:--continue"), "screen: {seen:?}");
+    b.shutdown();
+}
+
+#[tokio::test]
+async fn devvm_entries_are_listed_but_never_restored() {
+    let dir = TmpDir::new("lost");
+    let store = crate::saved::Store::new(dir.0.clone());
+    let lost = crate::saved::SavedSession {
+        name: "vm1".into(),
+        named: true,
+        cwd: "/".into(),
+        harness: Some("claude".into()),
+        tabs: vec!["1".into()],
+        devvm: true,
+        branch: Some("roboport/vm1-1-abcd".into()),
+    };
+    store.save_live(&[lost]).unwrap();
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let offer = r.saved_list();
+    assert_eq!(offer.len(), 1);
+    assert!(offer[0].devvm && offer[0].branch.as_deref() == Some("roboport/vm1-1-abcd"));
+    r.restore_saved(Profile::Owner, &[]).unwrap();
+    assert!(r.list(Profile::Owner).is_empty());
+    assert_eq!(r.saved_list().len(), 1);
+    assert!(r.dismiss_saved(Profile::Remote).is_err());
+    r.dismiss_saved(Profile::Owner).unwrap();
+    assert!(r.saved_list().is_empty());
+    assert!(Runner::with_store(Config::default(), dir.0.clone()).saved_list().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn saved_messages_work_over_the_protocol() {
+    let dir = TmpDir::new("proto");
+    let store = crate::saved::Store::new(dir.0.clone());
+    store
+        .save_live(&[crate::saved::SavedSession {
+            name: "s".into(),
+            named: false,
+            cwd: "/".into(),
+            harness: None,
+            tabs: vec!["1".into()],
+            devvm: false,
+            branch: None,
+        }])
+        .unwrap();
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let mut c = connect(&r, Profile::Owner).await;
+    let pick = |m: ServerMsg| match m {
+        ServerMsg::Saved(l) => Some(l),
+        _ => None,
+    };
+    assert_eq!(c.request(&ClientMsg::ListSaved, pick).await.unwrap().len(), 1);
+    assert!(c.request(&ClientMsg::RestoreSaved { ids: Vec::new() }, pick).await.unwrap().is_empty());
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}

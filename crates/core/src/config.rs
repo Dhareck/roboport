@@ -173,6 +173,9 @@ pub struct Harness {
     /// Add Claude Code hooks that report questions, plans and permission prompts
     #[serde(default)]
     pub claude_hooks: bool,
+    /// Extra arguments that continue the last conversation in the folder; empty starts fresh
+    #[serde(default)]
+    pub continue_args: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -207,7 +210,13 @@ impl Default for Config {
         let mut harness = BTreeMap::new();
         harness.insert(
             "claude".into(),
-            Harness { command: vec!["claude".into()], prompt_arg: true, env: BTreeMap::new(), claude_hooks: true },
+            Harness {
+                command: vec!["claude".into()],
+                prompt_arg: true,
+                env: BTreeMap::new(),
+                claude_hooks: true,
+                continue_args: vec!["--continue".into()],
+            },
         );
         Self { ui: Ui::default(), runner: Runner::default(), harness, devvm: DevVm::default() }
     }
@@ -257,6 +266,14 @@ mod tests {
     fn set_title_can_be_turned_off() {
         let c = Config::parse("[ui]\nset_title = false\n").unwrap();
         assert!(!c.ui.set_title);
+    }
+
+    #[test]
+    fn claude_continues_and_other_harnesses_start_fresh() {
+        let c = Config::default();
+        assert_eq!(c.harness["claude"].continue_args, ["--continue"]);
+        let c: Config = toml::from_str("[harness.qwen]\ncommand = [\"qwen\"]\n").unwrap();
+        assert!(c.harness["qwen"].continue_args.is_empty());
     }
 
     #[test]

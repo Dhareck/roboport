@@ -56,6 +56,10 @@ enum Cmd {
     /// List sessions
     #[command(alias = "list")]
     Ls,
+    /// List the sessions that the last runner saved before it stopped
+    Saved,
+    /// Start the saved sessions again; DevVM sessions cannot start again
+    Restore,
     /// Kill a session and its processes
     Kill {
         #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
@@ -226,6 +230,34 @@ async fn stop_runner() -> Result<bool> {
     Ok(true)
 }
 
+/// Sends a message and reads until the answer to a following Ping; returns the last `Saved` list and the error
+async fn saved_request(c: &mut Connection, msg: &ClientMsg) -> Result<(Vec<SavedInfo>, Option<String>)> {
+    c.send(msg).await?;
+    c.send(&ClientMsg::Ping).await?;
+    let (mut list, mut error) = (Vec::new(), None);
+    loop {
+        match c.recv().await? {
+            Some(ServerMsg::Saved(l)) => list = l,
+            Some(ServerMsg::Error(e)) => error = Some(e),
+            Some(ServerMsg::Pong) => return Ok((list, error)),
+            Some(_) => {}
+            None => bail!("runner closed the connection"),
+        }
+    }
+}
+
+fn saved_mark(s: &SavedInfo) -> String {
+    match (s.devvm, s.resumes, &s.harness) {
+        (true, _, _) => match &s.branch {
+            Some(b) => format!("lost (DevVM), branch {b}"),
+            None => "lost (DevVM)".into(),
+        },
+        (false, true, _) => "resumes".into(),
+        (false, false, Some(_)) => "fresh start".into(),
+        (false, false, None) => "shell".into(),
+    }
+}
+
 async fn list(c: &mut Connection) -> Result<Vec<SessionInfo>> {
     c.request(&ClientMsg::ListSessions, |m| match m {
         ServerMsg::Sessions(s) => Some(s),
@@ -387,6 +419,32 @@ async fn run(cli: Cli) -> Result<()> {
                     age(s.last_activity),
                     s.title
                 );
+            }
+        }
+        Some(Cmd::Saved) => {
+            let mut c = connect().await?;
+            let (list, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
+            if list.is_empty() {
+                println!("no saved sessions");
+            }
+            for s in &list {
+                println!("{:>4}  {:<24}  {:<24}  {}", s.id, s.name, saved_mark(s), s.cwd.display());
+            }
+        }
+        Some(Cmd::Restore) => {
+            let mut c = connect().await?;
+            let (before, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
+            let (after, error) = saved_request(&mut c, &ClientMsg::RestoreSaved { ids: Vec::new() }).await?;
+            let restored = before.len().saturating_sub(after.len());
+            println!("restored {restored} {}", if restored == 1 { "session" } else { "sessions" });
+            for s in after.iter().filter(|s| s.devvm) {
+                match &s.branch {
+                    Some(b) => println!("lost DevVM session '{}': branch {b}", s.name),
+                    None => println!("lost DevVM session '{}'", s.name),
+                }
+            }
+            if let Some(e) = error {
+                bail!("{e}");
             }
         }
         Some(Cmd::Kill { target, with_helpers }) => {
