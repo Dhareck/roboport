@@ -32,6 +32,9 @@ pub struct Separator {
     pub len: u16,
     /// Vertical line (between left and right children)
     pub vertical: bool,
+    /// A pane on each side; the split of the line is their lowest common ancestor
+    pub first: PaneId,
+    pub second: PaneId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +50,19 @@ fn share(avail: u16, ratio: u16) -> u16 {
     if avail >= 2 { a.clamp(1, avail - 1) } else { a.min(avail) }
 }
 
+fn first_pane(layout: &Layout) -> PaneId {
+    match layout {
+        Layout::Pane(id) => *id,
+        Layout::Split { first, .. } => first_pane(first),
+    }
+}
+
 fn split_area(dir: SplitDir, ratio: u16, area: Rect) -> (Rect, Rect, Separator) {
+    split_area_with(dir, ratio, area, (0, 0))
+}
+
+fn split_area_with(dir: SplitDir, ratio: u16, area: Rect, ids: (PaneId, PaneId)) -> (Rect, Rect, Separator) {
+    let (first, second) = ids;
     match dir {
         SplitDir::Horizontal => {
             let avail = area.w.saturating_sub(1);
@@ -56,7 +71,7 @@ fn split_area(dir: SplitDir, ratio: u16, area: Rect) -> (Rect, Rect, Separator) 
             (
                 Rect::new(area.x, area.y, a, area.h),
                 Rect::new(area.x + a + 1, area.y, b, area.h),
-                Separator { x: area.x + a, y: area.y, len: area.h, vertical: true },
+                Separator { x: area.x + a, y: area.y, len: area.h, vertical: true, first, second },
             )
         }
         SplitDir::Vertical => {
@@ -66,7 +81,7 @@ fn split_area(dir: SplitDir, ratio: u16, area: Rect) -> (Rect, Rect, Separator) 
             (
                 Rect::new(area.x, area.y, area.w, a),
                 Rect::new(area.x, area.y + a + 1, area.w, b),
-                Separator { x: area.x, y: area.y + a, len: area.w, vertical: false },
+                Separator { x: area.x, y: area.y + a, len: area.w, vertical: false, first, second },
             )
         }
     }
@@ -106,7 +121,7 @@ pub fn separators(layout: &Layout, area: Rect) -> Vec<Separator> {
 
 fn collect_seps(layout: &Layout, area: Rect, out: &mut Vec<Separator>) {
     if let Layout::Split { dir, ratio, first, second } = layout {
-        let (a, b, sep) = split_area(*dir, *ratio, area);
+        let (a, b, sep) = split_area_with(*dir, *ratio, area, (first_pane(first), first_pane(second)));
         out.push(sep);
         collect_seps(first, a, out);
         collect_seps(second, b, out);
@@ -141,6 +156,10 @@ pub fn resize(layout: &mut Layout, target: PaneId, dir: SplitDir, cells: i16, ar
     if *d != dir {
         return false;
     }
+    shift_ratio(dir, ratio, cells, area)
+}
+
+fn shift_ratio(dir: SplitDir, ratio: &mut u16, cells: i16, area: Rect) -> bool {
     let avail = match dir {
         SplitDir::Horizontal => area.w.saturating_sub(1),
         SplitDir::Vertical => area.h.saturating_sub(1),
@@ -151,6 +170,25 @@ pub fn resize(layout: &mut Layout, target: PaneId, dir: SplitDir, cells: i16, ar
     let want = (share(avail as u16, *ratio) as i32 + cells as i32).clamp(1, avail - 1);
     *ratio = ((want * 1000 + avail - 1) / avail).clamp(1, 999) as u16;
     true
+}
+
+/// Move the split line whose children hold panes `a` and `b` by `cells`
+pub fn resize_between(layout: &mut Layout, a: PaneId, b: PaneId, cells: i16, area: Rect) -> bool {
+    let Layout::Split { dir, ratio, first, second } = layout else {
+        return false;
+    };
+    let (ra, rb, _) = split_area(*dir, *ratio, area);
+    let (a_first, b_first) = (panes(first).contains(&a), panes(first).contains(&b));
+    let (a_second, b_second) = (panes(second).contains(&a), panes(second).contains(&b));
+    if a_first && b_first {
+        resize_between(first, a, b, cells, ra)
+    } else if a_second && b_second {
+        resize_between(second, a, b, cells, rb)
+    } else if (a_first && b_second) || (a_second && b_first) {
+        shift_ratio(*dir, ratio, cells, area)
+    } else {
+        false
+    }
 }
 
 pub fn panes(layout: &Layout) -> Vec<PaneId> {
@@ -274,6 +312,34 @@ mod tests {
         assert_eq!(rects(&l, area)[0].1.w, 1);
         assert!(resize(&mut l, 1, SplitDir::Horizontal, 500, area));
         assert_eq!(rects(&l, area)[1].1.w, 1);
+    }
+
+    #[test]
+    fn resize_between_moves_the_split_of_two_panes() {
+        let area = Rect::new(0, 0, 81, 25);
+        // Outer line has nested splits on both sides
+        let mut l = Layout::Pane(1);
+        split(&mut l, 1, SplitDir::Horizontal, 2);
+        split(&mut l, 1, SplitDir::Vertical, 3);
+        split(&mut l, 2, SplitDir::Vertical, 4);
+        let seps = separators(&l, area);
+        let outer = seps[0];
+        assert_eq!((outer.first, outer.second), (1, 2));
+        assert!(resize_between(&mut l, outer.first, outer.second, 5, area));
+        let r = rects(&l, area);
+        assert_eq!(r.iter().find(|(id, _)| *id == 1).unwrap().1.w, 45);
+        assert_eq!(r.iter().find(|(id, _)| *id == 4).unwrap().1.w, 35);
+        // An inner line moves alone
+        let inner = separators(&l, area)[2];
+        assert_eq!((inner.first, inner.second), (2, 4));
+        assert!(resize_between(&mut l, inner.first, inner.second, -2, area));
+        let r = rects(&l, area);
+        assert_eq!(r.iter().find(|(id, _)| *id == 2).unwrap().1.h, 10);
+        assert_eq!(r.iter().find(|(id, _)| *id == 1).unwrap().1.w, 45);
+        // Clamped, and unknown panes fail
+        assert!(resize_between(&mut l, 1, 2, 500, area));
+        assert_eq!(rects(&l, area).iter().find(|(id, _)| *id == 2).unwrap().1.w, 1);
+        assert!(!resize_between(&mut l, 1, 9, 1, area));
     }
 
     #[test]

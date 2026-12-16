@@ -248,6 +248,11 @@ async fn resize_pane_moves_the_split_line() {
     let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 23")).await;
     assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 23"), "screen: {screen:?}");
 
+    // The split line moves back by the 2 panes next to it
+    let panes = roboport_core::layout::panes(&runner.session_info(Profile::Owner, id).unwrap().tabs[0].layout);
+    c.send(&ClientMsg::ResizeSplit { first: panes[0], second: panes[1], cells: -3 }).await.unwrap();
+    let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 20")).await;
+    assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 20"), "screen: {screen:?}");
     // There is no vertical split line
     let err = runner.resize_pane(Profile::Owner, pane, SplitDir::Vertical, 1).unwrap_err();
     assert!(err.to_string().contains("no split line"), "{err}");

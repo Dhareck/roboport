@@ -15,7 +15,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -290,6 +290,12 @@ pub enum ClientMsg {
     ResizePane {
         pane: PaneId,
         dir: SplitDir,
+        cells: i16,
+    },
+    /// Move the split line between two panes by `cells`; negative goes left or up
+    ResizeSplit {
+        first: PaneId,
+        second: PaneId,
         cells: i16,
     },
     /// Scrollback in lines, positive goes up into history
