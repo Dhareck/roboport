@@ -49,12 +49,17 @@ pub enum Hit {
         second: PaneId,
         vertical: bool,
     },
+    /// The line between the sidebar and the panes
+    SidebarEdge,
+    /// The strip that shows while the sidebar is hidden
+    SidebarHandle,
 }
 
 /// A mouse drag that started on a part of the IDE
 #[derive(Clone, Copy, Debug)]
 pub enum Drag {
     Split { first: PaneId, second: PaneId, vertical: bool, last: (u16, u16) },
+    Sidebar,
 }
 
 /// Work the event loop must do outside of `App`
@@ -79,6 +84,10 @@ pub struct App {
     pub viewport: Size,
     pub term_size: Size,
     pub sidebar_visible: bool,
+    pub sidebar_width: u16,
+    /// Write the sidebar state to disk when it changes
+    pub persist: bool,
+    last_edge_click: Option<Instant>,
     pub focus: Focus,
     pub selected: usize,
     pub expanded: HashSet<String>,
@@ -105,6 +114,9 @@ pub struct App {
 }
 
 /// Keys do nothing for this long after an approval prompt shows
+/// Narrowest sidebar the mouse can make
+pub const MIN_SIDEBAR: u16 = 15;
+
 pub const APPROVAL_ARM: Duration = Duration::from_secs(1);
 /// Text rows of the approval band, without its border
 const APPROVAL_MAX_ROWS: u16 = 12;
@@ -119,6 +131,9 @@ impl App {
         Ok(Self {
             mode,
             sidebar_visible: mode == Mode::Ide && config.ui.sidebar,
+            sidebar_width: config.ui.sidebar_width,
+            persist: false,
+            last_edge_click: None,
             config,
             prefix,
             cwd,
@@ -202,8 +217,14 @@ impl App {
         }
         let mut main = full;
         let mut sidebar = None;
-        if self.sidebar_visible && main.width > self.config.ui.sidebar_width + 20 {
-            let w = self.config.ui.sidebar_width;
+        let mut handle = None;
+        if !self.sidebar_visible && self.mode == Mode::Ide && self.config.ui.mouse && main.width > 20 {
+            handle = Some(Rect::new(main.x, main.y, 1, main.height));
+            main.x += 1;
+            main.width -= 1;
+        }
+        if self.sidebar_visible && main.width > self.sidebar_width + 20 {
+            let w = self.sidebar_width;
             sidebar = Some(Rect::new(main.x, main.y, w, main.height));
             main.x += w + 1;
             main.width -= w + 1;
@@ -215,7 +236,7 @@ impl App {
             main.y += 1;
             main.height -= 1;
         }
-        Areas { sidebar, tabbar, panes: main, approval }
+        Areas { sidebar, handle, tabbar, panes: main, approval }
     }
 
     /// Tell the runner the pane area size when it changes
@@ -851,16 +872,11 @@ impl App {
                 }
             }
             CK::Char('b') if self.mode == Mode::Ide => {
-                self.sidebar_visible = !self.sidebar_visible;
-                if !self.sidebar_visible {
-                    self.focus = Focus::Panes;
-                }
-                self.sync_viewport();
+                self.set_sidebar(!self.sidebar_visible);
             }
             CK::Char('e') if self.mode == Mode::Ide => {
-                self.sidebar_visible = true;
+                self.set_sidebar(true);
                 self.focus = Focus::Sidebar;
-                self.sync_viewport();
             }
             CK::PageUp | CK::Char('u') => {
                 if let Some(p) = pane {
@@ -1087,6 +1103,23 @@ impl App {
                     self.drag = Some(Drag::Split { first, second, vertical, last: (m.column, m.row) });
                 }
             }
+            Some(Hit::SidebarEdge) => {
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    let double = self.last_edge_click.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+                    if double {
+                        self.last_edge_click = None;
+                        self.set_sidebar(false);
+                    } else {
+                        self.last_edge_click = Some(Instant::now());
+                        self.drag = Some(Drag::Sidebar);
+                    }
+                }
+            }
+            Some(Hit::SidebarHandle) => {
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    self.set_sidebar(true);
+                }
+            }
             Some(Hit::Tab(i)) => {
                 if let MouseEventKind::Down(CMB::Left) = m.kind {
                     self.select_tab(i);
@@ -1124,8 +1157,62 @@ impl App {
         }
     }
 
+    pub fn set_sidebar(&mut self, visible: bool) {
+        self.sidebar_visible = visible;
+        if !visible {
+            self.focus = Focus::Panes;
+        }
+        self.sync_viewport();
+        self.save_ui_state();
+    }
+
+    pub fn save_ui_state(&mut self) {
+        if !self.persist {
+            return;
+        }
+        let state = roboport_core::ui_state::UiState {
+            sidebar_width: Some(self.sidebar_width),
+            sidebar_visible: Some(self.sidebar_visible),
+        };
+        if let Err(e) = state.save() {
+            self.say(format!("cannot save the sidebar state: {e}"));
+            self.persist = false;
+        }
+    }
+
+    /// Read the saved sidebar state; the config gives the defaults
+    pub fn load_ui_state(&mut self) {
+        let st = roboport_core::ui_state::UiState::load();
+        if let Some(w) = st.sidebar_width {
+            self.sidebar_width = w.clamp(MIN_SIDEBAR, 120);
+        }
+        if let (Some(v), Mode::Ide) = (st.sidebar_visible, self.mode) {
+            self.sidebar_visible = v;
+        }
+        self.persist = true;
+    }
+
     /// Move what a drag holds. Returns true when the event is used up
     fn on_drag(&mut self, m: CME) -> bool {
+        if let Some(Drag::Sidebar) = self.drag {
+            return match m.kind {
+                MouseEventKind::Drag(CMB::Left) => {
+                    let max = self.term_size.cols.saturating_sub(21).max(MIN_SIDEBAR);
+                    let w = m.column.clamp(MIN_SIDEBAR, max);
+                    if w != self.sidebar_width {
+                        self.sidebar_width = w;
+                        self.sync_viewport();
+                    }
+                    true
+                }
+                MouseEventKind::Up(_) => {
+                    self.drag = None;
+                    self.save_ui_state();
+                    true
+                }
+                _ => false,
+            };
+        }
         let Some(Drag::Split { first, second, vertical, last }) = self.drag else {
             return false;
         };
@@ -1166,6 +1253,8 @@ impl App {
 
 pub struct Areas {
     pub sidebar: Option<Rect>,
+    /// A thin strip with a button that shows the hidden sidebar
+    pub handle: Option<Rect>,
     pub tabbar: Option<Rect>,
     pub panes: Rect,
     /// The approval prompt, outside all pane areas
@@ -1341,6 +1430,53 @@ mod tests {
         assert!(app.drag.is_none());
         let want = |cells| ClientMsg::ResizeSplit { first: 1, second: 2, cells };
         assert_eq!(sent(&mut rx), [want(3), want(-2)]);
+    }
+
+    #[test]
+    fn dragging_the_sidebar_edge_changes_the_width() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.term_size = Size::new(100, 30);
+        app.sync_viewport();
+        sent(&mut rx);
+        app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 40, 4));
+        assert_eq!(app.sidebar_width, 40);
+        assert_eq!(app.viewport.cols, 59);
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 2, 4));
+        assert_eq!(app.sidebar_width, MIN_SIDEBAR);
+        app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 99, 4));
+        assert_eq!(app.sidebar_width, 79);
+        app.on_event(mouse(MouseEventKind::Up(CMB::Left), 99, 4));
+        assert!(app.drag.is_none());
+    }
+
+    #[test]
+    fn the_approval_band_blocks_the_mouse() {
+        let (mut app, mut rx) = app();
+        sent(&mut rx);
+        app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+        assert!(app.drag.is_none());
+        assert!(sent(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn double_click_on_the_edge_hides_and_the_handle_shows() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.term_size = Size::new(100, 30);
+        app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+        app.on_event(mouse(MouseEventKind::Up(CMB::Left), 30, 4));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+        assert!(!app.sidebar_visible);
+        assert!(app.areas(Rect::new(0, 0, 100, 30)).handle.is_some());
+        app.hits.clear();
+        app.hits.push((Rect::new(0, 0, 1, 30), Hit::SidebarHandle));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 0, 3));
+        assert!(app.sidebar_visible);
     }
 
     fn titled(statuses: &[AgentStatus], pane_title: &str) -> App {

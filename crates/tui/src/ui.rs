@@ -71,6 +71,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         for y in sep.y..sep.y + sep.height {
             f.buffer_mut()[(sep.x, y)].set_symbol("│").set_style(style);
         }
+        app.hits.push((sep, Hit::SidebarEdge));
+    }
+    if let Some(r) = areas.handle {
+        for y in r.y..r.y + r.height {
+            let (sym, style) =
+                if y == r.y { ("»", Style::new().fg(th().accent)) } else { ("│", Style::new().fg(th().dim)) };
+            f.buffer_mut()[(r.x, y)].set_symbol(sym).set_style(style);
+        }
+        app.hits.push((r, Hit::SidebarHandle));
     }
     if let Some(r) = areas.tabbar {
         draw_tabbar(f, app, r);
