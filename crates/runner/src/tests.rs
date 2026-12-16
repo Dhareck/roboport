@@ -327,6 +327,42 @@ async fn client_reports_a_runner_too_old_to_answer() {
     assert!(m.to_string().contains("ends all its sessions"));
 }
 
+/// A stream that fails on each read
+struct BrokenRead;
+
+impl tokio::io::AsyncRead for BrokenRead {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+    }
+}
+
+#[tokio::test]
+async fn read_error_is_not_a_protocol_mismatch() {
+    let err = Connection::from_stream(BrokenRead, tokio::io::sink(), "test").await.err().expect("connection must fail");
+    assert!(err.downcast_ref::<crate::conn::ProtocolMismatch>().is_none(), "{err:#}");
+    assert!(format!("{err:#}").contains("cannot read the answer of the runner"), "{err:#}");
+}
+
+#[tokio::test]
+async fn error_as_first_answer_is_a_refusal() {
+    let (client, mut server) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 256];
+        let _ = server.read(&mut buf).await;
+        let _ = server.write_all(&encode(&ServerMsg::Error("busy".into()))).await;
+        let _ = server.read(&mut buf).await;
+    });
+    let (crd, cwr) = tokio::io::split(client);
+    let err = Connection::from_stream(crd, cwr, "test").await.err().expect("connection must fail");
+    assert!(err.downcast_ref::<crate::conn::ProtocolMismatch>().is_none());
+    assert!(err.to_string().contains("refused the connection: busy"), "{err}");
+}
+
 fn plain_session(runner: &std::sync::Arc<Runner>) -> SessionId {
     let req = CreateSession {
         name: None,
