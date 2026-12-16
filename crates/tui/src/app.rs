@@ -126,6 +126,9 @@ pub struct App {
     pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
     pub notify_body: HashMap<SessionId, String>,
+    /// Sessions whose notification the user clicked
+    pub clicks: UnboundedSender<SessionId>,
+    pub clicked: Option<tokio::sync::mpsc::UnboundedReceiver<SessionId>>,
     pub clipboard: Vec<String>,
     pub dirty: bool,
     pub started: Instant,
@@ -152,7 +155,10 @@ pub fn now() -> u64 {
 impl App {
     pub fn new(mode: Mode, config: Config, cwd: PathBuf, tx: UnboundedSender<ClientMsg>) -> anyhow::Result<Self> {
         let prefix = KeySpec::parse(&config.ui.prefix)?;
+        let (clicks, clicked) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
+            clicks,
+            clicked: Some(clicked),
             mode,
             sidebar_visible: mode == Mode::Ide && config.ui.sidebar,
             sidebar_width: config.ui.sidebar_width,
@@ -568,13 +574,18 @@ impl App {
             if s.status == AgentStatus::Waiting { stored.unwrap_or_else(|| reason.into()) } else { reason.into() };
         let title = format!("roboport: {}", s.name);
         self.say(format!("{} {reason}", s.name));
-        // Fire and forget, a missing notify-send is fine
-        let _ = std::process::Command::new("notify-send")
-            .args(["-a", "roboport", &title, &body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        let clicks = self.clicks.clone();
+        roboport_core::notify::send_clickable(&title, &body, move || {
+            let _ = clicks.send(id);
+        });
+    }
+
+    /// The user clicked a notification, show its session
+    pub fn on_notify_click(&mut self, id: SessionId) {
+        if self.mode == Mode::Ide && self.sessions.contains_key(&id) {
+            self.attach(id);
+            self.dirty = true;
+        }
     }
 
     // ---- terminal events ----
@@ -1530,6 +1541,19 @@ mod tests {
 
     fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) -> Vec<ClientMsg> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn notification_click_shows_the_session() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.term_size = Size::new(100, 30);
+        app.sessions.insert(2, SessionInfo { id: 2, ..Default::default() });
+        app.on_notify_click(9);
+        assert_eq!(app.attached, None);
+        app.on_notify_click(2);
+        assert_eq!(app.attached, Some(2));
+        assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::Attach { session: 2, .. })));
     }
 
     #[test]

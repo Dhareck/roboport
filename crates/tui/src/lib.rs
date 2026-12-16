@@ -240,6 +240,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
         app.open_composer();
     }
 
+    let mut clicked = app.clicked.take().expect("set in App::new");
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let mut last_shape = None;
@@ -262,6 +263,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
                 }
                 None => break Outcome::Quit,
             },
+            Some(id) = clicked.recv() => app.on_notify_click(id),
             _ = tick.tick(), if app.needs_tick() => app.tick(),
         }
         match effect {

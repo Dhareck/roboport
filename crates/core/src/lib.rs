@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod layout;
+pub mod notify;
 pub mod paths;
 pub mod policy;
 pub mod project;

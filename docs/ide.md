@@ -229,8 +229,17 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 
 - The notification text gives the reason, for example "asks a question" or "needs a permission decision"
 - roboport sends no notification for the session that you look at
+- You can click the notification to show its session in the IDE (see below)
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
+
+A click on a notification from the IDE shows its session in the IDE.
+
+- The click runs the action `default` of the notification, with the text "Open"
+- Your notification daemon must run `default` on a click, and your `notify-send` must be version 0.8 or newer
+- In dunst, set `mouse_left_click = do_action, close_current`
+- A notification from the runner (no IDE open) has no action, so a click does nothing
+- With an old `notify-send`, the notification shows without the action
 
 ## Terminal title
 The IDE sets the title of the terminal window or tab, if `set_title` is on.
