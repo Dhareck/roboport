@@ -38,7 +38,7 @@ pub enum Item {
     More { project: String, count: usize },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Sidebar(usize),
     Pane(PaneId, Rect),
@@ -98,6 +98,8 @@ pub struct App {
     pub message: Option<(String, Instant)>,
     pub hits: Vec<(Rect, Hit)>,
     pub drag: Option<Drag>,
+    /// Part of the IDE under the pointer; pane cells do not count
+    pub hover: Option<Hit>,
     /// Link runs of the last frame: x, y, width and URL
     pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
@@ -153,6 +155,7 @@ impl App {
             message: None,
             hits: Vec::new(),
             drag: None,
+            hover: None,
             links: Vec::new(),
             term_focused: true,
             notify_body: HashMap::new(),
@@ -553,7 +556,10 @@ impl App {
     // ---- terminal events ----
 
     pub fn on_event(&mut self, ev: Event) -> Effect {
-        self.dirty = true;
+        // Pointer motion draws only when the part under the pointer changes
+        if !matches!(&ev, Event::Mouse(m) if m.kind == MouseEventKind::Moved) {
+            self.dirty = true;
+        }
         match ev {
             Event::Key(k) => {
                 if k.kind == crossterm::event::KeyEventKind::Release {
@@ -1065,14 +1071,23 @@ impl App {
         if self.overlay.is_some() || !self.approvals.is_empty() {
             return;
         }
-        if self.drag.is_some() && self.on_drag(m) {
-            return;
-        }
         let hit = self
             .hits
             .iter()
             .find(|(r, _)| r.contains(ratatui::layout::Position::new(m.column, m.row)))
             .map(|(_, h)| *h);
+        let hover = if self.drag.is_some() { self.hover } else { hit.filter(|h| !matches!(h, Hit::Pane(..))) };
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+        if self.drag.is_some() && self.on_drag(m) {
+            if self.drag.is_none() {
+                self.hover = hit.filter(|h| !matches!(h, Hit::Pane(..)));
+            }
+            self.dirty = true;
+            return;
+        }
         let mods = {
             let mut v = 0;
             if m.modifiers.contains(CM::SHIFT) {
@@ -1154,6 +1169,17 @@ impl App {
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
             None => {}
+        }
+    }
+
+    /// Pointer shape for the outer terminal (OSC 22); empty means the default
+    pub fn pointer(&self) -> &'static str {
+        match self.hover {
+            Some(Hit::SidebarEdge) => "ew-resize",
+            Some(Hit::Split { vertical: true, .. }) => "ew-resize",
+            Some(Hit::Split { vertical: false, .. }) => "ns-resize",
+            Some(Hit::SidebarHandle | Hit::Tab(_) | Hit::Sidebar(_)) => "pointer",
+            _ => "",
         }
     }
 
@@ -1450,6 +1476,25 @@ mod tests {
         assert_eq!(app.sidebar_width, 79);
         app.on_event(mouse(MouseEventKind::Up(CMB::Left), 99, 4));
         assert!(app.drag.is_none());
+    }
+
+    #[test]
+    fn hover_redraws_only_when_the_part_changes() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        app.hits.push((Rect::new(0, 0, 10, 1), Hit::Sidebar(0)));
+        app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+        app.dirty = false;
+        app.on_event(mouse(MouseEventKind::Moved, 3, 0));
+        assert!(app.dirty);
+        app.dirty = false;
+        app.on_event(mouse(MouseEventKind::Moved, 4, 0));
+        assert!(!app.dirty);
+        app.on_event(mouse(MouseEventKind::Moved, 30, 9));
+        assert!(app.dirty);
+        assert_eq!(app.pointer(), "ew-resize");
+        app.on_event(mouse(MouseEventKind::Moved, 50, 9));
+        assert_eq!(app.pointer(), "");
     }
 
     #[test]

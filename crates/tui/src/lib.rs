@@ -244,6 +244,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     let mut last_shape = None;
     let mut last_title = String::new();
+    let mut last_pointer = "";
     let outcome = loop {
         let mut effect = Effect::None;
         tokio::select! {
@@ -311,6 +312,10 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
                 }
                 last_shape = shape;
             }
+            if opts.config.ui.mouse && app.pointer() != last_pointer {
+                last_pointer = app.pointer();
+                write!(out, "\x1b]22;{last_pointer}\x1b\\")?;
+            }
             if set_title {
                 let title = app.title();
                 if title != last_title {
@@ -327,6 +332,11 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     };
     if app.attached.is_some() {
         app.send(ClientMsg::Detach);
+    }
+    if !last_pointer.is_empty() {
+        let mut out = stdout();
+        let _ = write!(out, "\x1b]22;\x1b\\");
+        let _ = out.flush();
     }
     drop(terminal);
     drop(guard);

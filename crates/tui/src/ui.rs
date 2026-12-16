@@ -10,7 +10,7 @@ use roboport_core::layout;
 use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus, Hit, Item};
+use crate::app::{App, Drag, Focus, Hit, Item};
 use crate::overlay::{self, Field, Overlay};
 use crate::theme::th;
 
@@ -67,9 +67,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(r) = areas.sidebar {
         draw_sidebar(f, app, r);
         let sep = Rect::new(r.x + r.width, r.y, 1, r.height);
-        let style = if app.focus == Focus::Sidebar { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
+        let grabbed = matches!(app.drag, Some(Drag::Sidebar));
+        let lit = grabbed || app.hover == Some(Hit::SidebarEdge);
+        let style =
+            if app.focus == Focus::Sidebar || lit { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
         for y in sep.y..sep.y + sep.height {
-            f.buffer_mut()[(sep.x, y)].set_symbol("│").set_style(style);
+            f.buffer_mut()[(sep.x, y)].set_symbol(if grabbed { "┃" } else { "│" }).set_style(style);
         }
         app.hits.push((sep, Hit::SidebarEdge));
     }
@@ -273,6 +276,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let mut line_style = Style::new();
         if idx == app.selected && sidebar_focused {
             line_style = line_style.bg(th().selection_bg).fg(th().selection_fg);
+        } else if app.hover == Some(Hit::Sidebar(idx)) {
+            line_style = line_style.fg(th().accent).add_modifier(Modifier::BOLD);
         } else if matches!(item, Item::Session(id) if Some(*id) == app.attached) {
             line_style = line_style.add_modifier(Modifier::BOLD);
         }
@@ -321,6 +326,8 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
         let style = if i == active {
             Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
+        } else if app.hover == Some(Hit::Tab(i)) {
+            Style::new().fg(th().accent).add_modifier(Modifier::UNDERLINED)
         } else {
             Style::new().fg(th().dim)
         };
@@ -397,8 +404,17 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
                 let grown = Rect::new(a.x.saturating_sub(1), a.y.saturating_sub(1), a.width + 2, a.height + 2);
                 grown.contains(Position::new(x, y))
             });
-            let style = if near && rects.len() > 1 { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
-            let sym = if sep.vertical { "│" } else { "─" };
+            let this = Hit::Split { first: sep.first, second: sep.second, vertical: sep.vertical };
+            let lit = app.hover == Some(this);
+            let grabbed = lit && app.drag.is_some();
+            let style =
+                if lit || (near && rects.len() > 1) { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
+            let sym = match (sep.vertical, grabbed) {
+                (true, false) => "│",
+                (true, true) => "┃",
+                (false, false) => "─",
+                (false, true) => "━",
+            };
             buf[(x, y)].set_symbol(sym).set_style(style);
         }
         let r = if sep.vertical {
@@ -464,11 +480,26 @@ fn draw_screen(
     }
 }
 
+/// What a click or drag on a part of the IDE does
+fn hint(h: Hit) -> Option<&'static str> {
+    match h {
+        Hit::SidebarEdge => Some("drag: width, 2 clicks: hide"),
+        Hit::Split { .. } => Some("drag: resize"),
+        Hit::Sidebar(_) => Some("click: open"),
+        Hit::Tab(_) => Some("click: open tab"),
+        Hit::SidebarHandle | Hit::Pane(..) => None,
+    }
+}
+
 /// Last sidebar row: the latest message, or the roboport name
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
+    let hint = app.hover.and_then(hint);
     let line = match &app.message {
         Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().accent))),
+        None if hint.is_some() => {
+            Line::from(Span::styled(format!(" {}", truncate(hint.unwrap_or_default(), w)), Style::new().fg(th().dim)))
+        }
         None => Line::from(vec![
             Span::styled(" roboport", Style::new().fg(th().dim).add_modifier(Modifier::BOLD)),
             Span::styled(concat!(" v", env!("CARGO_PKG_VERSION")), Style::new().fg(th().dim)),
