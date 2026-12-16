@@ -429,7 +429,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::styled(" + ", lit(Hit::NewTab)));
         x += 3;
     }
-    // Buttons for the active pane, at the right end
+    // Buttons for the active pane, in the free space at the right end; they show when the pointer is there
     let buttons = [
         (PaneAction::SplitRight, "[|]"),
         (PaneAction::SplitDown, "[-]"),
@@ -437,16 +437,22 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         (PaneAction::Close, "[x]"),
     ];
     let bw = buttons.len() as u16 * 4;
-    if x + bw <= area.x + area.width {
-        let gap = area.x + area.width - bw - x;
-        spans.push(Span::raw(" ".repeat(gap as usize)));
-        let mut bx = x + gap;
-        for (a, t) in buttons {
-            hits.push((Rect::new(bx, area.y, 3, 1), Hit::PaneButton(a)));
-            spans.push(Span::styled(t, lit(Hit::PaneButton(a))));
-            spans.push(Span::raw(" "));
-            bx += 4;
+    let end = area.x + area.width;
+    // One cell stays free between the last tab or "+" and the zone
+    if x + 1 + bw <= end {
+        let zone = Rect::new(end - bw, area.y, bw, 1);
+        spans.push(Span::raw(" ".repeat((zone.x - x) as usize)));
+        let open = matches!(app.hover, Some(Hit::ButtonZone | Hit::PaneButton(_)));
+        if open {
+            for (i, (a, t)) in buttons.into_iter().enumerate() {
+                hits.push((Rect::new(zone.x + i as u16 * 4, area.y, 3, 1), Hit::PaneButton(a)));
+                spans.push(Span::styled(t, lit(Hit::PaneButton(a))));
+                spans.push(Span::raw(" "));
+            }
+        } else {
+            spans.push(Span::styled(format!("{:>w$}", "... ", w = bw as usize), Style::new().fg(th().dim)));
         }
+        hits.push((zone, Hit::ButtonZone));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     app.hits.extend(hits);
@@ -597,7 +603,12 @@ fn hint(h: Hit) -> Option<&'static str> {
         Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),
         Hit::PaneButton(PaneAction::Zoom) => Some("zoom pane"),
         Hit::PaneButton(PaneAction::Close) => Some("close pane"),
-        Hit::SidebarHandle | Hit::Pane(..) | Hit::Key(_) | Hit::PickerRow(_) | Hit::ComposerField(_) => None,
+        Hit::ButtonZone
+        | Hit::SidebarHandle
+        | Hit::Pane(..)
+        | Hit::Key(_)
+        | Hit::PickerRow(_)
+        | Hit::ComposerField(_) => None,
     }
 }
 

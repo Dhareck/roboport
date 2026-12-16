@@ -200,7 +200,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
 | Tab | click: open; middle-click or `x`: close; wheel: next or previous tab | prefix `[` `]` |
 | `+` in the tab bar | new tab | prefix `t` |
-| `[|]` `[-]` `[z]` `[x]` in the tab bar | split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
+| `...` at the right end of the tab bar | point at it to show `[|]` `[-]` `[z]` `[x]`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
 | Popup | click outside: close (not the composer, so your text stays) | `esc` |
 | Popup buttons | click: same as the key on the button | |
@@ -209,6 +209,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 
 Notes:
 - The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
+- The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
 - Closing the last tab or the last pane asks first, because that kills the session.
 - The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
 - While the approval band shows, the mouse does nothing, so no click can approve a request.

@@ -61,6 +61,8 @@ pub enum Hit {
     NewTab,
     /// A button for the active pane, at the right of the tab bar
     PaneButton(PaneAction),
+    /// The free space at the right of the tab bar; the pane buttons show while the pointer is here
+    ButtonZone,
     /// The line between the sidebar and the panes
     SidebarEdge,
     /// The strip that shows while the sidebar is hidden
@@ -1321,7 +1323,7 @@ impl App {
                 let ev = MouseEvent { kind, col, row, mods };
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
-            Some(Hit::Key(_) | Hit::PickerRow(_) | Hit::ComposerField(_)) | None => {}
+            Some(Hit::Key(_) | Hit::PickerRow(_) | Hit::ComposerField(_) | Hit::ButtonZone) | None => {}
         }
     }
 
@@ -1750,6 +1752,39 @@ mod tests {
         app.on_event(key(CK::Enter));
         assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
         assert!(sent(&mut rx).is_empty());
+    }
+
+    fn draw_hits(app: &mut App, w: u16) -> Vec<(Rect, Hit)> {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 20)).unwrap();
+        app.term_size = Size::new(w, 20);
+        app.sidebar_visible = false;
+        t.draw(|f| crate::ui::draw(f, app)).unwrap();
+        app.hits.clone()
+    }
+
+    #[test]
+    fn pane_buttons_show_only_on_hover_and_never_overlap() {
+        let (mut app, _rx) = two_tab_app();
+        let hits = draw_hits(&mut app, 100);
+        assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::PaneButton(_))));
+        let zone = hits.iter().find(|(_, h)| *h == Hit::ButtonZone).unwrap().0;
+        app.hover = Some(Hit::ButtonZone);
+        let hits = draw_hits(&mut app, 100);
+        let bar: Vec<_> = hits.iter().filter(|(r, _)| r.y == zone.y && r.height == 1).collect();
+        let n = bar.iter().filter(|(_, h)| matches!(h, Hit::PaneButton(_))).count();
+        assert_eq!(n, 4);
+        for (i, (a, ha)) in bar.iter().enumerate() {
+            for (b, hb) in &bar[i + 1..] {
+                let touch = a.intersects(*b);
+                // A tab holds its own close mark, so only those two may overlap
+                let tab_pair = matches!((ha, hb), (Hit::TabClose(_), Hit::Tab(_)) | (Hit::Tab(_), Hit::TabClose(_)));
+                let zone_pair = matches!(ha, Hit::ButtonZone) || matches!(hb, Hit::ButtonZone);
+                assert!(!touch || tab_pair || zone_pair, "{ha:?} overlaps {hb:?}");
+            }
+        }
+        // A narrow bar has no room, so no buttons and no zone
+        let hits = draw_hits(&mut app, 30);
+        assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::PaneButton(_) | Hit::ButtonZone)));
     }
 
     #[test]
