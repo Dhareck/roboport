@@ -51,12 +51,17 @@ flowchart LR
 - `PROTOCOL_VERSION` changes when the messages change
 
 ## Saved sessions
-- The runner writes the list of its sessions to `sessions.json` in the state folder, at most every second and only if the list changed
-  - The list has the name, folder, harness, tab names and, for a DevVM session, the branch
-  - Helper sessions and raw commands are not in the list
-- A stop writes the list first, then ends the sessions, so the stop does not save an empty list
-- A new runner moves the old list to `lost.json`, which is the offer; an empty old list never replaces an offer
-- `ListSaved`, `RestoreSaved` and `DismissSaved` (owner profile only) work on the offer
+- `sessions.json` in the state folder holds 2 lists: `live`, the sessions of the running runner, and `offer`, the sessions of earlier runners
+  - Each list entry has the name, folder, harness, tab names and, for a DevVM session, the branch
+  - Helper sessions and raw commands are not in the lists
+  - One write changes both lists, so a crash never shows a session in both lists or in neither
+- The runner writes the file at most every second and only if the live list changed
+- `Saved` in `crates/runner/src/saved.rs` holds the lists under one lock; take that lock before the state lock
+- A stop writes the live list a last time and freezes it under the same lock, then ends the sessions, so the stop does not save an empty list
+- A new runner moves the live list into the offer
+  - An empty live list never replaces an offer
+  - Equal entries show once, and the offer keeps the newest 20 entries
+- `ListSaved`, `RestoreSaved` and `DismissSaved` work on the offer; only the owner profile can send them
 - A restore starts the harness with its `continue_args`, so the program decides how to continue
 
 ## The runner

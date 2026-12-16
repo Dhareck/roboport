@@ -77,7 +77,9 @@ pub fn run(config: Config) -> Result<()> {
                 loop {
                     tick.tick().await;
                     r.poll_foreground();
-                    r.save_if_changed();
+                    // The save waits for fsync, which must not block a runtime thread
+                    let r = r.clone();
+                    let _ = tokio::task::spawn_blocking(move || r.save_if_changed()).await;
                 }
             });
         }
