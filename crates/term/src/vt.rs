@@ -1,7 +1,6 @@
 //! Terminal emulator backends behind one trait
 
-use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -240,6 +239,11 @@ impl Vt for AlacrittyVt {
         let mut h = LineHasher::new();
         for x in 0..self.term.columns() {
             let c = &r[Column(x)];
+            // Most cells have no extra data, and the 2 lookups below cost more than the hash
+            if c.extra.is_none() {
+                h.cell(&plain_cell(c), None, None);
+                continue;
+            }
             let link = c.hyperlink();
             let uri = link.as_ref().map(|l| l.uri()).filter(|u| is_safe_link(u));
             h.cell(&plain_cell(c), zerowidth(c), uri);
@@ -296,6 +300,7 @@ impl Vt for AlacrittyVt {
 }
 
 /// The fields of a cell without the zero-width chars and the link, which need an allocation
+#[inline]
 fn plain_cell(c: &TermCell) -> Cell {
     Cell {
         ch: if c.c == '\t' { ' ' } else { c.c },
@@ -308,19 +313,24 @@ fn plain_cell(c: &TermCell) -> Cell {
 }
 
 /// A linked cell has an empty list of zero-width chars, which is the same as none
+#[inline]
 fn zerowidth(c: &TermCell) -> Option<&[char]> {
     c.zerowidth().filter(|z| !z.is_empty())
 }
 
-/// Keyed SipHash for change detection. The key is random for each process, so a program
-/// in a pane cannot make 2 different lines give the same hash, which would hide a change
-struct LineHasher(DefaultHasher);
-
-static LINE_KEYS: OnceLock<RandomState> = OnceLock::new();
+/// Cheap multiply-rotate hash, for change detection only. It has no key, so a program
+/// that tries can make 2 different lines give the same hash, and the IDE keeps the old line
+#[derive(Default)]
+struct LineHasher(u64);
 
 impl LineHasher {
     fn new() -> Self {
-        Self(LINE_KEYS.get_or_init(RandomState::new).build_hasher())
+        Self::default()
+    }
+
+    #[inline]
+    fn word(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
 
     /// 26 bits: a 2 bit kind and 24 bits of value
@@ -332,26 +342,31 @@ impl LineHasher {
         }
     }
 
+    #[inline]
     fn cell(&mut self, c: &Cell, zerowidth: Option<&[char]>, link: Option<&str>) {
         // The presence bits come first, so an optional part cannot read as the start of the next cell
         let tags = (zerowidth.is_some() as u64) | (link.is_some() as u64) << 1;
         // A char has 21 bits; 2 words per cell keep the hash fast
-        self.0.write_u64(c.ch as u64 | (c.flags as u64) << 21 | tags << 37);
-        self.0.write_u64(Self::color(c.fg) | Self::color(c.bg) << 26);
+        self.word(c.ch as u64 | (c.flags as u64) << 21 | tags << 37);
+        self.word(Self::color(c.fg) | Self::color(c.bg) << 26);
         if let Some(z) = zerowidth {
-            self.0.write_usize(z.len());
+            self.word(z.len() as u64);
             for &ch in z {
-                self.0.write_u32(ch as u32);
+                self.word(ch as u64);
             }
         }
         if let Some(l) = link {
-            self.0.write_usize(l.len());
-            self.0.write(l.as_bytes());
+            self.word(l.len() as u64);
+            for chunk in l.as_bytes().chunks(8) {
+                let mut w = [0u8; 8];
+                w[..chunk.len()].copy_from_slice(chunk);
+                self.word(u64::from_le_bytes(w));
+            }
         }
     }
 
     fn finish(&self) -> u64 {
-        self.0.finish()
+        self.0
     }
 }
 
