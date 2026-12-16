@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "roboport"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1713,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-agent-cli"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "clap",
  "roboport-proto",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-core"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-devvm"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1750,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-guest"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "roboport-proto",
@@ -1758,7 +1758,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-proto"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "postcard",
  "serde",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-runner"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-term"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "roboport-tui"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
