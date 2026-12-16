@@ -82,6 +82,14 @@ pub enum Drag {
     Sidebar,
 }
 
+/// The scrollback search of a pane
+pub struct SearchUi {
+    pub pane: PaneId,
+    pub buf: TextBuf,
+    /// The field takes keys; else `n` and `N` go to the next and previous match
+    pub editing: bool,
+}
+
 /// Work the event loop must do outside of `App`
 pub enum Effect {
     None,
@@ -114,6 +122,7 @@ pub struct App {
     /// Parent sessions with their helper sessions folded away
     pub folded: HashSet<SessionId>,
     pub prefix_pending: bool,
+    pub search: Option<SearchUi>,
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
     pub hits: Vec<(Rect, Hit)>,
@@ -173,6 +182,7 @@ impl App {
             expanded: HashSet::new(),
             folded: HashSet::new(),
             prefix_pending: false,
+            search: None,
             overlay: None,
             message: None,
             hits: Vec::new(),
@@ -607,6 +617,9 @@ impl App {
                         Overlay::Rename(_, b) => b.insert(&text),
                         _ => {}
                     }
+                } else if let Some(s) = self.search.as_mut().filter(|s| s.editing) {
+                    s.buf.insert(&text);
+                    self.send_query();
                 } else if let Some(p) = self.active_pane() {
                     self.send(ClientMsg::Input { pane: p, event: InputEvent::Paste(text) });
                 }
@@ -666,6 +679,12 @@ impl App {
             self.prefix_pending = true;
             return Effect::None;
         }
+        if self.search.as_ref().is_some_and(|s| Some(s.pane) != self.active_pane()) {
+            self.end_search();
+        }
+        if self.search.is_some() && self.focus == Focus::Panes && k.modifiers != CM::ALT {
+            return self.search_key(k);
+        }
         let alt = k.modifiers == CM::ALT;
         if alt {
             match k.code {
@@ -702,6 +721,59 @@ impl App {
         }
         if let (Some(p), Some(key)) = (self.active_pane(), to_proto(&k)) {
             self.send(ClientMsg::Input { pane: p, event: InputEvent::Key(key) });
+        }
+        Effect::None
+    }
+
+    /// End the search and go back to the live view
+    fn end_search(&mut self) {
+        if let Some(s) = self.search.take()
+            && self.screens.contains_key(&s.pane)
+        {
+            self.send(ClientMsg::SearchEnd(s.pane));
+        }
+    }
+
+    fn send_query(&mut self) {
+        if let Some(s) = &self.search {
+            let (pane, query) = (s.pane, s.buf.text.clone());
+            self.send(ClientMsg::Search { pane, query });
+        }
+    }
+
+    fn search_key(&mut self, k: CKE) -> Effect {
+        let Some(s) = &mut self.search else { return Effect::None };
+        let ctrl = k.modifiers.contains(CM::CONTROL);
+        if k.code == CK::Esc || (ctrl && k.code == CK::Char('c')) {
+            self.end_search();
+            return Effect::None;
+        }
+        let pane = s.pane;
+        if s.editing {
+            if k.code == CK::Enter {
+                if s.buf.text.is_empty() {
+                    self.end_search();
+                } else {
+                    s.editing = false;
+                }
+            } else if s.buf.key(&k) {
+                self.send_query();
+            }
+            return Effect::None;
+        }
+        match k.code {
+            CK::Char('n') => self.send(ClientMsg::SearchStep { pane, forward: true }),
+            CK::Char('N') => self.send(ClientMsg::SearchStep { pane, forward: false }),
+            CK::Char('/') => s.editing = true,
+            CK::PageUp => {
+                let d = (self.viewport.rows / 2).max(1) as i32;
+                self.send(ClientMsg::Scroll { pane, delta: d });
+            }
+            CK::PageDown => {
+                let d = (self.viewport.rows / 2).max(1) as i32;
+                self.send(ClientMsg::Scroll { pane, delta: -d });
+            }
+            _ => {}
         }
         Effect::None
     }
@@ -809,6 +881,7 @@ impl App {
             ("X", "kill session"),
             ("g", "fetch DevVM branch into your repo"),
             ("PgUp/PgDn", "scroll"),
+            ("/", "search scrollback"),
         ];
         if self.mode == Mode::Ide {
             v.push(("b", "toggle sidebar"));
@@ -918,6 +991,11 @@ impl App {
                 if let Some(p) = pane {
                     let d = (self.viewport.rows / 2).max(1) as i32;
                     self.send(ClientMsg::Scroll { pane: p, delta: -d });
+                }
+            }
+            CK::Char('/') => {
+                if let Some(p) = pane {
+                    self.search = Some(SearchUi { pane: p, buf: TextBuf::new("", false), editing: true });
                 }
             }
             CK::Char('?') => self.overlay = Some(Overlay::Help),
@@ -1684,6 +1762,105 @@ mod tests {
             .insert(1, SessionInfo { id: 1, tabs: vec![tab(1, &[11, 12]), tab(2, &[21])], ..Default::default() });
         app.attached = Some(1);
         (app, rx)
+    }
+
+    fn start_search(app: &mut App) {
+        app.prefix_pending = true;
+        app.on_event(key(CK::Char('/')));
+    }
+
+    #[test]
+    fn search_sends_the_query_and_steps() {
+        let (mut app, mut rx) = two_tab_app();
+        start_search(&mut app);
+        assert!(app.search.as_ref().is_some_and(|s| s.pane == 11 && s.editing));
+        app.on_event(key(CK::Char('a')));
+        app.on_event(key(CK::Char('b')));
+        app.on_event(key(CK::Backspace));
+        app.on_event(key(CK::Enter));
+        assert!(!app.search.as_ref().unwrap().editing);
+        app.on_event(key(CK::Char('n')));
+        app.on_event(key(CK::Char('N')));
+        assert_eq!(
+            sent(&mut rx),
+            [
+                ClientMsg::Search { pane: 11, query: "a".into() },
+                ClientMsg::Search { pane: 11, query: "ab".into() },
+                ClientMsg::Search { pane: 11, query: "a".into() },
+                ClientMsg::SearchStep { pane: 11, forward: true },
+                ClientMsg::SearchStep { pane: 11, forward: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn search_esc_goes_back_to_the_live_view() {
+        let (mut app, mut rx) = two_tab_app();
+        app.screens.insert(11, Default::default());
+        start_search(&mut app);
+        app.on_event(key(CK::Char('x')));
+        app.on_event(key(CK::Esc));
+        assert!(app.search.is_none());
+        assert_eq!(sent(&mut rx), [ClientMsg::Search { pane: 11, query: "x".into() }, ClientMsg::SearchEnd(11)]);
+        // Keys go to the pane again
+        app.on_event(key(CK::Char('q')));
+        assert!(matches!(sent(&mut rx).as_slice(), [ClientMsg::Input { pane: 11, .. }]));
+    }
+
+    #[test]
+    fn search_with_an_empty_query_ends_on_enter() {
+        let (mut app, mut rx) = two_tab_app();
+        start_search(&mut app);
+        app.on_event(key(CK::Enter));
+        assert!(app.search.is_none());
+        assert!(sent(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn search_ends_when_the_active_pane_changes() {
+        let (mut app, mut rx) = two_tab_app();
+        app.screens.insert(11, Default::default());
+        start_search(&mut app);
+        app.sessions.get_mut(&1).unwrap().tabs[0].active_pane = 12;
+        app.on_event(key(CK::Char('x')));
+        assert!(app.search.is_none());
+        let out = sent(&mut rx);
+        assert_eq!(out[0], ClientMsg::SearchEnd(11));
+        assert!(matches!(out[1], ClientMsg::Input { pane: 12, .. }));
+    }
+
+    #[test]
+    fn search_field_and_matches_are_drawn() {
+        let (mut app, _rx) = two_tab_app();
+        app.sidebar_visible = false;
+        let mut screen = PaneScreen::default();
+        screen.apply(roboport_proto::PaneUpdate {
+            pane: 11,
+            size: Size::new(20, 3),
+            lines: vec![(
+                0,
+                "ab".chars()
+                    .map(|ch| roboport_proto::Cell { ch, flags: roboport_proto::flags::MATCH, ..Default::default() })
+                    .collect(),
+            )],
+            cursor: Default::default(),
+            display_offset: 2,
+            search: Some(roboport_proto::SearchInfo { current: 2, total: 5 }),
+        });
+        app.screens.insert(11, screen);
+        start_search(&mut app);
+        app.on_event(key(CK::Char('a')));
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = t.backend().buffer();
+        let rows: Vec<String> =
+            (0..10).map(|y| (0..60).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+        let field = rows.iter().find(|r| r.contains("/a")).expect("search field");
+        assert!(field.contains("2/5"), "{field}");
+        let y = rows.iter().position(|r| r.contains("ab")).unwrap() as u16;
+        let row = &rows[y as usize];
+        let x = row[..row.find("ab").unwrap()].chars().count() as u16;
+        assert_eq!(buf[(x, y)].bg, crate::theme::th().selection_bg);
     }
 
     #[test]

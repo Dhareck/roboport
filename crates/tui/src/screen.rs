@@ -1,6 +1,6 @@
 //! Client copy of each visible pane's screen
 
-use roboport_proto::{Cell, Cursor, PaneUpdate, Size};
+use roboport_proto::{Cell, Cursor, PaneUpdate, SearchInfo, Size};
 
 #[derive(Default)]
 pub struct PaneScreen {
@@ -8,6 +8,7 @@ pub struct PaneScreen {
     pub lines: Vec<Vec<Cell>>,
     pub cursor: Cursor,
     pub display_offset: u32,
+    pub search: Option<SearchInfo>,
 }
 
 impl PaneScreen {
@@ -23,5 +24,6 @@ impl PaneScreen {
         }
         self.cursor = u.cursor;
         self.display_offset = u.display_offset;
+        self.search = u.search;
     }
 }
