@@ -7,7 +7,7 @@ use roboport_proto::{CommandSpec, Isolation, SavedInfo, SessionId, SessionInfo};
 
 use crate::textbuf::TextBuf;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Prompt,
     Harness,
@@ -191,6 +191,16 @@ pub enum Overlay {
     /// Sessions that the last runner saved before it stopped
     Saved(Vec<SavedInfo>),
     Help,
+    /// Actions for one session, opened with a right click at the given cell
+    Menu(Menu),
+}
+
+pub struct Menu {
+    pub id: SessionId,
+    pub at: (u16, u16),
+    pub selected: usize,
+    /// Label and shortcut key of each entry
+    pub items: Vec<(&'static str, char)>,
 }
 
 #[cfg(test)]

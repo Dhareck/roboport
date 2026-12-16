@@ -15,7 +15,7 @@ use roboport_proto::*;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::keys::{KeySpec, to_proto};
-use crate::overlay::{self, Composer, Field, Overlay, Picker};
+use crate::overlay::{self, Composer, Field, Menu, Overlay, Picker};
 use crate::screen::PaneScreen;
 use crate::textbuf::TextBuf;
 
@@ -49,6 +49,12 @@ pub enum Hit {
         second: PaneId,
         vertical: bool,
     },
+    /// A button of a popup; it acts like the key (Esc is `\x1b`)
+    Key(char),
+    /// A row of the session finder
+    PickerRow(usize),
+    /// A field of the composer
+    ComposerField(Field),
     /// The close mark of a tab
     TabClose(usize),
     /// The `+` at the end of the tab bar
@@ -114,6 +120,8 @@ pub struct App {
     pub drag: Option<Drag>,
     /// Part of the IDE under the pointer; pane cells do not count
     pub hover: Option<Hit>,
+    /// Area of the popup that shows; a click outside it closes simple popups
+    pub popup: Option<Rect>,
     /// Link runs of the last frame: x, y, width and URL
     pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
@@ -170,6 +178,7 @@ impl App {
             hits: Vec::new(),
             drag: None,
             hover: None,
+            popup: None,
             links: Vec::new(),
             term_focused: true,
             notify_body: HashMap::new(),
@@ -938,6 +947,43 @@ impl App {
         }
         match ov {
             Overlay::Help => {}
+            Overlay::Menu(mut menu) => {
+                let n = menu.items.len();
+                let pick = match k.code {
+                    CK::Down | CK::Char('j') => {
+                        menu.selected = (menu.selected + 1).min(n - 1);
+                        None
+                    }
+                    CK::Up | CK::Char('k') => {
+                        menu.selected = menu.selected.saturating_sub(1);
+                        None
+                    }
+                    CK::Enter => Some(menu.items[menu.selected].1),
+                    CK::Char(c) if menu.items.iter().any(|(_, key)| *key == c) => Some(c),
+                    _ => None,
+                };
+                let Some(pick) = pick else {
+                    self.overlay = Some(Overlay::Menu(menu));
+                    return Effect::None;
+                };
+                let id = menu.id;
+                match pick {
+                    'o' => {
+                        self.attach(id);
+                        self.focus = Focus::Panes;
+                    }
+                    'r' => {
+                        let name = self.sessions.get(&id).map(|s| s.name.clone()).unwrap_or_default();
+                        self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
+                    }
+                    'x' => self.overlay = Some(Overlay::ConfirmKill(id)),
+                    _ => {
+                        if !self.folded.remove(&id) {
+                            self.folded.insert(id);
+                        }
+                    }
+                }
+            }
             Overlay::ConfirmKill(id) => match k.code {
                 CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillSession { id, with_helpers: false }),
                 CK::Char('a') | CK::Char('A') if self.descendants(id) > 0 => {
@@ -1082,8 +1128,77 @@ impl App {
         self.say(if ok { format!("opened {url}") } else { "xdg-open failed".into() });
     }
 
+    fn on_overlay_mouse(&mut self, m: CME) {
+        let pos = ratatui::layout::Position::new(m.column, m.row);
+        let hit = self.hits.iter().find(|(r, _)| r.contains(pos)).map(|(_, h)| *h);
+        let hover = hit.filter(|h| !matches!(h, Hit::Pane(..)));
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+        let key = |c: char| match c {
+            '\x1b' => CKE::new(CK::Esc, CM::NONE),
+            c => CKE::new(CK::Char(c), CM::NONE),
+        };
+        match (m.kind, hit) {
+            (MouseEventKind::Moved, Some(Hit::PickerRow(i))) => {
+                if let Some(Overlay::Picker(p)) = &mut self.overlay {
+                    p.selected = i;
+                }
+            }
+            (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp, _) => {
+                let down = m.kind == MouseEventKind::ScrollDown;
+                match &mut self.overlay {
+                    Some(Overlay::Picker(p)) => {
+                        let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                        p.selected =
+                            if down { (p.selected + 1).min(n.saturating_sub(1)) } else { p.selected.saturating_sub(1) };
+                    }
+                    Some(Overlay::Menu(_)) => {
+                        self.overlay_key(CKE::new(if down { CK::Down } else { CK::Up }, CM::NONE));
+                    }
+                    _ => {}
+                }
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::Key(c))) => {
+                let effect = self.overlay_key(key(c));
+                // Buttons never open the editor, so the effect has no work left
+                let _ = effect;
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::PickerRow(i))) => {
+                let Some(Overlay::Picker(p)) = &self.overlay else { return };
+                let id = overlay::filter(self.sessions.values(), &p.query.text).get(i).map(|s| s.id);
+                if let Some(id) = id {
+                    self.overlay = None;
+                    self.attach(id);
+                    self.focus = Focus::Panes;
+                }
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::ComposerField(f))) => {
+                if let Some(Overlay::Composer(c)) = &mut self.overlay {
+                    if c.field == f && matches!(f, Field::Harness | Field::Isolation) {
+                        c.cycle(1);
+                    }
+                    c.field = f;
+                }
+            }
+            (MouseEventKind::Down(_), None) => {
+                let outside = self.popup.is_none_or(|r| !r.contains(pos));
+                // A click outside must not throw away what the user typed in the composer
+                if outside && !matches!(self.overlay, Some(Overlay::Composer(_))) {
+                    self.overlay = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn on_mouse(&mut self, m: CME) {
-        if self.overlay.is_some() || !self.approvals.is_empty() {
+        if !self.approvals.is_empty() {
+            return;
+        }
+        if self.overlay.is_some() {
+            self.on_overlay_mouse(m);
             return;
         }
         let hit = self
@@ -1124,6 +1239,12 @@ impl App {
         match hit {
             Some(Hit::Sidebar(i)) => match m.kind {
                 MouseEventKind::Down(CMB::Left) => self.activate_item(i),
+                MouseEventKind::Down(CMB::Right) => self.open_menu(i, (m.column, m.row)),
+                MouseEventKind::Down(CMB::Middle) => {
+                    if let Some(Item::Session(id)) = self.items().get(i) {
+                        self.overlay = Some(Overlay::ConfirmKill(*id));
+                    }
+                }
                 MouseEventKind::ScrollDown => self.move_selection(1),
                 MouseEventKind::ScrollUp => self.move_selection(-1),
                 _ => {}
@@ -1200,7 +1321,7 @@ impl App {
                 let ev = MouseEvent { kind, col, row, mods };
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
-            None => {}
+            Some(Hit::Key(_) | Hit::PickerRow(_) | Hit::ComposerField(_)) | None => {}
         }
     }
 
@@ -1255,6 +1376,16 @@ impl App {
             self.sidebar_visible = v;
         }
         self.persist = true;
+    }
+
+    fn open_menu(&mut self, idx: usize, at: (u16, u16)) {
+        let Some(Item::Session(id)) = self.items().get(idx).cloned() else { return };
+        self.selected = idx;
+        let mut items = vec![("open", 'o'), ("rename", 'r'), ("kill", 'x')];
+        if self.descendants(id) > 0 {
+            items.push((if self.folded.contains(&id) { "unfold helpers" } else { "fold helpers" }, 'f'));
+        }
+        self.overlay = Some(Overlay::Menu(Menu { id, at, selected: 0, items }));
     }
 
     /// Close a tab. The last tab ends the session, so that asks first
@@ -1582,6 +1713,43 @@ mod tests {
         assert_eq!(sent(&mut rx), [ClientMsg::NewTab { session: 1, command: None }]);
         app.on_event(mouse(MouseEventKind::Down(CMB::Left), 41, 0));
         assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
+    }
+
+    #[test]
+    fn popup_buttons_act_like_keys_and_outside_clicks_close() {
+        let (mut app, mut rx) = two_tab_app();
+        app.overlay = Some(Overlay::ConfirmKill(1));
+        app.popup = Some(Rect::new(10, 10, 40, 5));
+        app.hits.push((Rect::new(11, 13, 8, 1), Hit::Key('y')));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 12, 13));
+        assert!(app.overlay.is_none());
+        assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+        // Outside click closes; inside click on no button keeps the popup
+        app.overlay = Some(Overlay::ConfirmKill(1));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 20, 11));
+        assert!(app.overlay.is_some());
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 1, 1));
+        assert!(app.overlay.is_none());
+        // The composer keeps its text on an outside click
+        app.open_composer();
+        app.popup = Some(Rect::new(10, 10, 40, 5));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 1, 1));
+        assert!(matches!(app.overlay, Some(Overlay::Composer(_))));
+    }
+
+    #[test]
+    fn right_click_opens_the_session_menu() {
+        let (mut app, mut rx) = two_tab_app();
+        app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
+        assert_eq!(app.items(), [Item::Project("~".into()), Item::Session(1)]);
+        app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
+        let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
+        assert_eq!(menu.id, 1);
+        app.on_event(key(CK::Char('j')));
+        app.on_event(key(CK::Char('j')));
+        app.on_event(key(CK::Enter));
+        assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
+        assert!(sent(&mut rx).is_empty());
     }
 
     #[test]
