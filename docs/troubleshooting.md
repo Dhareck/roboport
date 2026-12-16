@@ -13,7 +13,7 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - The next time the IDE starts, a popup offers to start the saved sessions again; push `r` to restore them
 - Without the IDE, run `roboport saved` and `roboport restore`
 - A DevVM session cannot start again, because the VM disk is gone; the popup shows the branch of the session, and `roboport fetch` cannot reach the VM
-- The offer stays in `~/.local/state/roboport/lost.json` until you restore or dismiss the sessions
+- The offer stays in the same file until you restore or dismiss the sessions; it keeps the newest 20 sessions
 
 ### The prefix key does nothing
 - Your terminal or your desktop can catch `ctrl+space`, for example for an input method
@@ -33,6 +33,7 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
   - Push `n` or `Esc` to keep the old runner and leave
 - In other commands, run `roboport runner stop`; the next command starts a new runner
 - `roboport runner stop` also works with a runner too old to answer; the command sends the runner a stop signal
+- If the runner does not stop in 30 seconds, the command stops waiting and shows an error; read the runner log
 
 ### A config change has no effect
 - The runner reads the configuration at its start

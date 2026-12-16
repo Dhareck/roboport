@@ -215,19 +215,30 @@ async fn stop_runner() -> Result<bool> {
         Ok(mut c) => {
             c.send(&ClientMsg::Shutdown).await?;
             // The runner closes the connection when it stops
-            while c.recv().await.ok().flatten().is_some() {}
+            let closed = async { while c.recv().await.ok().flatten().is_some() {} };
+            tokio::time::timeout(STOP_WAIT, closed).await.map_err(|_| stop_timeout())?;
         }
         // A runner of another version: stop it with SIGTERM, which it handles like Shutdown
         Err(e) => {
             let pid = cred.filter(|c| c.uid() == unsafe { libc::getuid() }).and_then(|c| c.pid()).ok_or(e)?;
             // SAFETY: plain kill(2) on the PID of our own runner
             unsafe { libc::kill(pid, libc::SIGTERM) };
-            while conn::try_connect_local().await.is_some() {
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
+            let gone = async {
+                while conn::try_connect_local().await.is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            };
+            tokio::time::timeout(STOP_WAIT, gone).await.map_err(|_| stop_timeout())?;
         }
     }
     Ok(true)
+}
+
+/// The runner stops its VMs before it exits, which can take some seconds
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn stop_timeout() -> anyhow::Error {
+    anyhow::anyhow!("the runner did not stop in {} s; look at the runner log", STOP_WAIT.as_secs())
 }
 
 /// Sends a message and reads until the answer to a following Ping; returns the last `Saved` list and the error
@@ -243,18 +254,6 @@ async fn saved_request(c: &mut Connection, msg: &ClientMsg) -> Result<(Vec<Saved
             Some(_) => {}
             None => bail!("runner closed the connection"),
         }
-    }
-}
-
-fn saved_mark(s: &SavedInfo) -> String {
-    match (s.devvm, s.resumes, &s.harness) {
-        (true, _, _) => match &s.branch {
-            Some(b) => format!("lost (DevVM), branch {b}"),
-            None => "lost (DevVM)".into(),
-        },
-        (false, true, _) => "resumes".into(),
-        (false, false, Some(_)) => "fresh start".into(),
-        (false, false, None) => "shell".into(),
     }
 }
 
@@ -428,7 +427,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("no saved sessions");
             }
             for s in &list {
-                println!("{:>4}  {:<24}  {:<24}  {}", s.id, s.name, saved_mark(s), s.cwd.display());
+                println!("{:>4}  {:<24}  {:<24}  {}", s.id, s.name, s.mark(), s.cwd.display());
             }
         }
         Some(Cmd::Restore) => {
@@ -451,15 +450,12 @@ async fn run(cli: Cli) -> Result<()> {
             let mut c = connect().await?;
             let sessions = list(&mut c).await?;
             let id = resolve(&sessions, &target)?;
-            let mut ids = vec![id];
-            if with_helpers {
-                let mut i = 0;
-                while i < ids.len() {
-                    let parent = ids[i];
-                    ids.extend(sessions.iter().filter(|s| s.parent == Some(parent)).map(|s| s.id));
-                    i += 1;
-                }
-            }
+            // The same walk as in the runner, on the list that the runner sent
+            let ids = if with_helpers {
+                roboport_proto::with_helpers(id, sessions.iter().map(|s| (s.id, s.parent)))
+            } else {
+                vec![id]
+            };
             c.send(&ClientMsg::KillSession { id, with_helpers }).await?;
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
             match ids.len() {

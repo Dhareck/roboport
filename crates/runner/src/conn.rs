@@ -107,11 +107,12 @@ impl Connection {
                 }
                 profile
             }
-            Ok(Some(ServerMsg::Error(e))) if !e.starts_with("protocol version") => {
-                bail!("runner refused the connection: {e}")
-            }
+            Ok(Some(ServerMsg::Error(e))) => bail!("runner refused the connection: {e}"),
             Ok(None) => bail!("runner closed the connection"),
-            Ok(Some(_)) | Err(_) => return Err(unknown.into()),
+            Ok(Some(_)) => return Err(unknown.into()),
+            Err(e) if e.downcast_ref::<FrameError>().is_some() => return Err(unknown.into()),
+            // An I/O error says nothing about the version, and a mismatch offers to stop the runner
+            Err(e) => return Err(e.context("cannot read the answer of the runner")),
         };
         Ok(Self { reader, writer, profile })
     }

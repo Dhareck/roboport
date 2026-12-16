@@ -194,15 +194,18 @@ impl Conn {
                 }
             }
             ClientMsg::Approve { id, allow } => r.approve(p, id, allow)?,
-            ClientMsg::ListSaved => self.out.push(ServerMsg::Saved(r.saved_list())),
+            ClientMsg::ListSaved => self.out.push(ServerMsg::Saved(r.saved_list(p)?)),
             ClientMsg::RestoreSaved { ids } => {
                 let result = r.restore_saved(p, &ids);
-                self.out.push(ServerMsg::Saved(r.saved_list()));
+                // A failed restore still changes the offer
+                if let Ok(list) = r.saved_list(p) {
+                    self.out.push(ServerMsg::Saved(list));
+                }
                 result?
             }
             ClientMsg::DismissSaved => {
                 r.dismiss_saved(p)?;
-                self.out.push(ServerMsg::Saved(r.saved_list()));
+                self.out.push(ServerMsg::Saved(r.saved_list(p)?));
             }
             ClientMsg::Shutdown => {
                 if p != Profile::Owner {

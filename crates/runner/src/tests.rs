@@ -327,6 +327,42 @@ async fn client_reports_a_runner_too_old_to_answer() {
     assert!(m.to_string().contains("ends all its sessions"));
 }
 
+/// A stream that fails on each read
+struct BrokenRead;
+
+impl tokio::io::AsyncRead for BrokenRead {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+    }
+}
+
+#[tokio::test]
+async fn read_error_is_not_a_protocol_mismatch() {
+    let err = Connection::from_stream(BrokenRead, tokio::io::sink(), "test").await.err().expect("connection must fail");
+    assert!(err.downcast_ref::<crate::conn::ProtocolMismatch>().is_none(), "{err:#}");
+    assert!(format!("{err:#}").contains("cannot read the answer of the runner"), "{err:#}");
+}
+
+#[tokio::test]
+async fn error_as_first_answer_is_a_refusal() {
+    let (client, mut server) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut buf = [0u8; 256];
+        let _ = server.read(&mut buf).await;
+        let _ = server.write_all(&encode(&ServerMsg::Error("busy".into()))).await;
+        let _ = server.read(&mut buf).await;
+    });
+    let (crd, cwr) = tokio::io::split(client);
+    let err = Connection::from_stream(crd, cwr, "test").await.err().expect("connection must fail");
+    assert!(err.downcast_ref::<crate::conn::ProtocolMismatch>().is_none());
+    assert!(err.to_string().contains("refused the connection: busy"), "{err}");
+}
+
 fn plain_session(runner: &std::sync::Arc<Runner>) -> SessionId {
     let req = CreateSession {
         name: None,
@@ -386,6 +422,16 @@ impl Drop for TmpDir {
     }
 }
 
+/// The file that a runner leaves with one live session
+fn save_live(dir: &TmpDir, s: crate::saved::SavedSession) {
+    let file = crate::saved::SavedFile { live: vec![s], offer: Vec::new() };
+    crate::saved::write(&dir.0.join("sessions.json"), &file).unwrap();
+}
+
+fn offer(r: &Runner) -> Vec<SavedInfo> {
+    r.saved_list(Profile::Owner).unwrap()
+}
+
 fn session_req(name: &str, command: CommandSpec) -> CreateSession {
     CreateSession {
         name: Some(name.into()),
@@ -410,22 +456,22 @@ async fn saved_sessions_survive_a_stop_and_restore() {
     a.save_if_changed();
 
     let b = Runner::with_store(Config::default(), dir.0.clone());
-    let offer = b.saved_list();
-    assert_eq!(offer.len(), 1);
-    assert_eq!((offer[0].name.as_str(), offer[0].devvm, offer[0].harness.clone()), ("alpha", false, None));
+    let saved = offer(&b);
+    assert_eq!(saved.len(), 1);
+    assert_eq!((saved[0].name.as_str(), saved[0].devvm, saved[0].harness.clone()), ("alpha", false, None));
     assert!(b.restore_saved(Profile::Remote, &[]).is_err());
     b.restore_saved(Profile::Owner, &[]).unwrap();
     let list = b.list(Profile::Owner);
     assert_eq!(list.len(), 1);
     assert_eq!((list[0].name.as_str(), list[0].tabs.len()), ("alpha", 2));
-    assert!(b.saved_list().is_empty());
+    assert!(offer(&b).is_empty());
     b.shutdown();
 
     // The restored session was live when b stopped, so the next runner offers it once, not twice
     let c = Runner::with_store(Config::default(), dir.0.clone());
-    assert_eq!(c.saved_list().len(), 1);
+    assert_eq!(offer(&c).len(), 1);
     c.dismiss_saved(Profile::Owner).unwrap();
-    assert!(Runner::with_store(Config::default(), dir.0.clone()).saved_list().is_empty());
+    assert!(offer(&Runner::with_store(Config::default(), dir.0.clone())).is_empty());
 }
 
 #[tokio::test]
@@ -448,7 +494,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
     a.shutdown();
 
     let b = Runner::with_store(config, dir.0.clone());
-    assert!(b.saved_list()[0].resumes);
+    assert!(offer(&b)[0].resumes);
     b.restore_saved(Profile::Owner, &[]).unwrap();
     let sid = b.list(Profile::Owner)[0].id;
     let mut seen = Vec::new();
@@ -466,7 +512,6 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
 #[tokio::test]
 async fn devvm_entries_are_listed_but_never_restored() {
     let dir = TmpDir::new("lost");
-    let store = crate::saved::Store::new(dir.0.clone());
     let lost = crate::saved::SavedSession {
         name: "vm1".into(),
         named: true,
@@ -476,37 +521,43 @@ async fn devvm_entries_are_listed_but_never_restored() {
         devvm: true,
         branch: Some("roboport/vm1-1-abcd".into()),
     };
-    store.save_live(&[lost]).unwrap();
+    save_live(&dir, lost);
     let r = Runner::with_store(Config::default(), dir.0.clone());
-    let offer = r.saved_list();
-    assert_eq!(offer.len(), 1);
-    assert!(offer[0].devvm && offer[0].branch.as_deref() == Some("roboport/vm1-1-abcd"));
+    let saved = offer(&r);
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].devvm && saved[0].branch.as_deref() == Some("roboport/vm1-1-abcd"));
     r.restore_saved(Profile::Owner, &[]).unwrap();
     assert!(r.list(Profile::Owner).is_empty());
-    assert_eq!(r.saved_list().len(), 1);
+    assert_eq!(offer(&r).len(), 1);
     assert!(r.dismiss_saved(Profile::Remote).is_err());
     r.dismiss_saved(Profile::Owner).unwrap();
-    assert!(r.saved_list().is_empty());
-    assert!(Runner::with_store(Config::default(), dir.0.clone()).saved_list().is_empty());
+    assert!(offer(&r).is_empty());
+    assert!(offer(&Runner::with_store(Config::default(), dir.0.clone())).is_empty());
     r.shutdown();
 }
 
 #[tokio::test]
 async fn saved_messages_work_over_the_protocol() {
     let dir = TmpDir::new("proto");
-    let store = crate::saved::Store::new(dir.0.clone());
-    store
-        .save_live(&[crate::saved::SavedSession {
+    save_live(
+        &dir,
+        crate::saved::SavedSession {
             name: "s".into(),
             named: false,
             cwd: "/".into(),
             harness: None,
-            tabs: vec!["1".into()],
+            tabs: vec!["main".into(), "logs".into()],
             devvm: false,
             branch: None,
-        }])
-        .unwrap();
+        },
+    );
     let r = Runner::with_store(Config::default(), dir.0.clone());
+    // A remote client cannot see the names and folders of naked sessions
+    let mut remote = connect(&r, Profile::Remote).await;
+    let err = remote.request(&ClientMsg::ListSaved, |_| None::<()>).await.unwrap_err();
+    assert!(err.to_string().contains("only the owner"), "{err}");
+    let err = remote.request(&ClientMsg::DismissSaved, |_| None::<()>).await.unwrap_err();
+    assert!(err.to_string().contains("only the owner"), "{err}");
     let mut c = connect(&r, Profile::Owner).await;
     let pick = |m: ServerMsg| match m {
         ServerMsg::Saved(l) => Some(l),
@@ -514,6 +565,10 @@ async fn saved_messages_work_over_the_protocol() {
     };
     assert_eq!(c.request(&ClientMsg::ListSaved, pick).await.unwrap().len(), 1);
     assert!(c.request(&ClientMsg::RestoreSaved { ids: Vec::new() }, pick).await.unwrap().is_empty());
-    assert_eq!(r.list(Profile::Owner).len(), 1);
+    let list = r.list(Profile::Owner);
+    assert_eq!(list.len(), 1);
+    // The restored tabs keep their names
+    let tabs: Vec<&str> = list[0].tabs.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tabs, ["main", "logs"]);
     r.shutdown();
 }

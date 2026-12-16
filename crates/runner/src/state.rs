@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,7 +23,7 @@ use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
-use crate::saved::{SavedSession, Store};
+use crate::saved::{Saved, SavedSession};
 
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
@@ -227,13 +227,8 @@ pub struct Runner {
     ides: AtomicU64,
     /// Marks the VM containers of this runner
     vm_label: String,
-    /// Where the session list is saved; None in tests
-    store: Option<Store>,
-    /// Sessions of the last runner that the user can start again, with ids for clients
-    offer: Mutex<Vec<(u64, SavedSession)>>,
-    last_saved: Mutex<Option<Vec<SavedSession>>>,
-    /// Set at shutdown, so the empty list of a stopped runner is never saved
-    frozen: AtomicBool,
+    /// The saved session list and the offer of the last runner
+    saved: Saved,
 }
 
 /// argv, extra env, is a shell
@@ -270,18 +265,10 @@ impl Runner {
 
     /// A runner that saves its session list in `dir` and offers the list of the last runner
     pub fn with_store(config: Config, dir: PathBuf) -> Arc<Self> {
-        Self::build(config, Some(Store::new(dir)))
+        Self::build(config, Some(dir))
     }
 
-    fn build(config: Config, store: Option<Store>) -> Arc<Self> {
-        let next_saved = AtomicU64::new(1);
-        let offer = store
-            .as_ref()
-            .map(|s| s.take_offer())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| (next_saved.fetch_add(1, Ordering::Relaxed), s))
-            .collect();
+    fn build(config: Config, dir: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             config,
             state: Mutex::new(State::default()),
@@ -292,10 +279,7 @@ impl Runner {
             next_conn: AtomicU64::new(1),
             ides: AtomicU64::new(0),
             vm_label: vm_label(),
-            store,
-            offer: Mutex::new(offer),
-            last_saved: Mutex::new(None),
-            frozen: AtomicBool::new(false),
+            saved: Saved::open(dir),
         })
     }
 
@@ -870,17 +854,13 @@ impl Runner {
         let panes: Vec<PaneId> = {
             let st = self.state();
             self.check_session(&st, profile, id)?;
-            let mut ids = vec![id];
-            if with_helpers {
-                let mut i = 0;
-                while i < ids.len() {
-                    let parent = ids[i];
-                    ids.extend(st.sessions.values().filter(|s| s.parent == Some(parent)).map(|s| s.id));
-                    i += 1;
-                }
-                for helper in &ids[1..] {
-                    self.check_session(&st, profile, *helper)?;
-                }
+            let ids = if with_helpers {
+                roboport_proto::with_helpers(id, st.sessions.values().map(|s| (s.id, s.parent)))
+            } else {
+                vec![id]
+            };
+            for helper in &ids[1..] {
+                self.check_session(&st, profile, *helper)?;
             }
             ids.iter().flat_map(|s| st.sessions[s].tabs.iter().flat_map(|t| layout::panes(&t.layout))).collect()
         };
@@ -1114,8 +1094,7 @@ impl Runner {
     }
 
     pub fn shutdown(&self) {
-        self.save_if_changed();
-        self.frozen.store(true, Ordering::Relaxed);
+        self.saved.freeze(|| self.snapshot());
         let vms: Vec<Arc<VmHandle>> = self.state().sessions.values_mut().filter_map(|s| s.vm.take()).collect();
         let ids: Vec<PaneId> = self.state().panes.keys().copied().collect();
         for id in ids {
@@ -1149,51 +1128,15 @@ impl Runner {
 
     /// Writes the session list if it changed; the daemon calls this every second
     pub fn save_if_changed(&self) {
-        let Some(store) = &self.store else { return };
-        if self.frozen.load(Ordering::Relaxed) {
-            return;
-        }
-        let now = self.snapshot();
-        let mut last = self.last_saved.lock().unwrap_or_else(|e| e.into_inner());
-        if last.as_ref() == Some(&now) {
-            return;
-        }
-        match store.save_live(&now) {
-            Ok(()) => *last = Some(now),
-            Err(e) => tracing::warn!("cannot save the session list: {e}"),
-        }
+        self.saved.save_live(|| self.snapshot());
     }
 
-    fn offer(&self) -> MutexGuard<'_, Vec<(u64, SavedSession)>> {
-        self.offer.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn write_offer(&self) {
-        if let Some(store) = &self.store {
-            let list: Vec<SavedSession> = self.offer().iter().map(|(_, s)| s.clone()).collect();
-            if let Err(e) = store.save_offer(&list) {
-                tracing::warn!("cannot save the offer: {e}");
-            }
+    /// The offer has names and folders of naked sessions, so only the owner can read it
+    pub fn saved_list(&self, profile: Profile) -> Result<Vec<SavedInfo>> {
+        if profile != Profile::Owner {
+            bail!("only the owner can list saved sessions");
         }
-    }
-
-    pub fn saved_list(&self) -> Vec<SavedInfo> {
-        self.offer()
-            .iter()
-            .map(|(id, s)| SavedInfo {
-                id: *id,
-                name: s.name.clone(),
-                cwd: s.cwd.clone(),
-                harness: s.harness.clone(),
-                devvm: s.devvm,
-                branch: s.branch.clone(),
-                resumes: s
-                    .harness
-                    .as_ref()
-                    .and_then(|h| self.config.harness.get(h))
-                    .is_some_and(|h| !h.continue_args.is_empty()),
-            })
-            .collect()
+        Ok(self.saved.list(&self.config))
     }
 
     /// Starts saved sessions again; `ids` empty means all that can restart
@@ -1201,21 +1144,7 @@ impl Runner {
         if profile != Profile::Owner {
             bail!("only the owner can restore sessions");
         }
-        let picked: Vec<(u64, SavedSession)> = {
-            let mut offer = self.offer();
-            let (take, keep): (Vec<_>, Vec<_>) =
-                offer.drain(..).partition(|(id, s)| !s.devvm && (ids.is_empty() || ids.contains(id)));
-            *offer = keep;
-            take
-        };
-        let mut failed = Vec::new();
-        for (id, s) in picked {
-            if let Err(e) = self.restore_one(&s) {
-                failed.push(format!("{}: {e}", s.name));
-                self.offer().push((id, s));
-            }
-        }
-        self.write_offer();
+        let failed = self.saved.restore(ids, |s| self.restore_one(s), || self.snapshot());
         if !failed.is_empty() {
             bail!("cannot restore {}", failed.join("; "));
         }
@@ -1240,6 +1169,14 @@ impl Runner {
         for _ in s.tabs.iter().skip(1) {
             self.new_tab(Profile::Owner, sid, None)?;
         }
+        let mut st = self.state();
+        let session = st.sessions.get_mut(&sid).context("session is gone")?;
+        for (tab, name) in session.tabs.iter_mut().zip(&s.tabs) {
+            tab.name = name.clone();
+        }
+        session.active_tab = 0;
+        drop(st);
+        self.emit(RunnerEvent::Session(sid));
         Ok(())
     }
 
@@ -1247,8 +1184,7 @@ impl Runner {
         if profile != Profile::Owner {
             bail!("only the owner can dismiss saved sessions");
         }
-        self.offer().clear();
-        self.write_offer();
+        self.saved.dismiss();
         Ok(())
     }
 
