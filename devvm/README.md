@@ -54,7 +54,9 @@ Before you run the check:
 - Store a token with write access to a scratch repo: `roboport secret set github`
   - A fine-grained token with "Contents: read and write" on the scratch repo is the safest choice
   - The token of `gh auth token` also works, but it has access to all your repos
-- Use a scratch repo that has a GitHub `origin`
+- Use a scratch repo that has a GitHub `origin` and a branch such as `main`
+  - If the origin is empty, the pushed session branch becomes the default branch, and GitHub does not delete a default branch
+  - The script stops with a message in that situation
 
 ```bash
 devvm/check-github-push.sh PATH_TO_SCRATCH_REPO
@@ -76,7 +78,15 @@ devvm/check-github-push.sh PATH_TO_SCRATCH_REPO --other OWNER/REPO --only 1,2
 - Check 3 finds tokens by their prefix: `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_`
   - The script cannot compare with the real token, because no command prints a secret
 
-### Result
-Not run with a real token yet.
-I ran the script without a real token (no `github` secret).
-Check 2 passes only because no credential exists. Checks 1 and 3 fail, as they must without a token.
+### Result of 2026-12-16
+The owner ran the script with a real token (roboport 0.1.0, protocol 10, commit `d36395c`).
+
+| Check | Result |
+|---|---|
+| 1: push of the session branch to the session repo | PASS |
+| 2: push to `octocat/Hello-World` | PASS: `remote: No anonymous write access`, so the proxy sent no token to the other repo |
+| 3: fake token in the VM | PASS: a fake token, no value that looks like a real token |
+
+- The branch delete after check 1 failed, because the scratch repo was empty and the pushed branch became its default branch
+  - The script now checks for an empty origin before the push
+- The scratch repo had a default branch problem only; the token swap had no bug

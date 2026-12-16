@@ -53,6 +53,19 @@ if wants 1 || wants 3; then
     }
 fi
 
+# An empty origin would make the pushed session branch its default branch, and GitHub
+# does not delete a default branch
+if wants 1; then
+    heads=$(git -C "$REPO" ls-remote --heads origin 2>&1) || {
+        echo "cannot read the origin of $REPO: $(head -1 <<<"$heads")" >&2
+        exit 2
+    }
+    grep -qv 'refs/heads/roboport/' <<<"$heads" || {
+        echo "the origin of $REPO has no branch except roboport/...: push a main branch first" >&2
+        exit 2
+    }
+fi
+
 # Not in /tmp: /tmp is often a RAM disk
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}
 mkdir -p "$CACHE"
@@ -65,7 +78,11 @@ SESSION=gh-check
 PUSHED=""   # branch that check 1 made in the origin and did not delete yet
 
 delete_branch() {
-    git -C "$REPO" push origin --delete "$1" >/dev/null 2>&1
+    local out
+    out=$(git -C "$REPO" push origin --delete "$1" 2>&1) || {
+        echo "delete failed: $(tr '\n' ' ' <<<"$out" | cut -c1-200)"
+        return 1
+    }
 }
 
 cleanup() {
