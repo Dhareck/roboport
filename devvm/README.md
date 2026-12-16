@@ -41,3 +41,42 @@ All 17 checks passed.
 
 What the check does not cover: the answer to an approval in the IDE (approve or deny with a key).
 The roboport CLI has no command to answer an approval, so a script cannot do this step.
+
+## GitHub push with a real token
+The script `check-github-push.sh` checks the GitHub token swap with a real token (issue #22).
+Only the owner can run the check, because the check needs the real GitHub token.
+
+The VM never gets your SSH key.
+In the VM, `origin` is the HTTPS URL, and `git push` uses a fake token.
+The proxy of the runner replaces the fake token with the real token, and only for the session repo.
+
+Before you run the check:
+- Store a token with write access to a scratch repo: `roboport secret set github`
+  - A fine-grained token with "Contents: read and write" on the scratch repo is the safest choice
+  - The token of `gh auth token` also works, but it has access to all your repos
+- Use a scratch repo that has a GitHub `origin`
+
+```bash
+devvm/check-github-push.sh PATH_TO_SCRATCH_REPO
+devvm/check-github-push.sh PATH_TO_SCRATCH_REPO --other OWNER/REPO --only 1,2
+```
+
+| Check | What the script does | Expected |
+|---|---|---|
+| 1 | In the VM, commits on the session branch and runs `git push origin HEAD` | the push works, and the branch is in the origin |
+| 2 | In the VM, pushes to another repo (default `octocat/Hello-World`, or `--other`) | the push fails |
+| 3 | Tests `env` and `git config -l` in the VM | a `roboport_fake_` value is there, and no value looks like a real token |
+
+- The script starts its own runner, so the script does not touch your sessions
+- The script prints no token and no environment; check 3 prints only 2 counts
+- Check 1 makes a branch `roboport/...` in the origin and deletes the branch with `git push origin --delete`
+  - This step uses your normal git access, for example your SSH key
+  - If the step fails, the script prints the command to run
+- The `--other` repo must be a repo that your token cannot write to
+- Check 3 finds tokens by their prefix: `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_`
+  - The script cannot compare with the real token, because no command prints a secret
+
+### Result
+Not run with a real token yet.
+I ran the script without a real token (no `github` secret).
+Check 2 passes only because no credential exists. Checks 1 and 3 fail, as they must without a token.
