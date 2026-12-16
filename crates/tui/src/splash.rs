@@ -98,10 +98,10 @@ pub fn draw(f: &mut Frame, area: Rect, art: &Art, t: Duration, prefix: &str) {
         }
     }
 
-    let key = |k: String| Span::styled(k, Style::new().fg(th().accent));
+    let key = |k: String| Span::styled(k, Style::new().fg(th().key));
     let text = vec![
         Line::from(""),
-        Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled("roboport", Style::new().fg(th().project).add_modifier(Modifier::BOLD))),
         Line::from(""),
         Line::from(vec![key(format!("{prefix} c")), Span::raw("   start a new session")]),
         Line::from(vec![key(format!("{prefix} ?")), Span::raw("   all keys")]),

@@ -102,7 +102,7 @@ A color is one of these values:
 
 | Color | Use |
 |---|---|
-| `accent` | focus, the session on screen, project names |
+| `accent` | focus, the active tab, the session on screen |
 | `dim` | secondary text and lines |
 | `on_accent` | text on an accent background |
 | `selection_bg`, `selection_fg` | the cursor row in lists |
@@ -112,6 +112,9 @@ A color is one of these values:
 | `question` | Claude asks a question |
 | `attention` | Claude waits for a permission decision or a plan approval |
 | `ok`, `error` | a program that stopped with exit code 0, or with an error |
+| `project` | project names in the sidebar, the title on the start screen |
+| `key` | key hints and buttons |
+| `message` | messages in the footer and the search prompt |
 
 The IDE does not start if the theme name or a color is not valid, and shows the reason.
 

@@ -102,7 +102,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             1,
         );
         f.render_widget(Clear, r);
-        f.render_widget(Paragraph::new(text).style(Style::new().fg(th().on_accent).bg(th().accent)), r);
+        f.render_widget(Paragraph::new(text).style(Style::new().fg(th().on_accent).bg(th().message)), r);
     }
     if let Some(r) = areas.approval {
         // Dim everything else; the band is the only active part
@@ -190,9 +190,9 @@ fn button_row(f: &mut Frame, app: &mut App, area: Rect, buttons: &[(&str, char)]
         let r = Rect::new(x, area.y, w, 1);
         let lit = app.hover == Some(Hit::Key(*key));
         let style = if lit {
-            Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
+            Style::new().fg(th().on_accent).bg(th().key).add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(th().accent)
+            Style::new().fg(th().key)
         };
         f.render_widget(Paragraph::new(Span::styled(*label, style)), r);
         app.hits.push((r, Hit::Key(*key)));
@@ -218,7 +218,7 @@ fn draw_menu(f: &mut Frame, app: &mut App, full: Rect) {
                 Style::new()
             };
             let line = Line::from(vec![
-                Span::styled(format!(" {key} "), style.fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {key} "), style.fg(th().key).add_modifier(Modifier::BOLD)),
                 Span::styled(format!("{label:<w$}", w = (w as usize).saturating_sub(5)), style),
             ]);
             (Rect::new(r.x + 1, r.y + 1 + i as u16, w.saturating_sub(2), 1), *key, line)
@@ -303,7 +303,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let branch = tree[idx].1.as_str();
         let line = match item {
             Item::Project(p) => {
-                Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().accent).add_modifier(Modifier::BOLD)))
+                Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().project).add_modifier(Modifier::BOLD)))
             }
             Item::Session(id) => {
                 let Some(s) = app.sessions.get(id) else {
@@ -554,8 +554,11 @@ fn separator_arms(seps: &[layout::Separator]) -> std::collections::HashMap<(u16,
     let mut arms = std::collections::HashMap::new();
     for sep in seps {
         for i in 0..sep.len {
-            let (cell, bits) =
-                if sep.vertical { ((sep.x, sep.y + i), ARM_UP | ARM_DOWN) } else { ((sep.x + i, sep.y), ARM_LEFT | ARM_RIGHT) };
+            let (cell, bits) = if sep.vertical {
+                ((sep.x, sep.y + i), ARM_UP | ARM_DOWN)
+            } else {
+                ((sep.x + i, sep.y), ARM_LEFT | ARM_RIGHT)
+            };
             arms.insert(cell, bits);
         }
     }
@@ -654,7 +657,7 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
     let hint = app.hover.and_then(hint);
     let line = match &app.message {
-        Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().accent))),
+        Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().message))),
         None if hint.is_some() => {
             Line::from(Span::styled(format!(" {}", truncate(hint.unwrap_or_default(), w)), Style::new().fg(th().dim)))
         }
@@ -673,7 +676,7 @@ fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
         .iter()
         .map(|(k, l)| {
             Line::from(vec![
-                Span::styled(format!("{k:>key_w$}"), Style::new().fg(th().accent).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{k:>key_w$}"), Style::new().fg(th().key).add_modifier(Modifier::BOLD)),
                 Span::raw("  "),
                 Span::raw(*l),
             ])
@@ -840,7 +843,7 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
     f.render_widget(block, r);
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("> ", Style::new().fg(th().accent)),
+            Span::styled("> ", Style::new().fg(th().message)),
             Span::raw(p.query.text.as_str()),
         ])),
         Rect::new(inner.x, inner.y, inner.width, 1),
