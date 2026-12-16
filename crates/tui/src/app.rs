@@ -1788,13 +1788,21 @@ mod tests {
     }
 
     #[test]
-    fn tab_close_mark_shows_only_on_the_hovered_tab() {
+    fn tab_close_mark_shows_only_on_its_corner() {
         let (mut app, _rx) = two_tab_app();
         let closes = |h: &[(Rect, Hit)]| h.iter().filter(|(_, h)| matches!(h, Hit::TabClose(_))).count();
-        assert_eq!(closes(&draw_hits(&mut app, 100)), 0);
+        let text = |app: &mut App| {
+            let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+            t.draw(|f| crate::ui::draw(f, app)).unwrap();
+            t.backend().buffer().content().iter().take(100).map(|c| c.symbol()).collect::<String>()
+        };
+        // The corner area exists always; the mark shows only with the pointer on it
+        assert_eq!(closes(&draw_hits(&mut app, 100)), 2);
         app.hover = Some(Hit::Tab(1));
+        assert!(!text(&mut app).contains('x'));
+        app.hover = Some(Hit::TabClose(1));
+        assert!(text(&mut app).contains('x'));
         let hits = draw_hits(&mut app, 100);
-        assert_eq!(closes(&hits), 1);
         assert!(hits.iter().any(|(_, h)| *h == Hit::TabClose(1)));
         assert!(hits.iter().any(|(_, h)| *h == Hit::NewTab));
     }

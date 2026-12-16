@@ -402,12 +402,10 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         let mark = if zoomed { "[z] " } else { "" };
         let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
-        // The close mark covers the last 2 cells of the tab while the pointer is on the tab
+        // The close mark covers the last 2 cells of the tab while the pointer is on those cells
         let cw = 2;
-        let shown = matches!(app.hover, Some(Hit::Tab(j) | Hit::TabClose(j)) if j == i);
-        if shown {
-            hits.push((Rect::new(x + w - cw, area.y, cw, 1), Hit::TabClose(i)));
-        }
+        let shown = app.hover == Some(Hit::TabClose(i));
+        hits.push((Rect::new(x + w - cw, area.y, cw, 1), Hit::TabClose(i)));
         hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
         x += w;
         spans.push(Span::styled(" ", style));
@@ -425,12 +423,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
                 head.push(' ');
             }
             spans.push(Span::styled(head, style));
-            let close_style = if app.hover == Some(Hit::TabClose(i)) {
-                Style::new().fg(th().error).add_modifier(Modifier::BOLD)
-            } else {
-                style
-            };
-            spans.push(Span::styled("x ", close_style));
+            spans.push(Span::styled("x ", Style::new().fg(th().error).add_modifier(Modifier::BOLD)));
         } else {
             spans.push(Span::styled(label, style));
         }
