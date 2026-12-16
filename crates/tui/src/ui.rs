@@ -418,7 +418,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     if x + 3 <= area.x + area.width {
         hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
         // The hit area stays, so the pointer can find the hidden mark
-        let mark = if app.hover == Some(Hit::NewTab) { " + " } else { " . " };
+        let mark = if app.hover == Some(Hit::NewTab) { " + " } else { "   " };
         spans.push(Span::styled(mark, lit(Hit::NewTab)));
         x += 3;
     }
