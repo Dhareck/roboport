@@ -334,6 +334,10 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     let Some(s) = app.session().cloned() else {
+        if let Some(art) = crate::splash::pick(area) {
+            crate::splash::draw(f, area, art, app.started.elapsed(), &app.prefix.label());
+            return;
+        }
         let text = vec![
             Line::from(""),
             Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),

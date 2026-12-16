@@ -1102,9 +1102,10 @@ impl App {
         }
     }
 
-    /// Something animates (spinner) or a message must expire
+    /// Something animates (spinner, start screen drones) or a message must expire
     pub fn needs_tick(&self) -> bool {
-        self.sessions.values().any(|s| s.status == AgentStatus::Working)
+        self.session().is_none()
+            || self.sessions.values().any(|s| s.status == AgentStatus::Working)
             || self.message.is_some()
             || self.approvals.first().is_some_and(|(_, t)| t.elapsed() < APPROVAL_ARM * 2)
     }

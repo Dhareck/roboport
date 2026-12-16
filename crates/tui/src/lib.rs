@@ -6,6 +6,7 @@ mod keys;
 mod outer;
 mod overlay;
 mod screen;
+mod splash;
 mod textbuf;
 mod theme;
 mod ui;
