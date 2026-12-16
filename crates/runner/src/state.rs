@@ -854,17 +854,13 @@ impl Runner {
         let panes: Vec<PaneId> = {
             let st = self.state();
             self.check_session(&st, profile, id)?;
-            let mut ids = vec![id];
-            if with_helpers {
-                let mut i = 0;
-                while i < ids.len() {
-                    let parent = ids[i];
-                    ids.extend(st.sessions.values().filter(|s| s.parent == Some(parent)).map(|s| s.id));
-                    i += 1;
-                }
-                for helper in &ids[1..] {
-                    self.check_session(&st, profile, *helper)?;
-                }
+            let ids = if with_helpers {
+                roboport_proto::with_helpers(id, st.sessions.values().map(|s| (s.id, s.parent)))
+            } else {
+                vec![id]
+            };
+            for helper in &ids[1..] {
+                self.check_session(&st, profile, *helper)?;
             }
             ids.iter().flat_map(|s| st.sessions[s].tabs.iter().flat_map(|t| layout::panes(&t.layout))).collect()
         };

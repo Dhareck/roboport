@@ -267,16 +267,7 @@ impl App {
 
     /// Number of helper sessions under a session, at all depths
     pub fn descendants(&self, id: SessionId) -> usize {
-        let kids = self.children();
-        let mut stack = vec![id];
-        let mut n = 0;
-        while let Some(x) = stack.pop() {
-            for &c in kids.get(&x).into_iter().flatten() {
-                n += 1;
-                stack.push(c);
-            }
-        }
-        n
+        roboport_proto::with_helpers(id, self.sessions.values().map(|s| (s.id, s.parent))).len() - 1
     }
 
     /// Sidebar rows with the tree lines in front of each session

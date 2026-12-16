@@ -77,6 +77,38 @@ pub struct SavedInfo {
     pub resumes: bool,
 }
 
+impl SavedInfo {
+    /// What a restore does with the session
+    pub fn mark(&self) -> String {
+        match (self.devvm, self.resumes, &self.harness) {
+            (true, _, _) => match &self.branch {
+                Some(b) => format!("lost (DevVM), branch {b}"),
+                None => "lost (DevVM)".into(),
+            },
+            (false, true, _) => "resumes".into(),
+            (false, false, Some(_)) => "fresh start".into(),
+            (false, false, None) => "shell".into(),
+        }
+    }
+}
+
+/// `id` first, then all sessions that it started, and theirs. `pairs` holds (session, parent)
+pub fn with_helpers(id: SessionId, pairs: impl IntoIterator<Item = (SessionId, Option<SessionId>)>) -> Vec<SessionId> {
+    let pairs: Vec<_> = pairs.into_iter().collect();
+    let mut ids = vec![id];
+    let mut i = 0;
+    while i < ids.len() {
+        let parent = ids[i];
+        for &(s, p) in &pairs {
+            if p == Some(parent) && !ids.contains(&s) {
+                ids.push(s);
+            }
+        }
+        i += 1;
+    }
+    ids
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateSession {
     pub name: Option<String>,
@@ -324,6 +356,20 @@ pub enum ServerMsg {
     Pong,
     /// Answer to ListSaved, RestoreSaved and DismissSaved
     Saved(Vec<SavedInfo>),
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn with_helpers_walks_all_depths() {
+        let pairs = [(1, None), (2, Some(1)), (3, Some(2)), (4, None), (5, Some(1))];
+        assert_eq!(with_helpers(1, pairs), [1, 2, 5, 3]);
+        assert_eq!(with_helpers(4, pairs), [4]);
+        // A cycle cannot happen, but it must not loop
+        assert_eq!(with_helpers(7, [(7, Some(8)), (8, Some(7))]), [7, 8]);
+    }
 }
 
 #[cfg(test)]

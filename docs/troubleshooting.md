@@ -33,6 +33,7 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
   - Push `n` or `Esc` to keep the old runner and leave
 - In other commands, run `roboport runner stop`; the next command starts a new runner
 - `roboport runner stop` also works with a runner too old to answer; the command sends the runner a stop signal
+- If the runner does not stop in 30 seconds, the command stops waiting and shows an error; read the runner log
 
 ### A config change has no effect
 - The runner reads the configuration at its start

@@ -139,16 +139,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let noun = if n == 1 { "session" } else { "sessions" };
             let mut text = vec![Line::from(format!("{n} {noun} from before the runner stopped:"))];
             for s in list.iter().take(8) {
-                let mark = match (s.devvm, s.resumes, &s.harness) {
-                    (true, _, _) => match &s.branch {
-                        Some(b) => format!("lost (DevVM), branch {b}"),
-                        None => "lost (DevVM)".to_string(),
-                    },
-                    (false, true, _) => "resumes".to_string(),
-                    (false, false, Some(_)) => "fresh start".to_string(),
-                    (false, false, None) => "shell".to_string(),
-                };
-                let line: String = format!("  {}  ({mark})", s.name).chars().filter(|c| !c.is_control()).collect();
+                let line: String =
+                    format!("  {}  ({})", s.name, s.mark()).chars().filter(|c| !c.is_control()).collect();
                 text.push(Line::from(line));
             }
             if n > 8 {
