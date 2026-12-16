@@ -49,10 +49,24 @@ pub enum Hit {
         second: PaneId,
         vertical: bool,
     },
+    /// The close mark of a tab
+    TabClose(usize),
+    /// The `+` at the end of the tab bar
+    NewTab,
+    /// A button for the active pane, at the right of the tab bar
+    PaneButton(PaneAction),
     /// The line between the sidebar and the panes
     SidebarEdge,
     /// The strip that shows while the sidebar is hidden
     SidebarHandle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneAction {
+    SplitRight,
+    SplitDown,
+    Zoom,
+    Close,
 }
 
 /// A mouse drag that started on a part of the IDE
@@ -234,7 +248,8 @@ impl App {
         }
         let mut tabbar = None;
         let zoomed = |s: &SessionInfo| s.active_tab().is_some_and(|t| t.zoomed.is_some());
-        if self.session().is_some_and(|s| s.tabs.len() > 1 || zoomed(s)) && main.height > 2 {
+        let bar = |s: &SessionInfo| self.config.ui.mouse || s.tabs.len() > 1 || zoomed(s);
+        if self.session().is_some_and(bar) && main.height > 2 {
             tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
             main.y += 1;
             main.height -= 1;
@@ -1135,9 +1150,26 @@ impl App {
                     self.set_sidebar(true);
                 }
             }
-            Some(Hit::Tab(i)) => {
+            Some(Hit::Tab(i)) => match m.kind {
+                MouseEventKind::Down(CMB::Left) => self.select_tab(i),
+                MouseEventKind::Down(CMB::Middle) => self.close_tab(i),
+                MouseEventKind::ScrollUp => self.step_tab(-1),
+                MouseEventKind::ScrollDown => self.step_tab(1),
+                _ => {}
+            },
+            Some(Hit::TabClose(i)) => {
                 if let MouseEventKind::Down(CMB::Left) = m.kind {
-                    self.select_tab(i);
+                    self.close_tab(i);
+                }
+            }
+            Some(Hit::NewTab) => {
+                if let (MouseEventKind::Down(CMB::Left), Some(id)) = (m.kind, self.attached) {
+                    self.send(ClientMsg::NewTab { session: id, command: None });
+                }
+            }
+            Some(Hit::PaneButton(a)) => {
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    self.pane_action(a);
                 }
             }
             Some(Hit::Pane(pane, rect)) => {
@@ -1178,7 +1210,14 @@ impl App {
             Some(Hit::SidebarEdge) => "ew-resize",
             Some(Hit::Split { vertical: true, .. }) => "ew-resize",
             Some(Hit::Split { vertical: false, .. }) => "ns-resize",
-            Some(Hit::SidebarHandle | Hit::Tab(_) | Hit::Sidebar(_)) => "pointer",
+            Some(
+                Hit::SidebarHandle
+                | Hit::Tab(_)
+                | Hit::Sidebar(_)
+                | Hit::TabClose(_)
+                | Hit::NewTab
+                | Hit::PaneButton(_),
+            ) => "pointer",
             _ => "",
         }
     }
@@ -1216,6 +1255,36 @@ impl App {
             self.sidebar_visible = v;
         }
         self.persist = true;
+    }
+
+    /// Close a tab. The last tab ends the session, so that asks first
+    fn close_tab(&mut self, index: usize) {
+        let Some(s) = self.session() else { return };
+        let Some(tab) = s.tabs.get(index) else { return };
+        if s.tabs.len() == 1 {
+            self.overlay = Some(Overlay::ConfirmKill(s.id));
+            return;
+        }
+        let panes: Vec<PaneId> = tab.panes.iter().map(|p| p.id).collect();
+        for p in panes {
+            self.send(ClientMsg::ClosePane(p));
+        }
+    }
+
+    fn pane_action(&mut self, action: PaneAction) {
+        let Some(pane) = self.active_pane() else { return };
+        match action {
+            PaneAction::SplitRight => self.send(ClientMsg::Split { pane, dir: SplitDir::Horizontal, command: None }),
+            PaneAction::SplitDown => self.send(ClientMsg::Split { pane, dir: SplitDir::Vertical, command: None }),
+            PaneAction::Zoom => self.send(ClientMsg::ToggleZoom(pane)),
+            PaneAction::Close => {
+                let last = self.session().is_some_and(|s| s.tabs.len() == 1 && s.tabs[0].panes.len() <= 1);
+                match self.attached {
+                    Some(id) if last => self.overlay = Some(Overlay::ConfirmKill(id)),
+                    _ => self.send(ClientMsg::ClosePane(pane)),
+                }
+            }
+        }
     }
 
     /// Move what a drag holds. Returns true when the event is used up
@@ -1476,6 +1545,53 @@ mod tests {
         assert_eq!(app.sidebar_width, 79);
         app.on_event(mouse(MouseEventKind::Up(CMB::Left), 99, 4));
         assert!(app.drag.is_none());
+    }
+
+    fn two_tab_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+        let tab = |id: u64, panes: &[u64]| TabInfo {
+            id,
+            name: id.to_string(),
+            layout: Layout::Pane(panes[0]),
+            active_pane: panes[0],
+            zoomed: None,
+            panes: panes
+                .iter()
+                .map(|&p| PaneInfo { id: p, title: String::new(), status: AgentStatus::Idle, exit_code: None })
+                .collect(),
+        };
+        app.sessions
+            .insert(1, SessionInfo { id: 1, tabs: vec![tab(1, &[11, 12]), tab(2, &[21])], ..Default::default() });
+        app.attached = Some(1);
+        (app, rx)
+    }
+
+    #[test]
+    fn tab_buttons_close_and_create_tabs() {
+        let (mut app, mut rx) = two_tab_app();
+        app.hits.push((Rect::new(10, 0, 2, 1), Hit::TabClose(0)));
+        app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
+        app.hits.push((Rect::new(30, 0, 3, 1), Hit::NewTab));
+        app.hits.push((Rect::new(40, 0, 3, 1), Hit::PaneButton(PaneAction::SplitRight)));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 10, 0));
+        assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
+        app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
+        assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 31, 0));
+        assert_eq!(sent(&mut rx), [ClientMsg::NewTab { session: 1, command: None }]);
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 41, 0));
+        assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
+    }
+
+    #[test]
+    fn closing_the_last_tab_asks_first() {
+        let (mut app, mut rx) = two_tab_app();
+        app.sessions.get_mut(&1).unwrap().tabs.truncate(1);
+        app.hits.push((Rect::new(10, 0, 2, 1), Hit::TabClose(0)));
+        app.on_event(mouse(MouseEventKind::Down(CMB::Left), 10, 0));
+        assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
+        assert!(sent(&mut rx).is_empty());
     }
 
     #[test]

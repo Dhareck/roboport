@@ -10,7 +10,7 @@ use roboport_core::layout;
 use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Drag, Focus, Hit, Item};
+use crate::app::{App, Drag, Focus, Hit, Item, PaneAction};
 use crate::overlay::{self, Field, Overlay};
 use crate::theme::th;
 
@@ -338,11 +338,51 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         let mark = if zoomed { "[z] " } else { "" };
         let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
-        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
-        x += w;
+        // The close mark is part of the tab, so it goes before the tab in the hit list
+        let cw = 2;
+        hits.push((Rect::new(x + w, area.y, cw, 1), Hit::TabClose(i)));
+        hits.push((Rect::new(x, area.y, w + cw, 1), Hit::Tab(i)));
+        x += w + cw;
         spans.push(Span::styled(" ", style));
         spans.push(glyph);
         spans.push(Span::styled(label, style));
+        let close_style = if app.hover == Some(Hit::TabClose(i)) {
+            Style::new().fg(th().error).add_modifier(Modifier::BOLD)
+        } else {
+            style
+        };
+        spans.push(Span::styled("x ", close_style));
+    }
+    let lit = |h: Hit| {
+        if app.hover == Some(h) {
+            Style::new().fg(th().accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(th().dim)
+        }
+    };
+    if x + 3 <= area.x + area.width {
+        hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
+        spans.push(Span::styled(" + ", lit(Hit::NewTab)));
+        x += 3;
+    }
+    // Buttons for the active pane, at the right end
+    let buttons = [
+        (PaneAction::SplitRight, "[|]"),
+        (PaneAction::SplitDown, "[-]"),
+        (PaneAction::Zoom, "[z]"),
+        (PaneAction::Close, "[x]"),
+    ];
+    let bw = buttons.len() as u16 * 4;
+    if x + bw <= area.x + area.width {
+        let gap = area.x + area.width - bw - x;
+        spans.push(Span::raw(" ".repeat(gap as usize)));
+        let mut bx = x + gap;
+        for (a, t) in buttons {
+            hits.push((Rect::new(bx, area.y, 3, 1), Hit::PaneButton(a)));
+            spans.push(Span::styled(t, lit(Hit::PaneButton(a))));
+            spans.push(Span::raw(" "));
+            bx += 4;
+        }
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     app.hits.extend(hits);
@@ -487,6 +527,12 @@ fn hint(h: Hit) -> Option<&'static str> {
         Hit::Split { .. } => Some("drag: resize"),
         Hit::Sidebar(_) => Some("click: open"),
         Hit::Tab(_) => Some("click: open tab"),
+        Hit::TabClose(_) => Some("click: close tab"),
+        Hit::NewTab => Some("click: new tab"),
+        Hit::PaneButton(PaneAction::SplitRight) => Some("split right"),
+        Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),
+        Hit::PaneButton(PaneAction::Zoom) => Some("zoom pane"),
+        Hit::PaneButton(PaneAction::Close) => Some("close pane"),
         Hit::SidebarHandle | Hit::Pane(..) => None,
     }
 }
