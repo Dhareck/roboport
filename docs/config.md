@@ -27,6 +27,7 @@ clipboard_write = true
 command = ["claude"]
 prompt_arg = true
 claude_hooks = true
+continue_args = ["--continue"]
 
 [devvm]
 base_image = "docker.io/library/alpine:3"
@@ -142,6 +143,7 @@ env = { AIDER_DARK_MODE = "1" }
 | `prompt_arg` | `true` | add the first prompt as the last argument |
 | `env` | `{}` | extra environment variables |
 | `claude_hooks` | `false` (`true` for `claude`) | add Claude Code hooks that tell roboport about questions, plans and permission prompts |
+| `continue_args` | `[]` (`["--continue"]` for `claude`) | arguments that continue the last conversation; roboport adds them when it restores a saved session |
 
 With `claude_hooks`, roboport starts the program as `claude --settings '<hooks>'`.
 The `--settings` flag applies to that one process only, so roboport does not change your Claude settings files.

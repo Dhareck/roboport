@@ -7,9 +7,13 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - `roboport ls` does not start the runner
 - Run `roboport` or `roboport new` to start the runner
 
-### The IDE shows no sessions after a restart of the computer
-- The runner and its sessions stop when the computer stops
-- Start new sessions
+### The IDE shows no sessions after a restart of the computer or the runner
+- The runner and its sessions stop when the computer or the runner stops
+- The runner writes the session list to `~/.local/state/roboport/sessions.json` every second
+- The next time the IDE starts, a popup offers to start the saved sessions again; push `r` to restore them
+- Without the IDE, run `roboport saved` and `roboport restore`
+- A DevVM session cannot start again, because the VM disk is gone; the popup shows the branch of the session, and `roboport fetch` cannot reach the VM
+- The offer stays in `~/.local/state/roboport/lost.json` until you restore or dismiss the sessions
 
 ### The prefix key does nothing
 - Your terminal or your desktop can catch `ctrl+space`, for example for an input method

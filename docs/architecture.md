@@ -50,6 +50,15 @@ flowchart LR
   - A test in `crates/proto/src/lib.rs` checks the variant order
 - `PROTOCOL_VERSION` changes when the messages change
 
+## Saved sessions
+- The runner writes the list of its sessions to `sessions.json` in the state folder, at most every second and only if the list changed
+  - The list has the name, folder, harness, tab names and, for a DevVM session, the branch
+  - Helper sessions and raw commands are not in the list
+- A stop writes the list first, then ends the sessions, so the stop does not save an empty list
+- A new runner moves the old list to `lost.json`, which is the offer; an empty old list never replaces an offer
+- `ListSaved`, `RestoreSaved` and `DismissSaved` (owner profile only) work on the offer
+- A restore starts the harness with its `continue_args`, so the program decides how to continue
+
 ## The runner
 - `Runner` in `crates/runner/src/state.rs` holds all state in one mutex
   - Lock order: the state lock first, then a pane lock

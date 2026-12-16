@@ -83,6 +83,37 @@ The parent id is `-` for a session that you started, and the id of the parent se
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
 
+## roboport saved
+```bash
+roboport saved
+```
+
+Lists the sessions that the last runner saved before the runner stopped.
+The list has the name, a mark and the folder of each session.
+
+| Mark | Meaning |
+|---|---|
+| `resumes` | the harness continues its last conversation in the folder |
+| `fresh start` | the harness has no `continue_args`, so it starts new |
+| `shell` | a shell in the folder |
+| `lost (DevVM)` | the VM disk is gone; the mark shows the branch to fetch, if any |
+
+If no runner runs, this command starts one.
+The IDE shows the same list in a popup at the start of the IDE.
+
+## roboport restore
+```bash
+roboport restore
+```
+
+Starts all saved sessions again, except the DevVM sessions.
+
+- A `claude` session starts as `claude --continue` in its folder, so the conversation comes back
+- A shell session starts a shell in its folder; each extra tab starts a shell
+- roboport does not restore the splits of a tab; each tab has 1 pane
+- A session that cannot start stays in the saved list, and the command prints the reason
+- To forget the saved sessions, push `d` in the IDE popup
+
 ## roboport kill
 ```bash
 roboport kill TARGET

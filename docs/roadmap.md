@@ -45,7 +45,7 @@ Gate for the release: the DevVM checks pass in a real VM.
 ## Phase 2: Trust and continuity (v1.2)
 Aim: an update or a restart does not lose work, and DevVM use feels safe.
 
-- Sessions come back after a runner restart
+- Sessions come back after a runner restart (done)
 - A done state and an archive for sessions
   - The archive and the restart of sessions use the same saved session record
   - Build them together
