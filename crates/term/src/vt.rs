@@ -1,12 +1,14 @@
 //! Terminal emulator backends behind one trait
 
-use std::sync::{Arc, Mutex};
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
+use alacritty_terminal::grid::Row;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{self, NamedColor, Processor};
 use roboport_proto::{Cell, Color, Cursor, CursorShape, OuterColors, Rgb, Size, flags};
@@ -30,13 +32,7 @@ pub trait Vt: Send {
     /// One row of the current view
     fn line(&self, row: u16) -> Vec<Cell>;
     /// Hash of one row: equal rows give equal hashes, without building the cells
-    fn line_hash(&self, row: u16) -> u64 {
-        let mut h = FastHash::default();
-        for c in self.line(row) {
-            h.cell(&c);
-        }
-        h.0
-    }
+    fn line_hash(&self, row: u16) -> u64;
     fn cursor(&self) -> Cursor;
     fn modes(&self) -> Modes;
     /// Positive goes up into history
@@ -87,6 +83,12 @@ pub struct VtOptions {
 }
 
 impl AlacrittyVt {
+    /// One row of the current view, with the scrollback offset
+    fn row(&self, row: u16) -> &Row<TermCell> {
+        let grid = self.term.grid();
+        &grid[Line(row as i32 - grid.display_offset() as i32)]
+    }
+
     pub fn new(size: Size, opts: VtOptions) -> Self {
         let config = Config {
             scrolling_history: opts.scrollback,
@@ -220,52 +222,29 @@ impl Vt for AlacrittyVt {
     }
 
     fn line(&self, row: u16) -> Vec<Cell> {
-        let grid = self.term.grid();
-        let offset = grid.display_offset() as i32;
-        let line = Line(row as i32 - offset);
-        let cols = self.term.columns();
-        let mut out = Vec::with_capacity(cols);
-        let r = &grid[line];
-        for x in 0..cols {
-            let c = &r[Column(x)];
-            out.push(Cell {
-                ch: if c.c == '\t' { ' ' } else { c.c },
-                extra: c.zerowidth().map(|z| z.iter().collect()),
-                fg: map_color(c.fg),
-                bg: map_color(c.bg),
-                flags: map_flags(c.flags),
-                link: c.hyperlink().and_then(|h| safe_link(h.uri())),
-            });
-        }
-        out
+        let r = self.row(row);
+        (0..self.term.columns())
+            .map(|x| {
+                let c = &r[Column(x)];
+                Cell {
+                    extra: zerowidth(c).map(|z| z.iter().collect()),
+                    link: c.hyperlink().map(|l| l.uri().to_owned()).filter(|u| is_safe_link(u)),
+                    ..plain_cell(c)
+                }
+            })
+            .collect()
     }
 
     fn line_hash(&self, row: u16) -> u64 {
-        let grid = self.term.grid();
-        let line = Line(row as i32 - grid.display_offset() as i32);
-        let r = &grid[line];
-        let mut h = FastHash::default();
+        let r = self.row(row);
+        let mut h = LineHasher::new();
         for x in 0..self.term.columns() {
             let c = &r[Column(x)];
-            h.cell(&Cell {
-                ch: if c.c == '\t' { ' ' } else { c.c },
-                extra: None,
-                fg: map_color(c.fg),
-                bg: map_color(c.bg),
-                flags: map_flags(c.flags),
-                link: None,
-            });
-            if let Some(z) = c.zerowidth() {
-                h.word(1 + z.len() as u64);
-                for &ch in z {
-                    h.word(ch as u64);
-                }
-            }
-            if let Some(link) = c.hyperlink().and_then(|l| safe_link(l.uri())) {
-                h.bytes(link.as_bytes());
-            }
+            let link = c.hyperlink();
+            let uri = link.as_ref().map(|l| l.uri()).filter(|u| is_safe_link(u));
+            h.cell(&plain_cell(c), zerowidth(c), uri);
         }
-        h.0
+        h.finish()
     }
 
     fn cursor(&self) -> Cursor {
@@ -316,53 +295,72 @@ impl Vt for AlacrittyVt {
     }
 }
 
-/// A link from a program goes to the real terminal, so keep only plain web and mail links
-/// Cheap multiply-rotate hash, for change detection only
-#[derive(Default)]
-struct FastHash(u64);
-
-impl FastHash {
-    #[inline]
-    fn word(&mut self, w: u64) {
-        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-
-    fn bytes(&mut self, b: &[u8]) {
-        self.word(b.len() as u64);
-        for chunk in b.chunks(8) {
-            let mut w = [0u8; 8];
-            w[..chunk.len()].copy_from_slice(chunk);
-            self.word(u64::from_le_bytes(w));
-        }
-    }
-
-    fn color(c: Color) -> u64 {
-        match c {
-            Color::Default => 0,
-            Color::Indexed(i) => 1 << 32 | i as u64,
-            Color::Rgb(Rgb { r, g, b }) => 2 << 32 | (r as u64) << 16 | (g as u64) << 8 | b as u64,
-        }
-    }
-
-    #[inline]
-    fn cell(&mut self, c: &Cell) {
-        self.word(c.ch as u64 | (c.flags as u64) << 32);
-        self.word(Self::color(c.fg));
-        self.word(Self::color(c.bg));
-        if let Some(e) = &c.extra {
-            self.bytes(e.as_bytes());
-        }
-        if let Some(l) = &c.link {
-            self.bytes(l.as_bytes());
-        }
+/// The fields of a cell without the zero-width chars and the link, which need an allocation
+fn plain_cell(c: &TermCell) -> Cell {
+    Cell {
+        ch: if c.c == '\t' { ' ' } else { c.c },
+        extra: None,
+        fg: map_color(c.fg),
+        bg: map_color(c.bg),
+        flags: map_flags(c.flags),
+        link: None,
     }
 }
 
-fn safe_link(uri: &str) -> Option<String> {
-    let lower = uri.to_ascii_lowercase();
-    let scheme_ok = ["http://", "https://", "mailto:"].iter().any(|s| lower.starts_with(s));
-    let clean = uri.len() <= 2048 && uri.chars().all(|c| !c.is_control() && !c.is_whitespace());
-    (scheme_ok && clean).then(|| uri.to_owned())
+/// A linked cell has an empty list of zero-width chars, which is the same as none
+fn zerowidth(c: &TermCell) -> Option<&[char]> {
+    c.zerowidth().filter(|z| !z.is_empty())
+}
+
+/// Keyed SipHash for change detection. The key is random for each process, so a program
+/// in a pane cannot make 2 different lines give the same hash, which would hide a change
+struct LineHasher(DefaultHasher);
+
+static LINE_KEYS: OnceLock<RandomState> = OnceLock::new();
+
+impl LineHasher {
+    fn new() -> Self {
+        Self(LINE_KEYS.get_or_init(RandomState::new).build_hasher())
+    }
+
+    /// 26 bits: a 2 bit kind and 24 bits of value
+    fn color(c: Color) -> u64 {
+        match c {
+            Color::Default => 0,
+            Color::Indexed(i) => 1 << 24 | i as u64,
+            Color::Rgb(Rgb { r, g, b }) => 2 << 24 | (r as u64) << 16 | (g as u64) << 8 | b as u64,
+        }
+    }
+
+    fn cell(&mut self, c: &Cell, zerowidth: Option<&[char]>, link: Option<&str>) {
+        // The presence bits come first, so an optional part cannot read as the start of the next cell
+        let tags = (zerowidth.is_some() as u64) | (link.is_some() as u64) << 1;
+        // A char has 21 bits; 2 words per cell keep the hash fast
+        self.0.write_u64(c.ch as u64 | (c.flags as u64) << 21 | tags << 37);
+        self.0.write_u64(Self::color(c.fg) | Self::color(c.bg) << 26);
+        if let Some(z) = zerowidth {
+            self.0.write_usize(z.len());
+            for &ch in z {
+                self.0.write_u32(ch as u32);
+            }
+        }
+        if let Some(l) = link {
+            self.0.write_usize(l.len());
+            self.0.write(l.as_bytes());
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+}
+
+/// A link from a program goes to the real terminal, so keep only plain web and mail links
+fn is_safe_link(uri: &str) -> bool {
+    let scheme_ok = ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|s| uri.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
+    scheme_ok && uri.len() <= 2048 && uri.chars().all(|c| !c.is_control() && !c.is_whitespace())
 }
 
 #[cfg(test)]
@@ -404,11 +402,11 @@ mod tests {
 
     #[test]
     fn links() {
-        assert_eq!(safe_link("https://example.com/a?b=1").as_deref(), Some("https://example.com/a?b=1"));
-        assert_eq!(safe_link("mailto:a@b.c").as_deref(), Some("mailto:a@b.c"));
-        assert_eq!(safe_link("file:///etc/passwd"), None);
-        assert_eq!(safe_link("javascript:alert(1)"), None);
-        assert_eq!(safe_link("https://x.com/\x1b]8;;"), None);
+        assert!(is_safe_link("https://example.com/a?b=1"));
+        assert!(is_safe_link("MailTo:a@b.c"));
+        assert!(!is_safe_link("file:///etc/passwd"));
+        assert!(!is_safe_link("javascript:alert(1)"));
+        assert!(!is_safe_link("https://x.com/\x1b]8;;"));
         // OSC 8 from a program lands on the cells, and unsafe links do not
         let mut v = vt();
         let mut ev = Vec::new();
@@ -465,5 +463,25 @@ mod tests {
         let before = v.line_hash(0);
         v.feed(b"\x1b[1;1H\x1b[44mabc", &mut ev);
         assert_ne!(before, v.line_hash(0));
+    }
+
+    #[test]
+    fn line_hash_tracks_combining_chars_and_safe_links() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        let rows = concat!(
+            "ab\r\n",
+            "a\u{301}b\r\n",
+            "\x1b]8;;https://a.example\x1b\\ab\x1b]8;;\x1b\\\r\n",
+            "\x1b]8;;file:///etc\x1b\\ab\x1b]8;;\x1b\\\r\n",
+        );
+        v.feed(rows.as_bytes(), &mut ev);
+        let h: Vec<u64> = (0..4).map(|r| v.line_hash(r)).collect();
+        assert_ne!(h[0], h[1], "combining char");
+        assert_ne!(h[0], h[2], "safe link");
+        assert_eq!(v.line(0)[..3], v.line(3)[..3]);
+        assert_eq!(h[0], h[3], "an unsafe link is not sent, so it must not change the hash");
+        assert_eq!(v.line(2)[0].link.as_deref(), Some("https://a.example"));
+        assert_eq!(v.line(3)[0].link, None);
     }
 }
