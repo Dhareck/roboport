@@ -499,9 +499,12 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     // Separators, highlighted next to the active pane
-    for sep in layout::visible_separators(&tab.layout, tab.zoomed, base) {
+    let seps = layout::visible_separators(&tab.layout, tab.zoomed, base);
+    let arms = separator_arms(&seps);
+    for sep in seps {
         for i in 0..sep.len {
             let (x, y) = if sep.vertical { (sep.x, sep.y + i) } else { (sep.x + i, sep.y) };
+            let bits = arms.get(&(x, y)).copied().unwrap_or(0);
             let (x, y) = (area.x + x, area.y + y);
             let near = active_rect.is_some_and(|a| {
                 let grown = Rect::new(a.x.saturating_sub(1), a.y.saturating_sub(1), a.width + 2, a.height + 2);
@@ -512,13 +515,16 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             let grabbed = lit && app.drag.is_some();
             let style =
                 if lit || (near && rects.len() > 1) { Style::new().fg(th().accent) } else { Style::new().fg(th().dim) };
-            let sym = match (sep.vertical, grabbed) {
-                (true, false) => "│",
-                (true, true) => "┃",
-                (false, false) => "─",
-                (false, true) => "━",
+            buf[(x, y)].set_symbol(separator_glyph(bits, grabbed)).set_style(style);
+        }
+        // A horizontal separator that starts at the sidebar edge joins it
+        if !sep.vertical && sep.x == 0 && area.x > 0 {
+            let edge = &mut buf[(area.x - 1, area.y + sep.y)];
+            match edge.symbol() {
+                "│" => edge.set_symbol("├"),
+                "┃" => edge.set_symbol("┣"),
+                _ => edge,
             };
-            buf[(x, y)].set_symbol(sym).set_style(style);
         }
         let r = if sep.vertical {
             Rect::new(area.x + sep.x, area.y + sep.y, 1, sep.len)
@@ -536,6 +542,45 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     {
         f.set_cursor_position(Position::new(r.x + screen.cursor.col, r.y + screen.cursor.row));
     }
+}
+
+const ARM_UP: u8 = 1;
+const ARM_DOWN: u8 = 2;
+const ARM_LEFT: u8 = 4;
+const ARM_RIGHT: u8 = 8;
+
+/// Line arms of each separator cell, including the ones where another separator joins
+fn separator_arms(seps: &[layout::Separator]) -> std::collections::HashMap<(u16, u16), u8> {
+    let mut arms = std::collections::HashMap::new();
+    for sep in seps {
+        for i in 0..sep.len {
+            let (cell, bits) =
+                if sep.vertical { ((sep.x, sep.y + i), ARM_UP | ARM_DOWN) } else { ((sep.x + i, sep.y), ARM_LEFT | ARM_RIGHT) };
+            arms.insert(cell, bits);
+        }
+    }
+    // A separator that ends on another one adds an arm to the cell it touches
+    for sep in seps {
+        let (before, after, bb, ba) = if sep.vertical {
+            (sep.y.checked_sub(1).map(|y| (sep.x, y)), Some((sep.x, sep.y + sep.len)), ARM_DOWN, ARM_UP)
+        } else {
+            (sep.x.checked_sub(1).map(|x| (x, sep.y)), Some((sep.x + sep.len, sep.y)), ARM_RIGHT, ARM_LEFT)
+        };
+        if let Some(bits) = before.and_then(|c| arms.get_mut(&c)) {
+            *bits |= bb;
+        }
+        if let Some(bits) = after.and_then(|c| arms.get_mut(&c)) {
+            *bits |= ba;
+        }
+    }
+    arms
+}
+
+fn separator_glyph(bits: u8, heavy: bool) -> &'static str {
+    const LIGHT: [&str; 16] = ["│", "│", "│", "│", "─", "┘", "┐", "┤", "─", "└", "┌", "├", "─", "┴", "┬", "┼"];
+    const HEAVY: [&str; 16] = ["┃", "┃", "┃", "┃", "━", "┛", "┓", "┫", "━", "┗", "┏", "┣", "━", "┻", "┳", "╋"];
+    let table = if heavy { &HEAVY } else { &LIGHT };
+    table[(bits & 15) as usize]
 }
 
 fn draw_screen(
@@ -820,4 +865,19 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
     }
     app.hits.extend(new_hits);
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::*;
+
+    #[test]
+    fn vertical_separator_joins_horizontal_one() {
+        let sep = |x, y, len, vertical| layout::Separator { x, y, len, vertical, first: 0, second: 1 };
+        let seps = [sep(0, 5, 20, false), sep(10, 6, 8, true)];
+        let arms = separator_arms(&seps);
+        assert_eq!(separator_glyph(arms[&(10, 5)], false), "┬");
+        assert_eq!(separator_glyph(arms[&(9, 5)], false), "─");
+        assert_eq!(separator_glyph(arms[&(10, 6)], false), "│");
+    }
 }
