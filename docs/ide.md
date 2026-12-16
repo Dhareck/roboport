@@ -198,7 +198,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |
 | Strip at the left (sidebar hidden) | click: show the sidebar | prefix `b` |
 | Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
-| Tab | click: open; middle-click: close; wheel: next or previous tab; point at a tab to show its `x`, then click `x` to close | prefix `[` `]` |
+| Tab | click: open; middle-click: close; wheel: next or previous tab; point at a tab to show an `x` over the end of its title, then click `x` to close | prefix `[` `]` |
 | `.` after the tabs | point at it to show `+`, then click to open a new tab | prefix `t` |
 | `...` at the right end of the tab bar | point at it to show `[|]` `[-]` `[z]` `[x]`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
