@@ -10,9 +10,10 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell as TermCell, Flags};
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{self, NamedColor, Processor};
-use roboport_proto::{Cell, Color, Cursor, CursorShape, OuterColors, Rgb, Size, flags};
+use roboport_proto::{Cell, Color, Cursor, CursorShape, OuterColors, Rgb, SearchInfo, Size, flags};
 
 use crate::keys::Modes;
+use crate::search::{self, Search};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VtEvent {
@@ -39,6 +40,13 @@ pub trait Vt: Send {
     fn scroll_to_bottom(&mut self);
     fn display_offset(&self) -> u32;
     fn set_outer_colors(&mut self, colors: OuterColors);
+    /// Find a query in the scrollback and the visible rows, and show the last match.
+    /// An empty query ends the search
+    fn search_set(&mut self, query: &str);
+    /// Show the next (down) or previous (up) match; it wraps around
+    fn search_step(&mut self, forward: bool);
+    fn search_end(&mut self);
+    fn search_info(&self) -> Option<SearchInfo>;
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +81,7 @@ pub struct AlacrittyVt {
     parser: Processor,
     events: Listener,
     outer: OuterColors,
+    search: Option<Search>,
 }
 
 pub struct VtOptions {
@@ -102,6 +111,38 @@ impl AlacrittyVt {
             parser: Processor::new(),
             events,
             outer: OuterColors::default(),
+            search: None,
+        }
+    }
+
+    /// Find the matches again after the grid changed; the current match stays near its line
+    fn refresh_search(&mut self, shift: i32) {
+        let Some(s) = &mut self.search else { return };
+        let old = s.current.map(|i| s.matches[i].line() - shift);
+        s.set_matches(search::find(self.term.grid(), &s.query));
+        s.current = old.and_then(|l| s.nearest(l));
+    }
+
+    /// Scroll so that the current match shows; a match in view stays where it is
+    fn reveal(&mut self) {
+        let Some(m) = self.search.as_ref().and_then(|s| s.current.map(|i| &s.matches[i])) else { return };
+        let line = m.line();
+        let rows = self.term.screen_lines() as i32;
+        let offset = self.term.grid().display_offset() as i32;
+        let row = line + offset;
+        if (0..rows).contains(&row) {
+            return;
+        }
+        let target = (rows / 2 - line).max(0);
+        self.term.scroll_display(Scroll::Delta(target - offset));
+    }
+
+    /// Search flags of a cell
+    fn match_flags(&self, line: i32, x: usize) -> u16 {
+        match self.search.as_ref().and_then(|s| s.at(line, x)) {
+            Some(true) => flags::MATCH | flags::MATCH_CURRENT,
+            Some(false) => flags::MATCH,
+            None => 0,
         }
     }
 
@@ -194,7 +235,12 @@ fn map_flags(f: Flags) -> u16 {
 
 impl Vt for AlacrittyVt {
     fn feed(&mut self, bytes: &[u8], out: &mut Vec<VtEvent>) {
+        let hist = self.term.grid().history_size() as i32;
         self.parser.advance(&mut self.term, bytes);
+        if self.search.is_some() {
+            let grown = self.term.grid().history_size() as i32 - hist;
+            self.refresh_search(-grown);
+        }
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         for ev in events {
             match ev {
@@ -214,6 +260,11 @@ impl Vt for AlacrittyVt {
     fn resize(&mut self, size: Size) {
         let dims = Dims { cols: size.cols.max(2) as usize, lines: size.rows.max(1) as usize };
         self.term.resize(dims);
+        // A resize reflows the lines, so the old line numbers mean nothing
+        if self.search.is_some() {
+            self.refresh_search(0);
+            self.reveal();
+        }
     }
 
     fn size(&self) -> Size {
@@ -222,14 +273,17 @@ impl Vt for AlacrittyVt {
 
     fn line(&self, row: u16) -> Vec<Cell> {
         let r = self.row(row);
+        let line = row as i32 - self.term.grid().display_offset() as i32;
         (0..self.term.columns())
             .map(|x| {
                 let c = &r[Column(x)];
-                Cell {
+                let mut cell = Cell {
                     extra: zerowidth(c).map(|z| z.iter().collect()),
                     link: c.hyperlink().map(|l| l.uri().to_owned()).filter(|u| is_safe_link(u)),
                     ..plain_cell(c)
-                }
+                };
+                cell.flags |= self.match_flags(line, x);
+                cell
             })
             .collect()
     }
@@ -237,16 +291,19 @@ impl Vt for AlacrittyVt {
     fn line_hash(&self, row: u16) -> u64 {
         let r = self.row(row);
         let mut h = LineHasher::new();
+        let line = row as i32 - self.term.grid().display_offset() as i32;
         for x in 0..self.term.columns() {
             let c = &r[Column(x)];
+            let mut cell = plain_cell(c);
+            cell.flags |= self.match_flags(line, x);
             // Most cells have no extra data, and the 2 lookups below cost more than the hash
             if c.extra.is_none() {
-                h.cell(&plain_cell(c), None, None);
+                h.cell(&cell, None, None);
                 continue;
             }
             let link = c.hyperlink();
             let uri = link.as_ref().map(|l| l.uri()).filter(|u| is_safe_link(u));
-            h.cell(&plain_cell(c), zerowidth(c), uri);
+            h.cell(&cell, zerowidth(c), uri);
         }
         h.finish()
     }
@@ -296,6 +353,34 @@ impl Vt for AlacrittyVt {
 
     fn set_outer_colors(&mut self, colors: OuterColors) {
         self.outer = colors;
+    }
+
+    fn search_set(&mut self, query: &str) {
+        if query.is_empty() {
+            self.search = None;
+            return;
+        }
+        let mut s = Search::new(query);
+        s.set_matches(search::find(self.term.grid(), query));
+        s.step(false);
+        self.search = Some(s);
+        self.reveal();
+    }
+
+    fn search_step(&mut self, forward: bool) {
+        if let Some(s) = &mut self.search {
+            s.step(forward);
+        }
+        self.reveal();
+    }
+
+    fn search_end(&mut self) {
+        self.search = None;
+    }
+
+    fn search_info(&self) -> Option<SearchInfo> {
+        let s = self.search.as_ref()?;
+        Some(SearchInfo { current: s.current.map_or(0, |i| i as u32 + 1), total: s.matches.len() as u32 })
     }
 }
 
@@ -498,5 +583,182 @@ mod tests {
         assert_eq!(h[0], h[3], "an unsafe link is not sent, so it must not change the hash");
         assert_eq!(v.line(2)[0].link.as_deref(), Some("https://a.example"));
         assert_eq!(v.line(3)[0].link, None);
+    }
+
+    fn marked(vt: &AlacrittyVt, row: u16) -> String {
+        vt.line(row).iter().filter(|c| c.flags & flags::MATCH != 0).map(|c| c.ch).collect()
+    }
+
+    fn log(v: &mut AlacrittyVt, n: usize) {
+        let mut ev = Vec::new();
+        for i in 0..n {
+            v.feed(format!("build step {i}\r\n").as_bytes(), &mut ev);
+        }
+    }
+
+    #[test]
+    fn search_finds_text_in_scrollback_and_scrolls() {
+        let mut v = vt();
+        log(&mut v, 60);
+        assert_eq!(v.display_offset(), 0);
+        v.search_set("step 7");
+        let info = v.search_info().unwrap();
+        assert_eq!(info.total, 1);
+        assert_eq!(info.current, 1);
+        assert!(v.display_offset() > 0);
+        let shown = (0..5).map(|r| marked(&v, r)).collect::<String>();
+        assert_eq!(shown, "step 7");
+        assert!((0..5).any(|r| text(&v, r) == "build step 7"));
+    }
+
+    #[test]
+    fn search_steps_and_wraps() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 1");
+        // step 1, 10..19
+        assert_eq!(v.search_info().unwrap().total, 11);
+        assert_eq!(v.search_info().unwrap().current, 11);
+        v.search_step(true);
+        assert_eq!(v.search_info().unwrap().current, 1);
+        v.search_step(false);
+        assert_eq!(v.search_info().unwrap().current, 11);
+        v.search_step(false);
+        assert_eq!(v.search_info().unwrap().current, 10);
+    }
+
+    #[test]
+    fn search_marks_the_current_match_only() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"ab ab\r\n", &mut ev);
+        v.search_set("ab");
+        let line = v.line(0);
+        assert!(line[0].flags & flags::MATCH_CURRENT == 0);
+        assert!(line[0].flags & flags::MATCH != 0);
+        assert!(line[3].flags & flags::MATCH_CURRENT != 0);
+        assert_eq!(line[2].flags & flags::MATCH, 0);
+    }
+
+    #[test]
+    fn search_case_rules() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"Error error ERROR\r\n", &mut ev);
+        v.search_set("error");
+        assert_eq!(v.search_info().unwrap().total, 3);
+        v.search_set("Error");
+        assert_eq!(v.search_info().unwrap().total, 1);
+    }
+
+    #[test]
+    fn search_empty_and_no_match() {
+        let mut v = vt();
+        log(&mut v, 3);
+        v.search_set("");
+        assert_eq!(v.search_info(), None);
+        v.search_set("zzz");
+        assert_eq!(v.search_info(), Some(SearchInfo { current: 0, total: 0 }));
+        v.search_step(true);
+        assert_eq!(v.search_info(), Some(SearchInfo { current: 0, total: 0 }));
+        v.search_end();
+        assert_eq!(v.search_info(), None);
+    }
+
+    #[test]
+    fn search_wide_chars() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed("a\u{4e2d}\u{6587}b\r\n".as_bytes(), &mut ev);
+        v.search_set("\u{6587}b");
+        assert_eq!(v.search_info().unwrap().total, 1);
+        let line = v.line(0);
+        // Both cells of the wide char and the next char
+        assert!(line[3].flags & flags::MATCH != 0 && line[4].flags & flags::MATCH != 0);
+        assert_eq!(line[1].flags & flags::MATCH, 0);
+        assert_eq!(line[2].flags & flags::MATCH, 0);
+    }
+
+    #[test]
+    fn search_joins_wrapped_rows() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        // 20 columns: the word crosses the row end
+        v.feed(b"0123456789012345678ABCDEF\r\nABCDEF\r\n", &mut ev);
+        v.search_set("8ABC");
+        let info = v.search_info().unwrap();
+        assert_eq!(info.total, 1);
+        assert_eq!(marked(&v, 0), "8A");
+        assert_eq!(marked(&v, 1), "BC");
+    }
+
+    #[test]
+    fn search_does_not_cross_hard_line_breaks() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"abc\r\ndef\r\n", &mut ev);
+        v.search_set("cd");
+        assert_eq!(v.search_info().unwrap().total, 0);
+    }
+
+    #[test]
+    fn search_follows_new_output() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 3");
+        let before = v.search_info().unwrap().total;
+        let mut ev = Vec::new();
+        v.feed(b"step 3 again\r\n", &mut ev);
+        assert_eq!(v.search_info().unwrap().total, before + 1);
+    }
+
+    #[test]
+    fn search_keeps_current_match_when_output_scrolls() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 12");
+        v.search_step(true);
+        let want = text(&v, (0..5).find(|&r| text(&v, r) == "build step 12").unwrap());
+        let mut ev = Vec::new();
+        v.feed(b"more\r\nmore\r\n", &mut ev);
+        let row = (0..5).find(|&r| v.line(r).iter().any(|c| c.flags & flags::MATCH_CURRENT != 0)).unwrap();
+        assert_eq!(text(&v, row), want);
+    }
+
+    #[test]
+    fn search_survives_resize() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 2");
+        v.resize(Size::new(8, 4));
+        let info = v.search_info().unwrap();
+        assert_eq!(info.total, 11);
+        assert!(info.current >= 1);
+        v.resize(Size::new(40, 10));
+        assert_eq!(v.search_info().unwrap().total, 11);
+    }
+
+    #[test]
+    fn search_on_alt_screen_sees_visible_rows_only() {
+        let mut v = vt();
+        log(&mut v, 30);
+        let mut ev = Vec::new();
+        v.feed(b"\x1b[?1049honly here", &mut ev);
+        v.search_set("step");
+        assert_eq!(v.search_info().unwrap().total, 0);
+        v.search_set("only");
+        assert_eq!(v.search_info().unwrap().total, 1);
+    }
+
+    #[test]
+    fn search_flags_change_the_line_hash() {
+        let mut v = vt();
+        let mut ev = Vec::new();
+        v.feed(b"abc\r\n", &mut ev);
+        let before = v.line_hash(0);
+        v.search_set("b");
+        assert_ne!(before, v.line_hash(0));
+        v.search_end();
+        assert_eq!(before, v.line_hash(0));
     }
 }

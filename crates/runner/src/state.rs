@@ -206,6 +206,7 @@ pub struct Seen {
     hashes: Vec<u64>,
     cursor: Cursor,
     offset: u32,
+    search: Option<SearchInfo>,
 }
 
 pub struct View {
@@ -1079,6 +1080,29 @@ impl Runner {
         Ok(())
     }
 
+    /// Run a search action on a pane and mark it for redraw
+    fn with_term(&self, profile: Profile, pane: PaneId, f: impl FnOnce(&mut PaneTerm)) -> Result<()> {
+        let pane = self.pane_checked(profile, pane)?;
+        let mut p = pane.lock();
+        f(&mut p.term);
+        p.generation += 1;
+        drop(p);
+        self.bump();
+        Ok(())
+    }
+
+    pub fn search(&self, profile: Profile, pane: PaneId, query: &str) -> Result<()> {
+        self.with_term(profile, pane, |t| t.search(query))
+    }
+
+    pub fn search_step(&self, profile: Profile, pane: PaneId, forward: bool) -> Result<()> {
+        self.with_term(profile, pane, |t| t.search_step(forward))
+    }
+
+    pub fn search_end(&self, profile: Profile, pane: PaneId) -> Result<()> {
+        self.with_term(profile, pane, |t| t.search_end())
+    }
+
     pub fn capture(&self, profile: Profile, sid: SessionId) -> Result<Vec<String>> {
         let st = self.state();
         self.check_session(&st, profile, sid)?;
@@ -1438,7 +1462,13 @@ impl Runner {
             }
             let cursor = vt.cursor();
             let offset = vt.display_offset();
-            if lines.is_empty() && cursor == seen.cursor && offset == seen.offset && seen.size == size {
+            let search = vt.search_info();
+            if lines.is_empty()
+                && cursor == seen.cursor
+                && offset == seen.offset
+                && search == seen.search
+                && seen.size == size
+            {
                 seen.generation = p.generation;
                 continue;
             }
@@ -1446,7 +1476,8 @@ impl Runner {
             seen.size = size;
             seen.cursor = cursor;
             seen.offset = offset;
-            out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset });
+            seen.search = search;
+            out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset, search });
         }
         // Forget panes that are no longer visible so they redraw fully when shown again
         let visible: Vec<PaneId> =

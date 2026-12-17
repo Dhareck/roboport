@@ -95,10 +95,30 @@ flowchart LR
 | `X` | kill the session (asks first) |
 | `g` | DevVM only: copy the session branch into your repo |
 | `PgUp` or `u`, `PgDn` | scroll the pane up or down |
+| `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) |
 | `b` | show or hide the sidebar |
 | `e` | move to the sidebar |
 | `q` or `d` | close the IDE; sessions continue to run |
 | `?` | show the help |
+
+## Search the scrollback
+Push the prefix key and `/` to search the text of the active pane, with the scrollback.
+A search field shows on the last row of the pane.
+
+1. Type the text to find. The search starts while you type, and the view scrolls to the last match.
+2. Push `enter` to keep the matches and leave the field.
+3. Push `n` for the next match (down), or `N` for the previous match (up). The search goes around at the end.
+4. Push `/` to change the text.
+5. Push `esc` to end the search and go back to the live view.
+
+Notes:
+- The field shows the number of the current match, and the number of matches, for example `3/12`, or `no match`
+- All matches show with the selection colors; the current match has the colors swapped
+- A query with no upper case letter ignores case; a query with an upper case letter matches the case
+- The search finds text that wraps over 2 rows, and wide characters
+- A program on the alternate screen, for example `vim`, has no scrollback; the search finds only the text on the screen
+- While the search is active, keys do not go to the program in the pane; `PgUp` and `PgDn` scroll the pane
+- If you move to another pane, the search ends
 
 ## Keys without the prefix
 - `alt+h`, `alt+j`, `alt+k`, `alt+l`: move to the next pane in that direction

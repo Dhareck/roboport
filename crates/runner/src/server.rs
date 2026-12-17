@@ -189,6 +189,9 @@ impl Conn {
             ClientMsg::ResizePane { pane, dir, cells } => r.resize_pane(p, pane, dir, cells)?,
             ClientMsg::ResizeSplit { first, second, cells } => r.resize_split(p, first, second, cells)?,
             ClientMsg::Scroll { pane, delta } => r.scroll(p, pane, delta)?,
+            ClientMsg::Search { pane, query } => r.search(p, pane, &query)?,
+            ClientMsg::SearchStep { pane, forward } => r.search_step(p, pane, forward)?,
+            ClientMsg::SearchEnd(pane) => r.search_end(p, pane)?,
             ClientMsg::OuterColors(c) => {
                 if p == Profile::Owner {
                     r.set_outer_colors(c);

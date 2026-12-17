@@ -495,6 +495,9 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             let y = r.y + r.height.saturating_sub(1);
             buf.set_string(r.x, y, tag, Style::new().add_modifier(Modifier::REVERSED));
         }
+        if let Some(s) = app.search.as_ref().filter(|s| s.pane == *id) {
+            draw_search(buf, s, app.screens.get(id).and_then(|sc| sc.search), r);
+        }
         app.hits.push((r, Hit::Pane(*id, r)));
     }
 
@@ -535,6 +538,14 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     }
 
     if panes_focused
+        && let Some(s) = &app.search
+        && s.editing
+        && let Some(r) = active_rect
+    {
+        let x = r.x + 1 + s.buf.cursor_pos().1;
+        f.set_cursor_position(Position::new(x.min(r.x + r.width.saturating_sub(1)), r.y + r.height.saturating_sub(1)));
+    } else if panes_focused
+        && app.search.is_none()
         && let (Some(r), Some(screen)) = (active_rect, app.screens.get(&active))
         && screen.cursor.visible
         && screen.cursor.col < r.width
@@ -542,6 +553,35 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
     {
         f.set_cursor_position(Position::new(r.x + screen.cursor.col, r.y + screen.cursor.row));
     }
+}
+
+/// The search field on the last row of the pane
+fn draw_search(buf: &mut Buffer, s: &crate::app::SearchUi, info: Option<roboport_proto::SearchInfo>, r: Rect) {
+    if r.height == 0 || r.width < 4 {
+        return;
+    }
+    let y = r.y + r.height - 1;
+    let state = match info {
+        _ if s.buf.text.is_empty() => String::new(),
+        Some(i) if i.total > 0 => format!(" {}/{} ", i.current, i.total),
+        Some(_) => " no match ".to_owned(),
+        None => String::new(),
+    };
+    let style = Style::new().fg(th().on_accent).bg(th().message);
+    for x in r.x..r.x + r.width {
+        buf[(x, y)].set_symbol(" ").set_style(style);
+    }
+    let w = r.width as usize;
+    let tail = if state.len() + 4 < w { state } else { String::new() };
+    let field = truncate_start(&format!("/{}", s.buf.text), w - tail.len());
+    buf.set_string(r.x, y, field, style);
+    buf.set_string(r.x + r.width - tail.len() as u16, y, tail, style.add_modifier(Modifier::BOLD));
+}
+
+/// The end of a text, when it is too wide
+fn truncate_start(text: &str, width: usize) -> String {
+    let n = text.chars().count();
+    if n <= width { text.to_owned() } else { text.chars().skip(n - width).collect() }
 }
 
 const ARM_UP: u8 = 1;
@@ -620,6 +660,14 @@ fn draw_screen(
             out.fg = color(cell.fg);
             out.bg = color(cell.bg);
             out.modifier = modifier(cell.flags);
+            if cell.flags & flags::MATCH != 0 {
+                // The current match has the selection colors swapped
+                let (bg, fg) = (th().selection_bg, th().selection_fg);
+                let (bg, fg) = if cell.flags & flags::MATCH_CURRENT != 0 { (fg, bg) } else { (bg, fg) };
+                out.bg = bg;
+                out.fg = fg;
+                out.modifier.remove(Modifier::REVERSED);
+            }
             // Join neighbor cells with the same link into one run
             if let Some(url) = &cell.link {
                 match links.last_mut() {
