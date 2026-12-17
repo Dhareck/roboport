@@ -16,8 +16,20 @@ fn forbidden(name: &str) -> bool {
     n.contains("credential")
         || n.contains("secret")
         || n == ".claude.json"
-        || n.ends_with(".pem")
-        || n.ends_with(".key")
+        || n == ".netrc"
+        || n.starts_with(".env")
+        || n.starts_with("id_")
+        || [".pem", ".key", ".p12", ".pfx", ".kdbx"].iter().any(|e| n.ends_with(e))
+}
+
+/// Folders of keys and logins: a link that points into one is never followed
+const SENSITIVE_DIRS: [&str; 6] = [".ssh", ".gnupg", ".aws", ".kube", ".docker", "gcloud"];
+
+/// The real place of a link. A link can name a harmless file and point to a key
+fn target_ok(host: &Path) -> bool {
+    let Ok(real) = std::fs::canonicalize(host) else { return false };
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    !forbidden(&name) && !real.components().any(|c| SENSITIVE_DIRS.iter().any(|d| c.as_os_str() == *d))
 }
 
 fn relative_ok(rel: &str) -> bool {
@@ -39,6 +51,10 @@ impl Collector {
             return;
         }
         // Follows symlinks: dotfile managers link files into the home
+        if !target_ok(host) {
+            self.skipped.push(rel.display().to_string());
+            return;
+        }
         let Ok(meta) = std::fs::metadata(host) else { return };
         if meta.is_dir() {
             if depth > 8 {
@@ -133,6 +149,15 @@ mod tests {
         assert!(!paths.iter().any(|p| p.contains("credentials") || p.ends_with(".claude.json")));
         assert!(skipped.iter().any(|s| s.contains("credentials")));
         assert!(skipped.iter().any(|s| s.contains("passwd")));
+        // A link with a harmless name to a key is not copied
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519"), "KEY").unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh/id_ed25519"), claude.join("notes.md")).unwrap();
+        std::fs::write(claude.join(".env"), "A=1").unwrap();
+        let (files, skipped) = collect(&[".claude".to_string()], &home);
+        assert!(!files.iter().any(|(p, d)| p.ends_with("notes.md") || p.ends_with(".env") || d == b"KEY"));
+        assert!(skipped.iter().any(|s| s.ends_with("notes.md")) && skipped.iter().any(|s| s.ends_with(".env")));
+        std::fs::remove_file(claude.join("notes.md")).unwrap();
         std::fs::write(claude.join("statusline.sh"), "echo hi").unwrap();
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::write(home.join(".ssh/id"), "KEY").unwrap();

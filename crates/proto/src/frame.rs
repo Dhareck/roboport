@@ -24,6 +24,8 @@ pub fn encode<T: Serialize>(msg: &T) -> Vec<u8> {
 #[derive(Default)]
 pub struct FrameDecoder {
     buf: Vec<u8>,
+    /// Start of the bytes that no message used yet; moving it is cheaper than shifting the buffer for each message
+    pos: usize,
 }
 
 impl FrameDecoder {
@@ -32,22 +34,23 @@ impl FrameDecoder {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
+        if self.pos > 0 {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
         self.buf.extend_from_slice(bytes);
     }
 
     pub fn next_msg<T: DeserializeOwned>(&mut self) -> Result<Option<T>, FrameError> {
-        if self.buf.len() < 4 {
-            return Ok(None);
-        }
-        let len = u32::from_le_bytes(self.buf[..4].try_into().unwrap()) as usize;
+        let rest = &self.buf[self.pos..];
+        let Some(head) = rest.first_chunk::<4>() else { return Ok(None) };
+        let len = u32::from_le_bytes(*head) as usize;
         if len > MAX_FRAME {
             return Err(FrameError::TooLarge(len));
         }
-        if self.buf.len() < 4 + len {
-            return Ok(None);
-        }
-        let msg = postcard::from_bytes(&self.buf[4..4 + len]);
-        self.buf.drain(..4 + len);
+        let Some(payload) = rest[4..].get(..len) else { return Ok(None) };
+        let msg = postcard::from_bytes(payload);
+        self.pos += 4 + len;
         Ok(Some(msg?))
     }
 }
@@ -81,6 +84,21 @@ mod tests {
             }
         }
         assert_eq!(out, msgs);
+    }
+
+    #[test]
+    fn many_small_frames_in_one_push() {
+        let bytes: Vec<u8> = (0..5000).flat_map(|_| encode(&ClientMsg::Ping)).collect();
+        let mut dec = FrameDecoder::new();
+        dec.push(&bytes);
+        let mut n = 0;
+        while dec.next_msg::<ClientMsg>().unwrap().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, 5000);
+        // The next push starts from the end of the old bytes
+        dec.push(&encode(&ClientMsg::Ping)[..2]);
+        assert!(dec.next_msg::<ClientMsg>().unwrap().is_none());
     }
 
     #[test]
