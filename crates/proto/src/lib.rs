@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -197,6 +197,27 @@ pub struct TabInfo {
     pub panes: Vec<PaneInfo>,
 }
 
+/// The work of a DevVM session branch, read from the VM. The runner cleaned all text
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Review {
+    pub branch: String,
+    /// Short commit ids
+    pub base: String,
+    pub tip: String,
+    pub commits: u32,
+    pub unfetched: Option<u32>,
+    /// Files in the VM with changes that are not committed
+    pub dirty: u32,
+    pub stat: String,
+    pub diff: String,
+    /// The diff is cut at a size limit
+    pub truncated: bool,
+    /// Characters that the runner removed from the text
+    pub removed: u32,
+    /// The base commit is not in the history of the tip
+    pub rewritten: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionId,
@@ -215,6 +236,11 @@ pub struct SessionInfo {
     pub active_tab: usize,
     /// The session that started this one with the agent API
     pub parent: Option<SessionId>,
+    /// DevVM with a repo: commits on the VM branch that the host branch does not have yet.
+    /// None means unknown (never 0)
+    pub unfetched: Option<u32>,
+    /// Branch of a DevVM session in the host repo; None without a repo
+    pub branch: Option<String>,
 }
 
 impl SessionInfo {
@@ -337,6 +363,8 @@ pub enum ClientMsg {
     },
     /// Forget the saved sessions
     DismissSaved,
+    /// Diff stat and diff of a DevVM session branch against its base, read from the VM
+    Review(SessionId),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -375,6 +403,8 @@ pub enum ServerMsg {
     Pong,
     /// Answer to ListSaved, RestoreSaved and DismissSaved
     Saved(Vec<SavedInfo>),
+    /// Answer to Review
+    Reviewed(Review),
 }
 
 #[cfg(test)]

@@ -538,6 +538,7 @@ impl App {
                 }
             }
             ServerMsg::Fetched(msg) => self.say(format!("fetched {msg}")),
+            ServerMsg::Reviewed(_) => {}
             ServerMsg::Saved(list) => match (&self.overlay, list.is_empty()) {
                 (Some(Overlay::Saved(_)), true) => self.overlay = None,
                 (Some(Overlay::Saved(_)), false) => self.overlay = Some(Overlay::Saved(list)),

@@ -595,3 +595,26 @@ async fn remote_cannot_use_a_project_with_more_access() {
     let e = runner.create_session(Profile::Remote, req).unwrap_err().to_string();
     assert!(e.contains("project wide") && e.contains("any public domain"), "{e}");
 }
+
+#[tokio::test]
+async fn review_needs_a_devvm_session() {
+    let runner = Runner::new(Config::default());
+    let req = CreateSession {
+        name: None,
+        cwd: None,
+        command: CommandSpec::Shell,
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    let sid = runner.create_session(Profile::Owner, req).unwrap();
+    let e = runner.review(Profile::Owner, sid).await.unwrap_err().to_string();
+    assert!(e.contains("not a DevVM session"), "{e}");
+    // A remote client cannot see a naked session at all
+    let e = runner.review(Profile::Remote, sid).await.unwrap_err().to_string();
+    assert!(e.contains("no such session"), "{e}");
+    let e = runner.check_unfetched(Profile::Owner, 999).await.unwrap_err().to_string();
+    assert!(e.contains("no such session"), "{e}");
+    // No VM means no count, never 0
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().unfetched, None);
+    runner.shutdown();
+}
