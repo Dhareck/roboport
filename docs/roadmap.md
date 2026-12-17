@@ -53,7 +53,6 @@ Aim: an update or a restart does not lose work, and DevVM use feels safe.
 - Review a DevVM branch before `fetch`
 - Settings for each project for DevVM sessions
 - Search in the pane scrollback
-- Click a notification to open its session
 
 ## Phase 3: Reach (v2)
 Aim: roboport is useful on more than one machine.
