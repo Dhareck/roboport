@@ -257,9 +257,22 @@ A click on a notification from the IDE shows its session in the IDE.
 
 - The click runs the action `default` of the notification, with the text "Open"
 - Your notification daemon must run `default` on a click, and your `notify-send` must be version 0.8 or newer
-- In dunst, set `mouse_left_click = do_action, close_current`
+- See "Setup by daemon" below for the click setting of each daemon
 - A notification from the runner (no IDE open) has no action, so a click does nothing
 - With an old `notify-send`, the notification shows without the action
+
+### Setup by daemon
+| Daemon | Click setting | Status |
+|---|---|---|
+| dunst | Set `mouse_left_click = do_action, close_current` in `dunstrc` | From the dunst 1.13.2 man page, not tested with a real click |
+| mako | None, the default left click runs the default action (`on-button-left=invoke-default-action`) | From the mako man page, not tested |
+| swaync | None, a left click runs the default action | From the swaync man page, not tested |
+| GNOME Shell | Not checked | Not checked |
+
+- dunst: the default is `mouse_left_click = close_current`, which only closes the notification and runs no action
+- dunst: the default middle click is `do_action, close_current`, so a middle click works with no setting
+- dunst: `do_action` runs the action that `action_name` names, and its default is `default`, the name that roboport uses
+- If a click does nothing, the notification still shows and the IDE stays the same
 
 ## Terminal title
 The IDE sets the title of the terminal window or tab, if `set_title` is on.

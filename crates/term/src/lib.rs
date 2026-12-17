@@ -148,6 +148,16 @@ impl PaneTerm {
         self.vt.search_step(forward);
     }
 
+    /// Update old matches if it is time; true if they changed
+    pub fn search_tick(&mut self) -> bool {
+        self.vt.search_tick()
+    }
+
+    /// The matches wait for an update
+    pub fn search_pending(&self) -> bool {
+        self.vt.search_pending()
+    }
+
     pub fn search_end(&mut self) {
         self.vt.search_end();
         self.vt.scroll_to_bottom();

@@ -151,7 +151,11 @@ fn read_secret(prompt: &str) -> Result<String> {
 #[derive(Subcommand)]
 enum DevvmCmd {
     /// Build the VM image now (it is built on first use too)
-    Build,
+    Build {
+        /// Build the image with the settings of `[project.NAME]`; the default is the project of the current folder
+        #[arg(long, value_name = "NAME", add = ArgValueCompleter::new(complete::project_candidates))]
+        project: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -535,9 +539,14 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("removed '{name}'");
             }
         },
-        Some(Cmd::Devvm { cmd: DevvmCmd::Build }) => {
+        Some(Cmd::Devvm { cmd: DevvmCmd::Build { project } }) => {
             let config = Config::load()?;
-            let disk = roboport_devvm::image::ensure_rootfs(&config.devvm, &|l| eprintln!("{l}")).await?;
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let (name, devvm) = build_settings(&config, project.as_deref(), &cwd)?;
+            if let Some(n) = &name {
+                eprintln!("settings of project {n}");
+            }
+            let disk = roboport_devvm::image::ensure_rootfs(&devvm, &|l| eprintln!("{l}")).await?;
             println!("{}", disk.display());
         }
         Some(Cmd::Runner { cmd }) => match cmd {
@@ -574,6 +583,22 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// The project name and the DevVM settings for `devvm build`.
+/// An explicit name must have a `[project.NAME]` table; else the name comes from the folder
+fn build_settings(
+    config: &Config,
+    project: Option<&str>,
+    cwd: &std::path::Path,
+) -> Result<(Option<String>, roboport_core::config::DevVm)> {
+    let name = match project {
+        Some(n) if config.project.contains_key(n) => Some(n.to_owned()),
+        Some(n) => bail!("no [project.{n}] table in the config"),
+        None => roboport_core::project::settings_name(cwd).filter(|n| config.project.contains_key(n)),
+    };
+    let devvm = config.devvm_for(name.as_deref());
+    Ok((name, devvm))
+}
+
 fn main() -> Result<()> {
     // Answers a shell that asks for completions (COMPLETE is set) and exits
     CompleteEnv::with_factory(Cli::command).complete();
@@ -588,4 +613,40 @@ fn main() -> Result<()> {
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(run(cli))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";
+
+    #[test]
+    fn build_uses_the_named_project() {
+        let c = Config::parse(CONFIG).unwrap();
+        let (name, d) = build_settings(&c, Some("web"), std::path::Path::new("/")).unwrap();
+        assert_eq!(name.as_deref(), Some("web"));
+        assert_eq!(d.cpus, 6);
+        assert_eq!(d.setup, "apt-get install -y make");
+    }
+
+    #[test]
+    fn build_rejects_an_unknown_project() {
+        let c = Config::parse(CONFIG).unwrap();
+        assert!(build_settings(&c, Some("nope"), std::path::Path::new("/")).is_err());
+    }
+
+    #[test]
+    fn build_uses_the_project_of_the_folder() {
+        let c = Config::parse(CONFIG).unwrap();
+        let root = std::env::temp_dir().join(format!("roboport-cli-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("web/.git")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let (name, d) = build_settings(&c, None, &root.join("web")).unwrap();
+        assert_eq!((name.as_deref(), d.cpus), (Some("web"), 6));
+        let (name, d) = build_settings(&c, None, &root.join("other")).unwrap();
+        assert_eq!((name, d), (None, c.devvm.clone()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
