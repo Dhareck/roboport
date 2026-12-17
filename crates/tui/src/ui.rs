@@ -175,6 +175,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             button_row(f, app, Rect::new(r.x + 1, r.y + r.height - 2, r.width - 2, 1), &buttons);
         }
         Some(Overlay::Help) => draw_help(f, app, full),
+        Some(Overlay::Review(_)) => draw_review(f, app, full),
         None => {}
     }
 }
@@ -281,6 +282,18 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 3, w, h)
 }
 
+/// Tag of a DevVM session in the sidebar: `vm`, `vm:3` (3 commits not fetched), `vm:?` (unknown)
+pub fn vm_tag(s: &roboport_proto::SessionInfo) -> String {
+    if s.isolation != Isolation::DevVm {
+        return String::new();
+    }
+    match (&s.branch, s.unfetched) {
+        (None, _) | (_, Some(0)) => " vm".into(),
+        (Some(_), Some(n)) => format!(" vm:{n}"),
+        (Some(_), None) => " vm:?".into(),
+    }
+}
+
 fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     let area = if area.height > 2 {
         let footer = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
@@ -313,7 +326,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 let current = Some(*id) == app.attached;
                 let style =
                     if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
-                let vm = if s.isolation == Isolation::DevVm { " vm" } else { "" };
+                let vm = vm_tag(s);
+                let vm = vm.as_str();
                 // A folded parent shows the number of hidden helper sessions
                 let folded =
                     if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
@@ -788,6 +802,44 @@ fn draw_help(f: &mut Frame, app: &mut App, full: Rect) {
     app.popup = Some(r);
     f.render_widget(Clear, r);
     f.render_widget(Paragraph::new(lines).block(popup_block(" Keys ")), r);
+}
+
+fn draw_review(f: &mut Frame, app: &mut App, full: Rect) {
+    use roboport_proto::text::DiffLine;
+    let Some(Overlay::Review(v)) = &mut app.overlay else {
+        return;
+    };
+    let w = (full.width * 9 / 10).max(20).min(full.width);
+    let h = (full.height * 8 / 10).max(8).min(full.height);
+    let r = centered(full, w, h);
+    let title = format!(" {}  {}..{} ", v.review.branch, v.review.base, v.review.tip);
+    let block = popup_block(&title);
+    let inner = block.inner(r);
+    f.render_widget(Clear, r);
+    f.render_widget(block, r);
+    let body_h = inner.height.saturating_sub(2) as usize;
+    v.scroll = v.scroll.min(v.lines.len().saturating_sub(body_h.max(1)));
+    let mut rows: Vec<Line> =
+        vec![Line::from(Span::styled(truncate(&v.summary(), inner.width as usize), Style::new().fg(th().dim)))];
+    for (text, kind) in v.lines.iter().skip(v.scroll).take(body_h) {
+        let style = match kind {
+            Some(DiffLine::Add) => Style::new().fg(th().ok),
+            Some(DiffLine::Del) => Style::new().fg(th().error),
+            Some(DiffLine::Hunk) => Style::new().fg(th().accent),
+            Some(DiffLine::Header) => Style::new().add_modifier(Modifier::BOLD),
+            _ => Style::new(),
+        };
+        // No control character reaches the terminal, whatever the text holds
+        let shown: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        rows.push(Line::from(Span::styled(truncate(&shown, inner.width as usize), style)));
+    }
+    f.render_widget(Paragraph::new(rows), Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1)));
+    let help = "enter fetch  esc close  j/k PgUp/PgDn scroll  g/G top/bottom";
+    f.render_widget(
+        Paragraph::new(Span::styled(truncate(help, inner.width as usize), Style::new().fg(th().key))),
+        Rect::new(inner.x, inner.y + inner.height.saturating_sub(1), inner.width, 1),
+    );
+    app.popup = Some(r);
 }
 
 fn draw_composer(f: &mut Frame, app: &mut App, full: Rect) {

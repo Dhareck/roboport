@@ -15,6 +15,10 @@ After you close the IDE, all sessions continue to run in the runner.
 The sidebar:
 - groups sessions by project, which is the name of the git repository of the session folder
 - shows `vm` after the name of a DevVM session
+  - `vm:3` means that the VM branch has 3 commits that are not in your repo yet
+  - `vm:?` means that roboport does not know the number, for example when the VM is stopped; `?` never means 0
+  - `vm` alone means that all commits are fetched, or that the session has no repo
+  - the number refreshes when the agent finishes a turn, after a fetch, and about every minute
 - shows a mark before the name of a helper session that an agent started
 - names a session that has no name from you after the title of its first tab:
   - an agent session shows the topic from the agent title, for example `fix-parser`
@@ -93,6 +97,7 @@ flowchart LR
 | `f` or `w` | find a session by name (fuzzy search) |
 | `r` | rename the session |
 | `X` | kill the session (asks first) |
+| `G` | DevVM only: show the diff of the session branch (see [Review before fetch](#review-before-fetch)) |
 | `g` | DevVM only: copy the session branch into your repo |
 | `PgUp` or `u`, `PgDn` | scroll the pane up or down |
 | `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) |
@@ -100,6 +105,27 @@ flowchart LR
 | `e` | move to the sidebar |
 | `q` or `d` | close the IDE; sessions continue to run |
 | `?` | show the help |
+
+## Review before fetch
+Push the prefix key and `G` to look at the work of a DevVM session before you fetch it.
+The popup shows:
+- the branch name, and the base and tip commits
+- the number of commits, and how many are not fetched yet
+- the number of files with changes that are not committed; the fetch does not copy these files
+- the diff stat, then the diff of the branch against its base, in color
+
+| Key | Action |
+|---|---|
+| `j`, `k`, `up`, `down` | scroll 1 line |
+| `pgdn` or `space`, `pgup` | scroll a page |
+| `g` or `home`, `G` or `end` | go to the top or the bottom |
+| mouse wheel | scroll 3 lines |
+| `enter` | fetch the branch (the same as the prefix key and `g`) and close the popup |
+| `esc` or `q` | close the popup |
+
+- The VM runs git; your machine only reads the text
+- The runner removes terminal escape sequences and characters that hide text before the text reaches the IDE; the popup shows how many characters it removed
+- A diff larger than 512 KiB is cut at a whole line, and the popup says so
 
 ## Search the scrollback
 Push the prefix key and `/` to search the text of the active pane, with the scrollback.

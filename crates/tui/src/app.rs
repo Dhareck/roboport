@@ -122,6 +122,8 @@ pub struct App {
     /// Parent sessions with their helper sessions folded away
     pub folded: HashSet<SessionId>,
     pub prefix_pending: bool,
+    /// Session of a review request that waits for its answer
+    pub review_pending: Option<SessionId>,
     pub search: Option<SearchUi>,
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
@@ -188,6 +190,7 @@ impl App {
             expanded: HashSet::new(),
             folded: HashSet::new(),
             prefix_pending: false,
+            review_pending: None,
             search: None,
             overlay: None,
             message: None,
@@ -538,6 +541,13 @@ impl App {
                 }
             }
             ServerMsg::Fetched(msg) => self.say(format!("fetched {msg}")),
+            ServerMsg::Reviewed(r) => {
+                // A late answer without a request is ignored
+                if let Some(id) = self.review_pending.take() {
+                    self.overlay = Some(Overlay::Review(Box::new(overlay::ReviewView::new(id, r))));
+                    self.dirty = true;
+                }
+            }
             ServerMsg::Saved(list) => match (&self.overlay, list.is_empty()) {
                 (Some(Overlay::Saved(_)), true) => self.overlay = None,
                 (Some(Overlay::Saved(_)), false) => self.overlay = Some(Overlay::Saved(list)),
@@ -890,6 +900,7 @@ impl App {
             ("f", "find session"),
             ("r", "rename session"),
             ("X", "kill session"),
+            ("G", "review DevVM branch (diff), then fetch"),
             ("g", "fetch DevVM branch into your repo"),
             ("PgUp/PgDn", "scroll"),
             ("/", "search scrollback"),
@@ -964,6 +975,15 @@ impl App {
                 }
                 _ => self.say("fetch works on DevVM sessions only"),
             },
+            CK::Char('G') => match self.session() {
+                Some(s) if s.isolation == Isolation::DevVm => {
+                    let id = s.id;
+                    self.say("reading the diff from the VM...");
+                    self.review_pending = Some(id);
+                    self.send(ClientMsg::Review(id));
+                }
+                _ => self.say("review works on DevVM sessions only"),
+            },
             CK::Char('X') => {
                 if let Some(id) = sid {
                     self.overlay = Some(Overlay::ConfirmKill(id));
@@ -1036,6 +1056,25 @@ impl App {
         }
         match ov {
             Overlay::Help => {}
+            Overlay::Review(mut v) => {
+                let page = 15;
+                match k.code {
+                    CK::Enter => {
+                        self.say("fetching the branch from the VM...");
+                        self.send(ClientMsg::Fetch(v.session));
+                        return Effect::None;
+                    }
+                    CK::Char('q') => return Effect::None,
+                    CK::Down | CK::Char('j') => v.scroll_by(1),
+                    CK::Up | CK::Char('k') => v.scroll_by(-1),
+                    CK::PageDown | CK::Char(' ') => v.scroll_by(page),
+                    CK::PageUp => v.scroll_by(-page),
+                    CK::Home | CK::Char('g') => v.scroll = 0,
+                    CK::End | CK::Char('G') => v.scroll = v.lines.len().saturating_sub(1),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Review(v));
+            }
             Overlay::Menu(mut menu) => {
                 let n = menu.items.len();
                 let pick = match k.code {
@@ -1246,6 +1285,7 @@ impl App {
                     Some(Overlay::Menu(_)) => {
                         self.overlay_key(CKE::new(if down { CK::Down } else { CK::Up }, CM::NONE));
                     }
+                    Some(Overlay::Review(v)) => v.scroll_by(if down { 3 } else { -3 }),
                     _ => {}
                 }
             }
@@ -1788,6 +1828,103 @@ mod tests {
         (app, rx)
     }
 
+    fn sample_review() -> Review {
+        Review {
+            branch: "roboport/x-1-abcd".into(),
+            base: "aaaa".into(),
+            tip: "bbbb".into(),
+            commits: 1,
+            unfetched: Some(1),
+            stat: " a | 1 +\n".into(),
+            diff: (0..40).map(|i| format!("+line {i}\n")).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn review_key_works_on_devvm_sessions_only() {
+        let (mut app, mut rx) = two_tab_app();
+        app.prefix_pending = true;
+        app.on_event(key(CK::Char('G')));
+        assert!(sent(&mut rx).is_empty() && app.review_pending.is_none());
+        app.sessions.get_mut(&1).unwrap().isolation = Isolation::DevVm;
+        app.prefix_pending = true;
+        app.on_event(key(CK::Char('G')));
+        assert_eq!(sent(&mut rx), [ClientMsg::Review(1)]);
+        assert_eq!(app.review_pending, Some(1));
+        app.on_server(ServerMsg::Reviewed(sample_review()));
+        assert!(matches!(app.overlay, Some(Overlay::Review(_))));
+        assert_eq!(app.review_pending, None);
+    }
+
+    #[test]
+    fn late_review_answer_is_ignored() {
+        let (mut app, _rx) = two_tab_app();
+        app.on_server(ServerMsg::Reviewed(sample_review()));
+        assert!(app.overlay.is_none());
+    }
+
+    #[test]
+    fn review_popup_keys() {
+        let (mut app, mut rx) = two_tab_app();
+        app.review_pending = Some(1);
+        app.on_server(ServerMsg::Reviewed(sample_review()));
+        let scroll = |app: &App| match &app.overlay {
+            Some(Overlay::Review(v)) => v.scroll,
+            _ => panic!("no popup"),
+        };
+        app.on_event(key(CK::Char('j')));
+        app.on_event(key(CK::Down));
+        assert_eq!(scroll(&app), 2);
+        app.on_event(key(CK::Char('k')));
+        app.on_event(key(CK::Up));
+        app.on_event(key(CK::Up));
+        assert_eq!(scroll(&app), 0);
+        app.on_event(key(CK::End));
+        let end = scroll(&app);
+        app.on_event(key(CK::PageDown));
+        assert_eq!(scroll(&app), end);
+        app.on_event(key(CK::Home));
+        assert_eq!(scroll(&app), 0);
+        assert!(sent(&mut rx).is_empty());
+        // esc closes and sends nothing
+        app.on_event(key(CK::Esc));
+        assert!(app.overlay.is_none() && sent(&mut rx).is_empty());
+        // enter fetches and closes
+        app.review_pending = Some(1);
+        app.on_server(ServerMsg::Reviewed(sample_review()));
+        app.on_event(key(CK::Enter));
+        assert!(app.overlay.is_none());
+        assert_eq!(sent(&mut rx), [ClientMsg::Fetch(1)]);
+    }
+
+    #[test]
+    fn review_view_cleans_and_expands_text() {
+        let mut r = sample_review();
+        r.diff = "+a\tb\x1b[2J\n".into();
+        r.removed = 4;
+        let v = overlay::ReviewView::new(1, r);
+        assert!(v.lines.iter().any(|(l, _)| l == "+a    b"));
+        assert!(v.lines.iter().all(|(l, _)| !l.contains('\x1b')));
+        assert!(v.summary().contains("4 characters removed"));
+    }
+
+    #[test]
+    fn sidebar_tag_never_shows_unknown_as_zero() {
+        use crate::ui::vm_tag;
+        let s = |iso, branch: Option<&str>, n| SessionInfo {
+            isolation: iso,
+            branch: branch.map(Into::into),
+            unfetched: n,
+            ..Default::default()
+        };
+        assert_eq!(vm_tag(&s(Isolation::Naked, None, None)), "");
+        assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), Some(3))), " vm:3");
+        assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), Some(0))), " vm");
+        assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), None)), " vm:?");
+        assert_eq!(vm_tag(&s(Isolation::DevVm, None, None)), " vm");
+    }
+
     fn start_search(app: &mut App) {
         app.prefix_pending = true;
         app.on_event(key(CK::Char('/')));
@@ -2101,6 +2238,26 @@ mod tests {
         let text: String =
             (0..24).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
         assert!(text.contains("It has 1 helper session."), "{text}");
+    }
+
+    #[test]
+    fn review_popup_draws_without_control_characters() {
+        let (mut app, _rx) = two_tab_app();
+        let mut r = sample_review();
+        r.diff = "+ok\n+\x1b]0;x\x07bad\n".into();
+        app.term_size = Size::new(100, 30);
+        app.overlay = Some(Overlay::Review(Box::new(overlay::ReviewView::new(1, r))));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let text: String =
+            (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+        assert!(text.contains("+ok") && text.contains("enter fetch") && text.contains("1 commits"), "{text}");
+        assert!(!text.chars().any(|c| c.is_control()));
+        // A small terminal must not panic
+        let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6)).unwrap();
+        app.term_size = Size::new(20, 6);
+        small.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     }
 
     fn saved(name: &str, devvm: bool) -> SavedInfo {

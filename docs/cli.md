@@ -164,6 +164,26 @@ The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
 Your working tree and your current branch do not change.
 See [DevVM sessions](devvm.md#get-the-work-back).
 
+## roboport diff
+```bash
+roboport diff TARGET
+```
+
+Shows the diff stat and the diff of the session branch against its base commit.
+The command works for DevVM sessions only. `TARGET` is a name or an id, as for `roboport fetch`.
+
+- Git runs in the VM; your machine only reads the text
+- The first lines show the branch, the base and tip commits, the number of commits and the number of commits that are not fetched
+  - `?` instead of a number means that roboport does not know it
+- Files with changes that are not committed are not in the diff, and the fetch does not copy them
+- The runner removes terminal escape sequences and characters that hide text; the output shows how many characters it removed
+- A diff larger than 512 KiB is cut at a whole line, and the output says so
+- If stdout is a terminal, the output has colors and a hint about `roboport fetch`; in a pipe the output is plain text
+
+```bash
+roboport diff "add input checks" | less
+```
+
 ## roboport completions
 ```bash
 roboport completions bash
@@ -186,7 +206,7 @@ Add 1 line to the start file of your shell:
 - `roboport att` and the tab key gives `attach`
 - `roboport attach` and the tab key shows the names of your sessions; type digits to see the ids
 - The session names complete only while the runner runs; completion never starts the runner
-- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send` and `fetch`
+- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send`, `fetch` and `diff`
 
 ## roboport secret
 ```bash

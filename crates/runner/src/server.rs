@@ -72,6 +72,16 @@ where
                         });
                         continue;
                     }
+                    if let ClientMsg::Review(id) = msg && conn.hello {
+                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(match r.review(p, id).await {
+                                Ok(v) => ServerMsg::Reviewed(v),
+                                Err(e) => ServerMsg::Error(format!("{e:#}")),
+                            });
+                        });
+                        continue;
+                    }
                     if let Err(e) = conn.handle(msg) {
                         conn.out.push(ServerMsg::Error(e.to_string()));
                     }
@@ -218,7 +228,7 @@ impl Conn {
                 r.shutdown();
             }
             ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
-            ClientMsg::Fetch(_) => bail!("send Hello first"),
+            ClientMsg::Fetch(_) | ClientMsg::Review(_) => bail!("send Hello first"),
             ClientMsg::Ping => self.out.push(ServerMsg::Pong),
         }
         Ok(())

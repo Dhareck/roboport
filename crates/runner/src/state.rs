@@ -23,6 +23,7 @@ use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
+use crate::review::{self, ReviewState};
 use crate::saved::{Saved, SavedSession};
 
 #[derive(Debug, Clone)]
@@ -159,6 +160,7 @@ struct Session {
     restartable: bool,
     /// Branch of a DevVM session in the host repo
     branch: Option<String>,
+    review: ReviewState,
 }
 
 /// A request for more access that waits for the user
@@ -477,7 +479,7 @@ impl Runner {
 
     /// Program output into the pane emulator
     fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
-        let (events, changed, waiting) = {
+        let (events, changed, waiting, turn_ended) = {
             let mut p = pane.lock();
             let before = (p.term.status(), p.title().to_owned());
             let events = p.term.feed(bytes);
@@ -490,8 +492,12 @@ impl Runner {
             p.refresh_fg();
             let after = (p.term.status(), p.title().to_owned());
             let became_waiting = after.0.is_waiting() && !before.0.is_waiting();
-            (events, before != after, became_waiting.then_some(after.0))
+            let turn_ended = before.0 == AgentStatus::Working && after.0 != AgentStatus::Working;
+            (events, before != after, became_waiting.then_some(after.0), turn_ended)
         };
+        if turn_ended && let Some(s) = self.state().sessions.get_mut(&pane.session) {
+            s.review.stale = true;
+        }
         pane.last_activity.store(now(), Ordering::Relaxed);
         if let Some(status) = waiting {
             let text = events.iter().find_map(|e| match e {
@@ -658,7 +664,127 @@ impl Runner {
         };
         let r = vm.repo.as_ref().context("this session has no repo")?;
         let tip = repo::fetch_back(&vm, r).await?;
+        // The VM branch can have a new commit since the bundle; ask the VM what is left
+        self.set_stale(sid);
+        let _ = self.refresh_one(sid).await;
         Ok(format!("{} in {}: {tip}", r.branch, r.host_root.display()))
+    }
+
+    /// The VM is gone: the count is unknown from now on
+    fn vm_stopped(&self, sid: SessionId) {
+        if let Some(s) = self.state().sessions.get_mut(&sid) {
+            s.review.vm_stopped = true;
+            s.review.unfetched = None;
+        }
+        self.emit(RunnerEvent::Session(sid));
+    }
+
+    fn set_stale(&self, sid: SessionId) {
+        if let Some(s) = self.state().sessions.get_mut(&sid) {
+            s.review.stale = true;
+            s.review.checked = None;
+        }
+    }
+
+    /// The VM of a session with a repo
+    fn repo_vm(&self, profile: Profile, sid: SessionId) -> Result<Arc<VmHandle>> {
+        let st = self.state();
+        self.check_session(&st, profile, sid)?;
+        let vm = st.sessions[&sid].vm.clone().context("not a DevVM session")?;
+        if vm.repo.is_none() {
+            bail!("this session has no repo");
+        }
+        Ok(vm)
+    }
+
+    /// Stores the result of a query. The count is unknown after an error
+    fn store_unfetched(&self, sid: SessionId, count: Option<u32>) {
+        let changed = {
+            let mut st = self.state();
+            let Some(s) = st.sessions.get_mut(&sid) else { return };
+            let changed = s.review.unfetched != count;
+            s.review.unfetched = count;
+            s.review.checked = Some(Instant::now());
+            s.review.stale = false;
+            s.review.in_flight = false;
+            changed
+        };
+        if changed {
+            self.emit(RunnerEvent::Session(sid));
+        }
+    }
+
+    /// Takes the slot for one query of a session. False when one runs already
+    fn claim_review(&self, sid: SessionId) -> bool {
+        match self.state().sessions.get_mut(&sid) {
+            Some(s) if !s.review.in_flight => {
+                s.review.in_flight = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Reads the diff of the session branch from the VM. All text is clean
+    pub async fn review(&self, profile: Profile, sid: SessionId) -> Result<Review> {
+        let vm = self.repo_vm(profile, sid)?;
+        if !self.claim_review(sid) {
+            bail!("a review is running for this session");
+        }
+        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let res = async {
+            let host_tip = repo::host_tip(r).await;
+            let raw = tokio::time::timeout(review::REVIEW_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), true))
+                .await
+                .context("the VM took too long")??;
+            let base = r.base.get().cloned().unwrap_or_default();
+            Ok::<_, anyhow::Error>(review::build_review(&r.branch, &base, host_tip.as_deref(), &raw))
+        }
+        .await;
+        self.store_unfetched(sid, res.as_ref().ok().and_then(|r| r.unfetched));
+        res
+    }
+
+    /// Fresh count of commits that are not in the host repo yet. Never the cached value.
+    /// Only `Ok(0)` means that nothing is lost; an error means unknown.
+    /// A later archive step must also look at `dirty`, which this call does not return
+    pub async fn check_unfetched(&self, profile: Profile, sid: SessionId) -> Result<u32> {
+        let vm = self.repo_vm(profile, sid)?;
+        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let host_tip = repo::host_tip(r).await;
+        let raw = tokio::time::timeout(review::QUERY_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), false))
+            .await
+            .context("the VM took too long")??;
+        Ok(roboport_devvm::repo::unfetched(&raw.meta, host_tip.as_deref()))
+    }
+
+    /// Updates the cached count of one session
+    async fn refresh_one(&self, sid: SessionId) -> Result<()> {
+        if !self.claim_review(sid) {
+            return Ok(());
+        }
+        let res = self.check_unfetched(Profile::Owner, sid).await;
+        self.store_unfetched(sid, res.as_ref().ok().copied());
+        res.map(|_| ())
+    }
+
+    /// The daemon calls this every second. It starts at most one query, and only for a session that
+    /// is due (see `review::needs_refresh`): no fast poll
+    pub fn refresh_reviews(self: &Arc<Self>) {
+        let due = {
+            let st = self.state();
+            let ide = self.ides.load(Ordering::Relaxed) > 0;
+            st.sessions
+                .values()
+                .find(|s| s.vm.as_ref().is_some_and(|v| v.repo.is_some()) && s.review.due(true, ide))
+                .map(|s| s.id)
+        };
+        if let Some(sid) = due {
+            let r = Arc::clone(self);
+            tokio::spawn(async move {
+                let _ = r.refresh_one(sid).await;
+            });
+        }
     }
 
     fn session_panes(&self, sid: SessionId) -> Vec<Arc<Pane>> {
@@ -725,6 +851,8 @@ impl Runner {
             tabs,
             active_tab: s.active_tab,
             parent: s.parent,
+            unfetched: s.review.unfetched,
+            branch: s.branch.clone(),
         }
     }
 
@@ -813,6 +941,7 @@ impl Runner {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
                 dir_name: root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into()),
                 origin: repo::origin_url(&root),
+                base: Default::default(),
                 host_root: root,
                 // Session ids start again at 1 with each runner, and a fetch replaces the host branch
                 branch: format!("roboport/{}-{sid}-{:04x}", repo::branch_slug(&name), rand_u32() & 0xffff),
@@ -861,6 +990,7 @@ impl Runner {
                 bucket: Bucket::default(),
                 restartable,
                 branch,
+                review: ReviewState::default(),
             },
         );
         drop(st);
@@ -1571,6 +1701,7 @@ async fn route_vm_events(runner: std::sync::Weak<Runner>, sid: SessionId, mut rx
                 tracing::info!(session = sid, "egress {verdict} {}:{} {}", e.host, e.port, e.reason);
             }
             VmEvent::Stopped(why) => {
+                r.vm_stopped(sid);
                 for p in r.session_panes(sid) {
                     r.feed(&p, &vm_note(&format!("VM stopped: {why}")));
                     let r2 = Arc::clone(&r);
