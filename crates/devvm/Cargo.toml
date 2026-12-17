@@ -17,7 +17,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem",
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 webpki-roots = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time", "process", "fs"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["io-std"] }

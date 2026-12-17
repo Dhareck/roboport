@@ -127,8 +127,8 @@ pub async fn prepare(r: &RepoSetup, work: &Path) -> Result<Prepared> {
         if let Some(id) = String::from_utf8_lossy(&heads).split_whitespace().next() {
             let _ = r.base.set(id.to_string());
         }
-        let data = std::fs::read(&bundle)?;
-        let _ = std::fs::remove_file(&bundle);
+        let data = tokio::fs::read(&bundle).await?;
+        let _ = tokio::fs::remove_file(&bundle).await;
         bundle_size = data.len();
         files.push((format!("{STAGE}/repo.bundle"), data));
         script += &format!(
@@ -183,7 +183,11 @@ pub async fn fetch_back(vm: &VmHandle, r: &RepoSetup) -> Result<String> {
     }
     let data = vm.read_file(&out_path).await?;
     let local = vm.dir().join("fetch.bundle");
-    std::fs::write(&local, &data)?;
+    // The folder is mounted in the VMM container: a link that the VM planted must not take the write
+    let _ = tokio::fs::remove_file(&local).await;
+    let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&local).await?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, &data).await?;
+    drop(file);
     let refspec = format!("+refs/heads/{b}:refs/heads/{b}", b = r.branch);
     let res = Command::new("git")
         .arg("-C")

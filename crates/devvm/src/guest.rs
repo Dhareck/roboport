@@ -13,6 +13,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 pub struct GuestReader {
     inner: BufReader<OwnedReadHalf>,
     dec: FrameDecoder,
+    buf: Vec<u8>,
 }
 
 pub struct GuestWriter {
@@ -41,7 +42,7 @@ async fn connect_once(socket: &Path) -> Result<(GuestReader, GuestWriter)> {
     let (r, w) = stream.into_inner().into_split();
     let mut dec = FrameDecoder::new();
     dec.push(&buffered);
-    Ok((GuestReader { inner: BufReader::new(r), dec }, GuestWriter { inner: w }))
+    Ok((GuestReader { inner: BufReader::new(r), dec, buf: vec![0u8; 64 * 1024] }, GuestWriter { inner: w }))
 }
 
 /// Retries until the guest agent listens, then waits for its Ready message
@@ -64,16 +65,15 @@ pub async fn connect(socket: &Path, timeout: Duration) -> Result<(GuestReader, G
 impl GuestReader {
     /// None when the guest closed the link
     pub async fn recv(&mut self) -> Result<Option<GuestToHost>> {
-        let mut buf = vec![0u8; 64 * 1024];
         loop {
             if let Some(msg) = self.dec.next_msg()? {
                 return Ok(Some(msg));
             }
-            let n = self.inner.read(&mut buf).await?;
+            let n = self.inner.read(&mut self.buf).await?;
             if n == 0 {
                 return Ok(None);
             }
-            self.dec.push(&buf[..n]);
+            self.dec.push(&self.buf[..n]);
         }
     }
 }

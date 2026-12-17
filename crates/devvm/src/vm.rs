@@ -311,7 +311,11 @@ async fn run(
         })
     };
     let base = image::ensure_rootfs(&spec.config, &log).await?;
-    image::session_disk(&base, &spec.dir.join("rootfs.img"))?;
+    {
+        // The copy is instant on btrfs and xfs, and slow on other file systems
+        let dest = spec.dir.join("rootfs.img");
+        tokio::task::spawn_blocking(move || image::session_disk(&base, &dest)).await??;
+    }
 
     log("booting the VM");
     let vmm_log = std::fs::File::create(spec.dir.join("vmm.log"))?;

@@ -33,13 +33,25 @@ struct Lock {
 }
 
 impl Lock {
-    fn take(path: &Path) -> Result<Self> {
-        let f = File::create(path)?;
-        // SAFETY: flock on an fd we own; blocks until another build ends
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(std::io::Error::last_os_error().into());
+    /// Waits for the lock on a blocking thread: another build can hold it for minutes
+    async fn take(path: PathBuf) -> Result<Self> {
+        tokio::task::spawn_blocking(move || Self::take_blocking(&path)).await?
+    }
+
+    fn take_blocking(path: &Path) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        loop {
+            let f = File::create(path)?;
+            // SAFETY: flock on an fd we own; blocks until another build ends
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            // The builder removes the file when it ends, so the lock may be on a file that is gone.
+            // Then another runner can lock a new file of the same name, so try again
+            if std::fs::metadata(path).is_ok_and(|m| m.ino() == f.metadata().map_or(0, |m| m.ino())) {
+                return Ok(Self { _file: f });
+            }
         }
-        Ok(Self { _file: f })
     }
 }
 
@@ -71,7 +83,7 @@ pub async fn ensure_rootfs(cfg: &DevVm, log: &(dyn Fn(&str) + Sync)) -> Result<P
         prune(&dir, &key, log).await;
         return Ok(disk);
     }
-    let _lock = Lock::take(&dir.join(format!("{key}.lock")))?;
+    let _lock = Lock::take(dir.join(format!("{key}.lock"))).await?;
     if disk.exists() {
         return Ok(disk);
     }
@@ -112,7 +124,19 @@ fn recently_used(key_dir: &Path) -> bool {
 
 /// Removes the disks of older builds. Sessions have their own copies, so this is safe while VMs run
 async fn prune(dir: &Path, keep: &str, log: &(dyn Fn(&str) + Sync)) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    // Deleting a disk takes a while, so it runs on a blocking thread
+    let (d, k) = (dir.to_path_buf(), keep.to_owned());
+    let removed = tokio::task::spawn_blocking(move || remove_old(&d, &k)).await.unwrap_or_default();
+    for name in removed {
+        log(&format!("removed old VM image {name}"));
+        // Builds before this version kept their podman image
+        let _ = podman::run(&["rmi", "--ignore", &format!("{TAG}:{name}")], &|_| {}).await;
+    }
+}
+
+fn remove_old(dir: &Path, keep: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut removed = Vec::new();
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         // A lock file means a build of that key is still running
@@ -120,11 +144,10 @@ async fn prune(dir: &Path, keep: &str, log: &(dyn Fn(&str) + Sync)) {
             continue;
         }
         if std::fs::remove_dir_all(e.path()).is_ok() {
-            log(&format!("removed old VM image {name}"));
-            // Builds before this version kept their podman image
-            let _ = podman::run(&["rmi", "--ignore", &format!("{TAG}:{name}")], &|_| {}).await;
+            removed.push(name);
         }
     }
+    removed
 }
 
 async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn Fn(&str) + Sync)) -> Result<()> {
