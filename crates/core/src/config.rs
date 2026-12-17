@@ -245,6 +245,9 @@ pub struct Harness {
     /// Extra arguments that continue the last conversation in the folder; empty starts fresh
     #[serde(default)]
     pub continue_args: Vec<String>,
+    /// Extra arguments that continue one conversation; `{id}` is the conversation id. Empty: not possible
+    #[serde(default)]
+    pub resume_args: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -285,6 +288,7 @@ impl Default for Config {
                 env: BTreeMap::new(),
                 claude_hooks: true,
                 continue_args: vec!["--continue".into()],
+                resume_args: vec!["--resume".into(), "{id}".into()],
             },
         );
         Self {
@@ -381,6 +385,8 @@ mod tests {
         assert_eq!(c.harness["claude"].continue_args, ["--continue"]);
         let c: Config = toml::from_str("[harness.qwen]\ncommand = [\"qwen\"]\n").unwrap();
         assert!(c.harness["qwen"].continue_args.is_empty());
+        assert!(c.harness["qwen"].resume_args.is_empty());
+        assert_eq!(Config::default().harness["claude"].resume_args, ["--resume", "{id}"]);
     }
 
     #[test]

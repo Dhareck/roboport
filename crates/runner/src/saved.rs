@@ -25,6 +25,9 @@ pub struct SavedSession {
     /// A DevVM session cannot restart, only its branch is left
     pub devvm: bool,
     pub branch: Option<String>,
+    /// Conversation id from a Claude hook; None when no hook reported one
+    #[serde(default)]
+    pub claude_session: Option<String>,
 }
 
 impl SavedSession {
@@ -215,6 +218,7 @@ mod tests {
             tabs: vec!["1".into()],
             devvm: false,
             branch: None,
+            claude_session: None,
         }
     }
 
@@ -232,6 +236,17 @@ mod tests {
         let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!d.join("sessions.tmp").exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_without_the_conversation_id_still_reads() {
+        let d = dir("old");
+        fs::create_dir_all(&d).unwrap();
+        let old = r#"{"live":[],"offer":[{"name":"a","named":true,"cwd":"/","harness":"claude","tabs":["1"],"devvm":false,"branch":null}]}"#;
+        fs::write(d.join("sessions.json"), old).unwrap();
+        let saved = Saved::open(Some(d.clone()));
+        assert_eq!(names(&saved), ["a"]);
         fs::remove_dir_all(&d).unwrap();
     }
 

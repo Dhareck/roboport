@@ -240,6 +240,25 @@ pub struct Runner {
 /// argv, extra env, is a shell
 type Resolved = (Vec<String>, Vec<(String, String)>, bool);
 
+/// How a harness starts again
+enum Resume<'a> {
+    No,
+    /// The last conversation in the folder
+    Last,
+    Id(&'a str),
+}
+
+/// The `resume_args` of a harness with the id in place of `{id}`. The id is checked: it is an argument, never a shell word
+fn resume_id_args(template: &[String], id: &str) -> Result<Vec<String>> {
+    if template.is_empty() {
+        bail!("this harness cannot resume one conversation");
+    }
+    if !roboport_term::valid_session_id(id) {
+        bail!("not a conversation id");
+    }
+    Ok(template.iter().map(|a| a.replace("{id}", id)).collect())
+}
+
 /// Same for every start of the runner with the same runtime dir
 fn vm_label() -> String {
     let mut h = DefaultHasher::new();
@@ -363,19 +382,22 @@ impl Runner {
             CommandSpec::Shell => (vec![self.config.shell()], Vec::new(), true),
             CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
             CommandSpec::Argv(_) => bail!("empty command"),
-            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), false)?,
-            CommandSpec::Resume { name } => self.resolve_harness(name, None, true)?,
+            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), Resume::No)?,
+            CommandSpec::Resume { name } => self.resolve_harness(name, None, Resume::Last)?,
+            CommandSpec::ResumeId { name, id } => self.resolve_harness(name, None, Resume::Id(id))?,
         })
     }
 
-    fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: bool) -> Result<Resolved> {
+    fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: Resume) -> Result<Resolved> {
         let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
         let mut argv = h.command.clone();
         if h.claude_hooks {
             argv = crate::claude_hooks::wrap(argv);
         }
-        if resume {
-            argv.extend(h.continue_args.iter().cloned());
+        match resume {
+            Resume::No => {}
+            Resume::Last => argv.extend(h.continue_args.iter().cloned()),
+            Resume::Id(id) => argv.extend(resume_id_args(&h.resume_args, id)?),
         }
         if h.prompt_arg
             && let Some(p) = prompt.filter(|p| !p.trim().is_empty())
@@ -932,7 +954,9 @@ impl Runner {
             CommandSpec::Harness { name, prompt: Some(p) } if !p.trim().is_empty() => {
                 (Some(name.clone()), short_name(p))
             }
-            CommandSpec::Harness { name, .. } | CommandSpec::Resume { name } => (Some(name.clone()), name.clone()),
+            CommandSpec::Harness { name, .. } | CommandSpec::Resume { name } | CommandSpec::ResumeId { name, .. } => {
+                (Some(name.clone()), name.clone())
+            }
             CommandSpec::Shell => (None, "shell".into()),
             CommandSpec::Argv(argv) => (
                 None,
@@ -962,8 +986,13 @@ impl Runner {
             }
             None => (None, None, 0),
         };
-        let restartable =
-            matches!(req.command, CommandSpec::Harness { .. } | CommandSpec::Resume { .. } | CommandSpec::Shell);
+        let restartable = matches!(
+            req.command,
+            CommandSpec::Harness { .. }
+                | CommandSpec::Resume { .. }
+                | CommandSpec::ResumeId { .. }
+                | CommandSpec::Shell
+        );
         let mut branch = None;
         let vm = if let Some(access) = access.as_ref().filter(|_| req.isolation == Isolation::DevVm) {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
@@ -1412,6 +1441,18 @@ impl Runner {
 
     // ---- saved sessions ----
 
+    /// The conversation id that a hook reported, from the first pane that has one.
+    /// A DevVM session has no use for it: its disk is gone after a stop
+    fn conversation_id(&self, st: &State, s: &Session) -> Option<String> {
+        if s.isolation == Isolation::DevVm {
+            return None;
+        }
+        s.tabs
+            .iter()
+            .flat_map(|t| layout::panes(&t.layout))
+            .find_map(|id| st.panes.get(&id).and_then(|p| p.lock().term.claude_session().map(str::to_owned)))
+    }
+
     fn snapshot(&self) -> Vec<SavedSession> {
         let st = self.state();
         st.sessions
@@ -1425,6 +1466,7 @@ impl Runner {
                 tabs: s.tabs.iter().map(|t| t.name.clone()).collect(),
                 devvm: s.isolation == Isolation::DevVm,
                 branch: s.branch.clone(),
+                claude_session: self.conversation_id(&st, s),
             })
             .collect()
     }
@@ -1454,10 +1496,18 @@ impl Runner {
         Ok(())
     }
 
+    /// The harness has `resume_args`, so one conversation can start again
+    fn can_resume_id(&self, harness: &str) -> bool {
+        self.config.harness.get(harness).is_some_and(|h| !h.resume_args.is_empty())
+    }
+
     fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<()> {
-        let command = match &s.harness {
-            Some(name) => CommandSpec::Resume { name: name.clone() },
-            None => CommandSpec::Shell,
+        let command = match (&s.harness, &s.claude_session) {
+            (Some(name), Some(id)) if self.can_resume_id(name) => {
+                CommandSpec::ResumeId { name: name.clone(), id: id.clone() }
+            }
+            (Some(name), _) => CommandSpec::Resume { name: name.clone() },
+            (None, _) => CommandSpec::Shell,
         };
         let sid = self.create_session(
             Profile::Owner,

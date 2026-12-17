@@ -491,6 +491,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
             env: Default::default(),
             claude_hooks: false,
             continue_args: vec!["--continue".into()],
+            resume_args: vec!["--resume".into(), "{id}".into()],
         },
     );
     let a = Runner::with_store(config.clone(), dir.0.clone());
@@ -525,6 +526,7 @@ async fn devvm_entries_are_listed_but_never_restored() {
         tabs: vec!["1".into()],
         devvm: true,
         branch: Some("roboport/vm1-1-abcd".into()),
+        claude_session: None,
     };
     save_live(&dir, lost);
     let r = Runner::with_store(Config::default(), dir.0.clone());
@@ -554,6 +556,7 @@ async fn saved_messages_work_over_the_protocol() {
             tabs: vec!["main".into(), "logs".into()],
             devvm: false,
             branch: None,
+            claude_session: None,
         },
     );
     let r = Runner::with_store(Config::default(), dir.0.clone());
@@ -750,4 +753,85 @@ async fn done_hook_in_a_pane_gives_an_agent_hint_that_the_user_can_confirm() {
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
     runner.shutdown();
+}
+
+const CONVERSATION: &str = "08ded164-0078-48e5-9104-466c4a74a73c";
+
+fn id_harness() -> Config {
+    let mut config = Config::default();
+    let script = format!("printf '\\033]7701;roboport;session={CONVERSATION}\\007'; echo ARGS:\"$@\"; sleep 5");
+    config.harness.insert(
+        "h".into(),
+        roboport_core::config::Harness {
+            command: vec!["sh".into(), "-c".into(), script, "x".into()],
+            prompt_arg: true,
+            env: Default::default(),
+            claude_hooks: false,
+            continue_args: vec!["--continue".into()],
+            resume_args: vec!["--resume".into(), "{id}".into()],
+        },
+    );
+    config
+}
+
+async fn screen_has(r: &Runner, sid: SessionId, line: &str) -> bool {
+    for _ in 0..50 {
+        if r.capture(Profile::Owner, sid).unwrap().iter().any(|l| l == line) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn restore_resumes_the_conversation_that_a_hook_reported() {
+    let dir = TmpDir::new("resume-id");
+    let a = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = a
+        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .unwrap();
+    assert!(screen_has(&a, sid, "ARGS:").await);
+    a.shutdown();
+    // The id is in the saved file
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join("sessions.json")).unwrap()).unwrap();
+    assert_eq!(file["live"][0]["claude_session"], CONVERSATION);
+
+    let b = Runner::with_store(id_harness(), dir.0.clone());
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let sid = b.list(Profile::Owner)[0].id;
+    assert!(screen_has(&b, sid, &format!("ARGS:--resume {CONVERSATION}")).await);
+    b.shutdown();
+}
+
+#[tokio::test]
+async fn a_harness_with_no_resume_args_continues_the_last_conversation() {
+    let dir = TmpDir::new("resume-none");
+    let mut config = id_harness();
+    config.harness.get_mut("h").unwrap().resume_args.clear();
+    let a = Runner::with_store(config.clone(), dir.0.clone());
+    let sid = a
+        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .unwrap();
+    assert!(screen_has(&a, sid, "ARGS:").await);
+    a.shutdown();
+    let b = Runner::with_store(config, dir.0.clone());
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let sid = b.list(Profile::Owner)[0].id;
+    assert!(screen_has(&b, sid, "ARGS:--continue").await);
+    b.shutdown();
+}
+
+#[tokio::test]
+async fn a_bad_conversation_id_is_refused_before_a_process_starts() {
+    let runner = Runner::new(id_harness());
+    let cmd = CommandSpec::ResumeId { name: "h".into(), id: "x; touch /tmp/pwned".into() };
+    let e = runner.create_session(Profile::Owner, session_req("bad", cmd)).unwrap_err().to_string();
+    assert!(e.contains("not a conversation id"), "{e}");
+    assert!(runner.list(Profile::Owner).is_empty());
+    let mut none = id_harness();
+    none.harness.get_mut("h").unwrap().resume_args.clear();
+    let cmd = CommandSpec::ResumeId { name: "h".into(), id: CONVERSATION.into() };
+    let e = Runner::new(none).create_session(Profile::Owner, session_req("n", cmd)).unwrap_err().to_string();
+    assert!(e.contains("cannot resume one conversation"), "{e}");
 }

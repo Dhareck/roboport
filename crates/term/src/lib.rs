@@ -27,6 +27,15 @@ pub enum TermEvent {
     Done,
 }
 
+/// A conversation id is a lower case UUID. A DevVM can send any text, so only this shape is kept
+pub fn valid_session_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+        })
+}
+
 const MAX_TITLE: usize = 200;
 
 /// Titles and notification text come from untrusted programs
@@ -39,6 +48,8 @@ pub struct PaneTerm {
     osc: OscScanner,
     status: StatusTracker,
     title: String,
+    /// Conversation id that a Claude hook reported; always checked with `valid_session_id`
+    claude_session: Option<String>,
 }
 
 impl PaneTerm {
@@ -48,7 +59,13 @@ impl PaneTerm {
             osc: OscScanner::default(),
             status: StatusTracker::default(),
             title: String::new(),
+            claude_session: None,
         }
+    }
+
+    /// The last conversation id from a hook, if one came
+    pub fn claude_session(&self) -> Option<&str> {
+        self.claude_session.as_deref()
     }
 
     pub fn vt(&self) -> &dyn Vt {
@@ -84,6 +101,11 @@ impl PaneTerm {
             match ev {
                 OscEvent::Progress(s) => self.status.on_progress(s),
                 OscEvent::Wait(kind) if kind == "done" => out.push(TermEvent::Done),
+                OscEvent::Wait(kind) if kind.starts_with("session=") => {
+                    if let Some(id) = kind.strip_prefix("session=").filter(|id| valid_session_id(id)) {
+                        self.claude_session = Some(id.to_owned());
+                    }
+                }
                 OscEvent::Wait(kind) => self.status.on_wait(&kind),
                 OscEvent::Notify { title, body } => {
                     self.status.on_attention();
@@ -185,6 +207,36 @@ impl PaneTerm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_ids_have_the_uuid_shape_only() {
+        assert!(valid_session_id("08ded164-0078-48e5-9104-466c4a74a73c"));
+        for bad in [
+            "",
+            "08ded164-0078-48e5-9104-466c4a74a73",
+            "08DED164-0078-48E5-9104-466C4A74A73C",
+            "08ded164-0078-48e5-9104-466c4a74a73c;rm",
+            "08ded164_0078_48e5_9104_466c4a74a73c",
+            "08ded164-0078-48e5-9104-466c4a74a7zc",
+        ] {
+            assert!(!valid_session_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_session_hook_keeps_the_last_valid_id() {
+        let mut t = PaneTerm::new(Size::new(20, 5), VtOptions { scrollback: 10, clipboard_write: false });
+        assert_eq!(t.claude_session(), None);
+        let ev = t.feed(b"\x1b]7701;roboport;session=08ded164-0078-48e5-9104-466c4a74a73c\x07");
+        assert!(ev.is_empty());
+        assert_eq!(t.claude_session(), Some("08ded164-0078-48e5-9104-466c4a74a73c"));
+        // A bad id changes nothing, and it does not reach the status tracker
+        t.feed(b"\x1b]7701;roboport;session=evil\x07");
+        assert_eq!(t.claude_session(), Some("08ded164-0078-48e5-9104-466c4a74a73c"));
+        t.feed(b"\x1b]7701;roboport;session=2873f671-3f3d-406e-8468-7aebb93747de\x07");
+        assert_eq!(t.claude_session(), Some("2873f671-3f3d-406e-8468-7aebb93747de"));
+        assert_eq!(t.status(), AgentStatus::Idle);
+    }
 
     #[test]
     fn done_hook_gives_an_event_and_no_status_change() {

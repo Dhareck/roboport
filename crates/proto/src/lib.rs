@@ -62,6 +62,8 @@ pub enum CommandSpec {
     Argv(Vec<String>),
     /// A harness preset that continues its last conversation in the folder, without a prompt
     Resume { name: String },
+    /// A harness preset that continues one conversation by its id. The runner checks the id
+    ResumeId { name: String, id: String },
 }
 
 /// A session that a runner saved before it stopped
