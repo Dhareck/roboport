@@ -28,6 +28,8 @@ pub struct Composer {
     pub name: TextBuf,
     pub error: Option<String>,
     pub projects: Vec<ProjectFolder>,
+    /// `[project.NAME]` tables of the config
+    pub settings: std::collections::BTreeMap<String, roboport_core::config::ProjectSettings>,
     /// The user typed in the Dir field, so the project list shows
     pub dir_query: bool,
     pub dir_sel: usize,
@@ -50,9 +52,21 @@ impl Composer {
             name: TextBuf::new("", false),
             error: None,
             projects: config.ui.project_folders(),
+            settings: config.project.clone(),
             dir_query: false,
             dir_sel: 0,
         }
+    }
+
+    /// The project settings that apply to a DevVM session in the Dir folder: (name, summary)
+    pub fn project_settings(&self) -> Option<(String, String)> {
+        if self.isolation != Isolation::DevVm {
+            return None;
+        }
+        let dir = roboport_core::config::expand_home(self.dir.text.trim());
+        let name = roboport_core::project::settings_name(&dir)?;
+        let summary = self.settings.get(&name)?.summary();
+        Some((name, summary))
     }
 
     /// Project folders that match the Dir text, best first
@@ -212,5 +226,18 @@ mod tests {
         assert!(fuzzy("rbp", "roboport").is_some());
         assert!(fuzzy("xyz", "roboport").is_none());
         assert!(fuzzy("robo", "roboport").unwrap() > fuzzy("robo", "r o b o").unwrap());
+    }
+
+    #[test]
+    fn composer_shows_project_settings_for_devvm_only() {
+        let cfg = Config::parse("[project.web]\ncpus = 4\n[project.web.network]\npresets = [\"agent\"]\n").unwrap();
+        let mut c = Composer::new(&cfg, Path::new("/nonexistent/web"));
+        assert!(c.project_settings().is_none());
+        c.isolation = Isolation::DevVm;
+        let (name, text) = c.project_settings().unwrap();
+        assert_eq!(name, "web");
+        assert_eq!(text, "presets agent; 4 cpus");
+        c.dir.set("/nonexistent/other");
+        assert!(c.project_settings().is_none());
     }
 }
