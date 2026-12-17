@@ -87,7 +87,7 @@ fn bad(msg: impl Into<String>) -> Refusal {
 /// One line, no control characters, cut to `max` characters
 pub fn one_line(text: &str, max: usize) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clean: String = flat.chars().filter(|c| !c.is_control()).collect();
+    let clean: String = roboport_proto::text::clean_inline(&flat);
     if clean.chars().count() > max {
         clean.chars().take(max.saturating_sub(3)).collect::<String>() + "..."
     } else {

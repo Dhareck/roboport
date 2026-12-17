@@ -309,9 +309,16 @@ fn merge(old: Vec<SavedSession>, new: Vec<SavedSession>) -> Vec<SavedSession> {
     out
 }
 
-/// A missing or broken file gives empty lists
+/// A missing file gives empty lists. A broken file gives empty lists too, but it is kept as
+/// `sessions.json.broken`, because the next save would replace it and lose the archive
 fn read(path: &Path) -> SavedFile {
-    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let Ok(bytes) = fs::read(path) else { return SavedFile::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        let kept = path.with_extension("json.broken");
+        tracing::warn!("cannot read {}: {e}; the file is kept as {}", path.display(), kept.display());
+        let _ = fs::rename(path, kept);
+        SavedFile::default()
+    })
 }
 
 /// Writes to a temporary file and renames it, so a reader never sees half a file
@@ -386,6 +393,8 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("sessions.json"), b"{ not json").unwrap();
         assert!(names(&Saved::open(Some(d.clone()))).is_empty());
+        // The broken bytes stay for the user
+        assert_eq!(fs::read(d.join("sessions.json.broken")).unwrap(), b"{ not json");
         fs::remove_dir_all(&d).unwrap();
     }
 

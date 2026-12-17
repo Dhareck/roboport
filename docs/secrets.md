@@ -77,7 +77,9 @@ sequenceDiagram
 The VM never gets the real GitHub token.
 - The VM gets a fake token in `GH_TOKEN` and `GITHUB_TOKEN`, and a git setting that uses the fake token
 - The egress proxy swaps the fake token for the real token, but only on allowed requests
-- The allowed requests are the push to the session repository, git fetches, API reads, API writes to the session repository, and GraphQL
+- The allowed requests are the push to the session repository, git fetches, API reads, API writes to the session repository, and GraphQL queries
+- A GraphQL request with a mutation goes without a token, because a mutation names objects by id and the proxy cannot limit it to the session repository
+  - `gh pr create` uses a mutation, so it fails in the VM; use `gh api repos/OWNER/REPO/pulls` instead
 - All other requests go without a token
 
 For GitHub, the proxy must read the HTTPS traffic, so each VM gets its own short-lived certificate authority.

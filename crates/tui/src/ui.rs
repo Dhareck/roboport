@@ -161,8 +161,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let noun = if n == 1 { "session" } else { "sessions" };
             let mut text = vec![Line::from(format!("{n} {noun} from before the runner stopped:"))];
             for s in list.iter().take(8) {
-                let line: String =
-                    format!("  {}  ({})", s.name, s.mark()).chars().filter(|c| !c.is_control()).collect();
+                let line: String = roboport_proto::text::clean_inline(&format!("  {}  ({})", s.name, s.mark()));
                 text.push(Line::from(line));
             }
             if n > 8 {
@@ -254,7 +253,7 @@ fn draw_approval(f: &mut Frame, app: &App, r: Rect) {
         .into_iter()
         .enumerate()
         .map(|(i, (wider, t))| {
-            let t: String = t.chars().filter(|c| !c.is_control()).collect();
+            let t: String = roboport_proto::text::clean_inline(&t);
             let style = if i == 0 {
                 Style::new().add_modifier(Modifier::BOLD)
             } else if wider {
@@ -305,7 +304,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         area
     };
     let tree = app.tree_items();
-    let items: Vec<Item> = tree.iter().map(|(it, _)| it.clone()).collect();
+    let items: Vec<&Item> = tree.iter().map(|(it, _)| it).collect();
     let sidebar_focused = app.focus == Focus::Sidebar;
     // Keep the selection visible
     let skip = app.selected.saturating_sub(area.height.saturating_sub(1) as usize);
@@ -840,7 +839,8 @@ fn draw_review(f: &mut Frame, app: &mut App, full: Rect) {
             _ => Style::new(),
         };
         // No control character reaches the terminal, whatever the text holds
-        let shown: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let shown: String =
+            text.chars().map(|c| if roboport_proto::text::is_unsafe_inline(c) { ' ' } else { c }).collect();
         rows.push(Line::from(Span::styled(truncate(&shown, inner.width as usize), style)));
     }
     f.render_widget(Paragraph::new(rows), Rect::new(inner.x, inner.y, inner.width, inner.height.saturating_sub(1)));

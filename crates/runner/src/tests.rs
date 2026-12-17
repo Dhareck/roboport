@@ -1047,3 +1047,36 @@ async fn the_timer_is_off_with_zero() {
     assert_eq!(r.list(Profile::Owner).len(), 1);
     r.shutdown();
 }
+
+/// Whether a `SetClipboard` arrives within `wait`
+async fn gets_clipboard(c: &mut Connection, wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    while let Ok(Ok(Some(msg))) = tokio::time::timeout_at(deadline, c.recv()).await {
+        if matches!(msg, ServerMsg::SetClipboard(_)) {
+            return true;
+        }
+    }
+    false
+}
+
+#[tokio::test]
+async fn only_the_focused_pane_can_copy() {
+    let copy = r"sleep 1; printf '\033]52;c;aGk=\007'; sleep 5";
+    for (background, expected) in [(false, true), (true, false)] {
+        let runner = Runner::new(Config::default());
+        let mut c = connect(&runner, Profile::Owner).await;
+        let id = c
+            .request(&create(copy, Isolation::Naked), |m| match m {
+                ServerMsg::Created(id) => Some(id),
+                _ => None,
+            })
+            .await
+            .unwrap();
+        c.send(&ClientMsg::Attach { session: id, viewport: Size::new(40, 10) }).await.unwrap();
+        if background {
+            // A new tab takes the focus, so the first pane is in the background
+            c.send(&ClientMsg::NewTab { session: id, command: Some(argv("sleep 5")) }).await.unwrap();
+        }
+        assert_eq!(gets_clipboard(&mut c, Duration::from_secs(3)).await, expected, "background: {background}");
+    }
+}

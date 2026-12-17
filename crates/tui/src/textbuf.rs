@@ -82,7 +82,8 @@ impl TextBuf {
     fn delete_word(&mut self) {
         let before = &self.text[..self.cursor];
         let trimmed = before.trim_end();
-        let start = trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+        // The space can take more than 1 byte, like U+00A0
+        let start = trimmed.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
         self.text.replace_range(start..self.cursor, "");
         self.cursor = start;
     }
@@ -121,5 +122,12 @@ mod tests {
         let mut single = TextBuf::new("", false);
         single.insert("a\nb");
         assert_eq!(single.text, "a b");
+    }
+
+    #[test]
+    fn delete_word_after_a_wide_space() {
+        let mut b = TextBuf::new("a\u{a0}bc", false);
+        b.delete_word();
+        assert_eq!(b.text, "a\u{a0}");
     }
 }

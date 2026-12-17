@@ -37,10 +37,14 @@ pub fn valid_session_id(id: &str) -> bool {
 }
 
 const MAX_TITLE: usize = 200;
+/// Per call of `feed`: bytes of replies to the program, text for the clipboard, notices
+const MAX_REPLIES: usize = 4096;
+const MAX_CLIPBOARD: usize = 1024 * 1024;
+const MAX_NOTICES: usize = 4;
 
 /// Titles and notification text come from untrusted programs
 pub fn sanitize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect()
+    text.chars().filter(|c| !roboport_proto::text::is_unsafe_inline(*c)).take(MAX_TITLE).collect()
 }
 
 pub struct PaneTerm {
@@ -83,20 +87,37 @@ impl PaneTerm {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<TermEvent> {
         let mut out = Vec::new();
         let mut osc = Vec::new();
-        self.osc.feed(bytes, &mut osc);
+        let cuts = self.osc.feed(bytes, &mut osc);
         let mut vt_events = Vec::new();
-        self.vt.feed(bytes, &mut vt_events);
+        if cuts.is_empty() {
+            self.vt.feed(bytes, &mut vt_events);
+        } else {
+            let mut cut = bytes.to_vec();
+            cuts.iter().for_each(|&i| cut[i] = 0x18);
+            self.vt.feed(&cut, &mut vt_events);
+        }
+        // A program that never reads its input would get a reply for each query
+        let mut reply_budget = MAX_REPLIES;
         for ev in vt_events {
             match ev {
-                VtEvent::PtyWrite(b) => out.push(TermEvent::PtyWrite(b)),
+                VtEvent::PtyWrite(b) => {
+                    if b.len() <= reply_budget {
+                        reply_budget -= b.len();
+                        out.push(TermEvent::PtyWrite(b));
+                    }
+                }
                 VtEvent::Title(t) => {
                     self.title = sanitize(t.as_deref().unwrap_or(""));
                     self.status.on_title(&self.title);
                 }
                 VtEvent::Bell => self.status.on_attention(),
-                VtEvent::ClipboardStore(text) => out.push(TermEvent::ClipboardStore(text)),
+                VtEvent::ClipboardStore(text) if text.len() <= MAX_CLIPBOARD => {
+                    out.push(TermEvent::ClipboardStore(text))
+                }
+                VtEvent::ClipboardStore(_) => {}
             }
         }
+        let mut notices = 0;
         for ev in osc {
             match ev {
                 OscEvent::Progress(s) => self.status.on_progress(s),
@@ -107,7 +128,10 @@ impl PaneTerm {
                     }
                 }
                 OscEvent::Wait(kind) => self.status.on_wait(&kind),
+                // Each notice can start a desktop notification, so a flood is cut
+                OscEvent::Notify { .. } if notices >= MAX_NOTICES => {}
                 OscEvent::Notify { title, body } => {
+                    notices += 1;
                     self.status.on_attention();
                     out.push(TermEvent::Notify { title: sanitize(&title), body: sanitize(&body) });
                 }
@@ -207,6 +231,73 @@ impl PaneTerm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_and_cells_lose_reordering_characters() {
+        assert_eq!(sanitize("safe\u{202e}txt\u{200b}.exe\u{2066}"), "safetxt.exe");
+        let mut t = PaneTerm::new(Size::new(20, 3), VtOptions { scrollback: 10, clipboard_write: false });
+        t.feed("a\u{202e}b\u{301}\u{200d}".as_bytes());
+        let line = t.vt().line(0);
+        assert!(line.iter().all(|c| !roboport_proto::text::is_hidden_format(c.ch)));
+        assert!(
+            line.iter()
+                .all(|c| c.extra.as_deref().is_none_or(|e| !e.chars().any(roboport_proto::text::is_hidden_format)))
+        );
+    }
+
+    fn term() -> PaneTerm {
+        PaneTerm::new(Size::new(40, 5), VtOptions { scrollback: 100, clipboard_write: true })
+    }
+
+    #[test]
+    fn a_long_osc_string_is_cut_and_the_text_after_it_shows() {
+        let mut t = term();
+        let mut data = b"\x1b]0;".to_vec();
+        data.extend(std::iter::repeat_n(b'a', 10 * 1024 * 1024));
+        data.extend(b"\x07visible");
+        // Split in 2 parts: the scanner keeps its state between the parts
+        let (a, b) = data.split_at(5 * 1024 * 1024);
+        t.feed(a);
+        t.feed(b);
+        assert!(t.title().len() <= 200);
+        let text: String = t.vt().line(0).iter().map(|c| c.ch).collect();
+        assert!(text.contains("visible") || text.contains("aaaa"), "{text}");
+    }
+
+    #[test]
+    fn a_normal_title_and_a_long_copy_still_work() {
+        let mut t = term();
+        t.feed(b"\x1b]0;my title\x07");
+        assert_eq!(t.title(), "my title");
+        // OSC 52 may be long: 100 KiB of base64 is a valid copy
+        let mut copy = b"\x1b]52;c;".to_vec();
+        copy.extend(std::iter::repeat_n(b'Q', 100 * 1024));
+        copy.push(7);
+        assert!(t.feed(&copy).iter().any(|e| matches!(e, TermEvent::ClipboardStore(_))));
+    }
+
+    #[test]
+    fn replies_and_notices_have_a_limit() {
+        let mut t = term();
+        let queries = b"\x1b[5n".repeat(10_000);
+        let bytes: usize =
+            t.feed(&queries).iter().map(|e| if let TermEvent::PtyWrite(b) = e { b.len() } else { 0 }).sum();
+        assert!(bytes <= MAX_REPLIES, "{bytes}");
+        let notes = b"\x1b]9;a\x07".repeat(1000);
+        let n = t.feed(&notes).iter().filter(|e| matches!(e, TermEvent::Notify { .. })).count();
+        assert_eq!(n, MAX_NOTICES);
+    }
+
+    #[test]
+    fn combining_marks_and_links_stay_small() {
+        let mut t = term();
+        let mut data = b"a".to_vec();
+        data.extend("\u{301}".repeat(100_000).as_bytes());
+        t.feed(&data);
+        assert!(t.vt().line(0)[0].extra.as_ref().is_some_and(|e| e.chars().count() <= 8));
+        t.feed(format!("\x1b]8;;https://example.com/{}\x07x\x1b]8;;\x07", "a".repeat(600)).as_bytes());
+        assert!(t.vt().line(1).iter().all(|c| c.link.is_none()));
+    }
 
     #[test]
     fn session_ids_have_the_uuid_shape_only() {

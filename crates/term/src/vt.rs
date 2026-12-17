@@ -15,6 +15,7 @@ use roboport_proto::{Cell, Color, Cursor, CursorShape, OuterColors, Rgb, SearchI
 
 use crate::keys::Modes;
 use crate::search::{self, Search};
+use roboport_proto::text::is_hidden_format;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VtEvent {
@@ -309,7 +310,9 @@ impl Vt for AlacrittyVt {
             .map(|x| {
                 let c = &r[Column(x)];
                 let mut cell = Cell {
-                    extra: zerowidth(c).map(|z| z.iter().collect()),
+                    extra: zerowidth(c)
+                        .map(|z| z.iter().filter(|c| !is_hidden_format(**c)).collect::<String>())
+                        .filter(|e| !e.is_empty()),
                     link: c.hyperlink().map(|l| l.uri().to_owned()).filter(|u| is_safe_link(u)),
                     ..plain_cell(c)
                 };
@@ -436,7 +439,7 @@ impl Vt for AlacrittyVt {
 #[inline]
 fn plain_cell(c: &TermCell) -> Cell {
     Cell {
-        ch: if c.c == '\t' { ' ' } else { c.c },
+        ch: if c.c == '\t' || is_hidden_format(c.c) { ' ' } else { c.c },
         extra: None,
         fg: map_color(c.fg),
         bg: map_color(c.bg),
@@ -445,10 +448,13 @@ fn plain_cell(c: &TermCell) -> Cell {
     }
 }
 
+/// Most combining marks of one cell that go to a client. A program can add millions
+const MAX_EXTRA: usize = 8;
+
 /// A linked cell has an empty list of zero-width chars, which is the same as none
 #[inline]
 fn zerowidth(c: &TermCell) -> Option<&[char]> {
-    c.zerowidth().filter(|z| !z.is_empty())
+    c.zerowidth().filter(|z| !z.is_empty()).map(|z| &z[..z.len().min(MAX_EXTRA)])
 }
 
 /// Cheap multiply-rotate hash, for change detection only. It has no key, so a program
@@ -503,12 +509,15 @@ impl LineHasher {
     }
 }
 
+/// Every cell of a run holds its own copy of the link, so a long link makes a big screen
+const MAX_LINK: usize = 512;
+
 /// A link from a program goes to the real terminal, so keep only plain web and mail links
 fn is_safe_link(uri: &str) -> bool {
     let scheme_ok = ["http://", "https://", "mailto:"]
         .iter()
         .any(|s| uri.get(..s.len()).is_some_and(|p| p.eq_ignore_ascii_case(s)));
-    scheme_ok && uri.len() <= 2048 && uri.chars().all(|c| !c.is_control() && !c.is_whitespace())
+    scheme_ok && uri.len() <= MAX_LINK && uri.chars().all(|c| !c.is_control() && !c.is_whitespace())
 }
 
 #[cfg(test)]

@@ -173,7 +173,7 @@ impl Conn {
             ClientMsg::KillSession { id, with_helpers } => r.kill_session(p, id, with_helpers)?,
             ClientMsg::RenameSession { id, name } => r.rename(p, id, &name)?,
             ClientMsg::Attach { session, viewport } => {
-                let view = View { conn: self.id, session, viewport, seen: HashMap::new() };
+                let view = View { conn: self.id, session, viewport: viewport.clamped(), seen: HashMap::new() };
                 r.attach(p, &view)?;
                 if let Some(info) = r.session_info(p, session) {
                     self.out.push(ServerMsg::SessionUpdated(info));
@@ -187,7 +187,7 @@ impl Conn {
             }
             ClientMsg::Resize { viewport } => {
                 if let Some(v) = &mut self.view {
-                    v.viewport = viewport;
+                    v.viewport = viewport.clamped();
                     r.attach(p, v)?;
                     self.dirty = true;
                 }

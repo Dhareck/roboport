@@ -13,6 +13,7 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 pub struct GuestReader {
     inner: BufReader<OwnedReadHalf>,
     dec: FrameDecoder,
+    buf: Vec<u8>,
 }
 
 pub struct GuestWriter {
@@ -24,7 +25,10 @@ pub async fn dial(socket: &Path, port: u32) -> Result<BufReader<UnixStream>> {
     let mut stream = BufReader::new(UnixStream::connect(socket).await?);
     stream.get_mut().write_all(format!("CONNECT {port}\n").as_bytes()).await?;
     let mut line = String::new();
-    stream.read_line(&mut line).await?;
+    // A guest that never answers must not hold the stream for ever
+    tokio::time::timeout(Duration::from_secs(15), stream.read_line(&mut line))
+        .await
+        .map_err(|_| anyhow::anyhow!("vsock handshake timeout"))??;
     if !line.starts_with("OK ") {
         bail!("vsock handshake failed: {line:?}");
     }
@@ -38,7 +42,7 @@ async fn connect_once(socket: &Path) -> Result<(GuestReader, GuestWriter)> {
     let (r, w) = stream.into_inner().into_split();
     let mut dec = FrameDecoder::new();
     dec.push(&buffered);
-    Ok((GuestReader { inner: BufReader::new(r), dec }, GuestWriter { inner: w }))
+    Ok((GuestReader { inner: BufReader::new(r), dec, buf: vec![0u8; 64 * 1024] }, GuestWriter { inner: w }))
 }
 
 /// Retries until the guest agent listens, then waits for its Ready message
@@ -61,16 +65,15 @@ pub async fn connect(socket: &Path, timeout: Duration) -> Result<(GuestReader, G
 impl GuestReader {
     /// None when the guest closed the link
     pub async fn recv(&mut self) -> Result<Option<GuestToHost>> {
-        let mut buf = vec![0u8; 64 * 1024];
         loop {
             if let Some(msg) = self.dec.next_msg()? {
                 return Ok(Some(msg));
             }
-            let n = self.inner.read(&mut buf).await?;
+            let n = self.inner.read(&mut self.buf).await?;
             if n == 0 {
                 return Ok(None);
             }
-            self.dec.push(&buf[..n]);
+            self.dec.push(&self.buf[..n]);
         }
     }
 }

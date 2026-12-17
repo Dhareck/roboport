@@ -32,6 +32,13 @@ impl Size {
     pub const fn new(cols: u16, rows: u16) -> Self {
         Self { cols, rows }
     }
+
+    /// Largest area that the runner accepts. A client could ask for 65535x65535 cells, which is gigabytes
+    pub const MAX: Size = Size::new(1000, 500);
+
+    pub fn clamped(self) -> Self {
+        Self { cols: self.cols.min(Self::MAX.cols), rows: self.rows.min(Self::MAX.rows) }
+    }
 }
 
 /// What a connection is allowed to do. Decided by the runner, a client can only lower it

@@ -45,6 +45,8 @@ flowchart LR
 - **Reach your network**: the VM has no network card; the proxy refuses private and local addresses, also through DNS
 - **Reach the internet freely**: the proxy allows only the allowlist domains, on ports 443 and 80
 - **Hide the destination**: the proxy checks the TLS name and the `Host` header against the allowed domain
+  - The proxy refuses Encrypted ClientHello (ECH), because ECH hides the real name; a browser in the VM must turn ECH off
+  - The proxy refuses CONNECT to port 80, and refuses a request head with a second `Host` header or a bare CR or LF
 - **Get your GitHub token**: the VM has a fake token; the real token stays in the runner
 - **Push to other repositories**: the proxy gives the real token only to a push to the session repository
 - **Attack your terminal with a diff**: git runs in the VM, and the runner removes escape sequences, other control characters and characters that hide or reorder text from the diff, once, before any client gets it
@@ -52,7 +54,7 @@ flowchart LR
 - **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
 - **Change your config**: config sync goes from your home into the VM only
 - **Read your clipboard**: no program can read the clipboard; the IDE reads the clipboard only for your own `ctrl+v` in a DevVM pane
-- **Control other sessions**: the VM can talk only to its own guest agent
+- **Control other sessions**: the VM can talk only to its own guest agent, and the runner ignores a message that names a pane of another session
   - Through the [agent API](agent-api.md), the VM can only start, list and stop its own helper sessions
   - The VM can never type into or read another session
 - **Start a naked session**: the runner refuses the request of a VM, also with your approval
@@ -106,8 +108,10 @@ flowchart TB
 ## Terminal output
 A program can send control sequences to the terminal, so roboport does not pass program output directly to your terminal.
 - A terminal emulator in the runner reads all output, and the IDE draws the result again
-- Window titles and notification texts lose their control characters, and have a length limit
+- Window titles and notification texts lose their control characters and the characters that hide or reorder text, and have a length limit
 - Clipboard reads (OSC 52) get no answer
+- Clipboard writes (OSC 52) work only from the focused pane, up to 1 MiB
+- Escape strings that are too long are cut, and an oversize screen goes in several updates
 - A pane can draw only in its own area
 
 A program can draw a false roboport dialog in its own pane.

@@ -1,0 +1,845 @@
+//! Tests of the IDE state
+
+use super::*;
+use roboport_proto::agent::ApprovalLine;
+
+fn key(c: CK) -> Event {
+    Event::Key(CKE::new(c, CM::NONE))
+}
+
+fn app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    let info = ApprovalInfo {
+        id: 7,
+        session: 1,
+        title: "asks".into(),
+        lines: vec![ApprovalLine { wider: true, text: "+ domain pypi.org".into() }],
+    };
+    app.on_server(ServerMsg::Approval(info));
+    (app, rx)
+}
+
+fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) -> Vec<ClientMsg> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+#[test]
+fn notification_click_shows_the_session() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    app.sessions.insert(2, SessionInfo { id: 2, ..Default::default() });
+    app.on_notify_click(9);
+    assert_eq!(app.attached, None);
+    app.on_notify_click(2);
+    assert_eq!(app.attached, Some(2));
+    assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::Attach { session: 2, .. })));
+}
+
+#[test]
+fn helpers_nest_under_their_parent() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    let mk = |id, parent| SessionInfo {
+        id,
+        name: format!("s{id}"),
+        project: Some("p".into()),
+        status: AgentStatus::Working,
+        parent,
+        last_activity: now(),
+        ..Default::default()
+    };
+    // 1 has helpers 2 and 4, 2 has helper 3, and the parent of 5 is gone
+    for s in [mk(1, None), mk(2, Some(1)), mk(3, Some(2)), mk(4, Some(1)), mk(5, Some(9))] {
+        app.sessions.insert(s.id, s);
+    }
+    let rows: Vec<String> = app
+        .tree_items()
+        .into_iter()
+        .filter_map(|(it, lead)| match it {
+            Item::Session(id) => Some(format!("{lead}{id}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, ["├ 1", "│ ├ 2", "│ │ └ 3", "│ └ 4", "└ 5"]);
+    assert_eq!(app.ordered_sessions(), [1, 2, 3, 4, 5]);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let text: Vec<String> =
+        (0..10).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>()).collect();
+    assert!(text.iter().any(|l| l.contains("│ │ └ s3")));
+    app.folded.insert(1);
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let row1: String = (0..30).map(|x| buf[(x, 1)].symbol().to_string()).collect();
+    assert!(row1.contains("s1 +3"), "{row1}");
+    assert_eq!(app.items().len(), 3);
+    assert_eq!(app.descendants(1), 3);
+}
+
+#[test]
+fn band_is_outside_the_panes() {
+    let (app, _rx) = app();
+    let a = app.areas(Rect::new(0, 0, 100, 30));
+    let band = a.approval.unwrap();
+    assert_eq!(band.y + band.height, 30);
+    assert!(a.panes.y + a.panes.height <= band.y);
+    assert!(a.sidebar.is_none_or(|s| s.y + s.height <= band.y));
+}
+
+#[test]
+fn keys_go_only_to_the_band() {
+    let (mut app, mut rx) = app();
+    sent(&mut rx);
+    // Not armed yet: nothing happens
+    app.on_event(key(CK::Char('y')));
+    assert_eq!(app.approvals.len(), 1);
+    app.approvals[0].1 = Instant::now() - APPROVAL_ARM;
+    app.on_event(key(CK::Char('x')));
+    app.on_event(key(CK::Enter));
+    assert!(sent(&mut rx).iter().all(|m| !matches!(m, ClientMsg::Input { .. } | ClientMsg::Approve { .. })));
+    app.on_event(key(CK::Char('y')));
+    assert!(app.approvals.is_empty());
+    assert!(sent(&mut rx).contains(&ClientMsg::Approve { id: 7, allow: true }));
+}
+
+#[test]
+fn resize_keys_repeat_while_the_menu_is_open() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    let tab =
+        TabInfo { id: 1, name: "1".into(), layout: Layout::Pane(5), active_pane: 5, zoomed: None, panes: Vec::new() };
+    app.sessions.insert(1, SessionInfo { id: 1, tabs: vec![tab], ..Default::default() });
+    app.attached = Some(1);
+    app.prefix_pending = true;
+    let shift = |c| Event::Key(CKE::new(CK::Char(c), CM::SHIFT));
+    app.on_event(shift('H'));
+    assert!(app.prefix_pending);
+    app.on_event(shift('J'));
+    assert!(app.prefix_pending);
+    let want = |dir, cells| ClientMsg::ResizePane { pane: 5, dir, cells };
+    assert_eq!(sent(&mut rx), [want(SplitDir::Horizontal, -1), want(SplitDir::Vertical, 1)]);
+    app.on_event(key(CK::Esc));
+    assert!(!app.prefix_pending);
+}
+
+fn mouse(kind: MouseEventKind, column: u16, row: u16) -> Event {
+    Event::Mouse(CME { kind, column, row, modifiers: CM::NONE })
+}
+
+#[test]
+fn dragging_a_split_line_sends_the_cell_delta() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.hits.push((Rect::new(40, 0, 1, 20), Hit::Split { first: 1, second: 2, vertical: true }));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 40, 5));
+    assert!(app.drag.is_some());
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 43, 5));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 43, 9));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 41, 9));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 41, 9));
+    assert!(app.drag.is_none());
+    let want = |cells| ClientMsg::ResizeSplit { first: 1, second: 2, cells };
+    assert_eq!(sent(&mut rx), [want(3), want(-2)]);
+}
+
+#[test]
+fn dragging_the_sidebar_edge_changes_the_width() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    app.sync_viewport();
+    sent(&mut rx);
+    app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 40, 4));
+    assert_eq!(app.sidebar_width, 40);
+    assert_eq!(app.viewport.cols, 59);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 2, 4));
+    assert_eq!(app.sidebar_width, MIN_SIDEBAR);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 99, 4));
+    assert_eq!(app.sidebar_width, 79);
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 99, 4));
+    assert!(app.drag.is_none());
+}
+
+fn two_tab_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    let tab = |id: u64, panes: &[u64]| TabInfo {
+        id,
+        name: id.to_string(),
+        layout: Layout::Pane(panes[0]),
+        active_pane: panes[0],
+        zoomed: None,
+        panes: panes
+            .iter()
+            .map(|&p| PaneInfo { id: p, title: String::new(), status: AgentStatus::Idle, exit_code: None })
+            .collect(),
+    };
+    app.sessions.insert(1, SessionInfo { id: 1, tabs: vec![tab(1, &[11, 12]), tab(2, &[21])], ..Default::default() });
+    app.attached = Some(1);
+    (app, rx)
+}
+
+fn sample_review() -> Review {
+    Review {
+        branch: "roboport/x-1-abcd".into(),
+        base: "aaaa".into(),
+        tip: "bbbb".into(),
+        commits: 1,
+        unfetched: Some(1),
+        stat: " a | 1 +\n".into(),
+        diff: (0..40).map(|i| format!("+line {i}\n")).collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn review_key_works_on_devvm_sessions_only() {
+    let (mut app, mut rx) = two_tab_app();
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('G')));
+    assert!(sent(&mut rx).is_empty() && app.review_pending.is_none());
+    app.sessions.get_mut(&1).unwrap().isolation = Isolation::DevVm;
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('G')));
+    assert_eq!(sent(&mut rx), [ClientMsg::Review(1)]);
+    assert_eq!(app.review_pending, Some(1));
+    app.on_server(ServerMsg::Reviewed(sample_review()));
+    assert!(matches!(app.overlay, Some(Overlay::Review(_))));
+    assert_eq!(app.review_pending, None);
+}
+
+#[test]
+fn late_review_answer_is_ignored() {
+    let (mut app, _rx) = two_tab_app();
+    app.on_server(ServerMsg::Reviewed(sample_review()));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn review_popup_keys() {
+    let (mut app, mut rx) = two_tab_app();
+    app.review_pending = Some(1);
+    app.on_server(ServerMsg::Reviewed(sample_review()));
+    let scroll = |app: &App| match &app.overlay {
+        Some(Overlay::Review(v)) => v.scroll,
+        _ => panic!("no popup"),
+    };
+    app.on_event(key(CK::Char('j')));
+    app.on_event(key(CK::Down));
+    assert_eq!(scroll(&app), 2);
+    app.on_event(key(CK::Char('k')));
+    app.on_event(key(CK::Up));
+    app.on_event(key(CK::Up));
+    assert_eq!(scroll(&app), 0);
+    app.on_event(key(CK::End));
+    let end = scroll(&app);
+    app.on_event(key(CK::PageDown));
+    assert_eq!(scroll(&app), end);
+    app.on_event(key(CK::Home));
+    assert_eq!(scroll(&app), 0);
+    assert!(sent(&mut rx).is_empty());
+    // esc closes and sends nothing
+    app.on_event(key(CK::Esc));
+    assert!(app.overlay.is_none() && sent(&mut rx).is_empty());
+    // enter fetches and closes
+    app.review_pending = Some(1);
+    app.on_server(ServerMsg::Reviewed(sample_review()));
+    app.on_event(key(CK::Enter));
+    assert!(app.overlay.is_none());
+    assert_eq!(sent(&mut rx), [ClientMsg::Fetch(1)]);
+}
+
+#[test]
+fn review_view_cleans_and_expands_text() {
+    let mut r = sample_review();
+    r.diff = "+a\tb\x1b[2J\n".into();
+    r.removed = 4;
+    let v = overlay::ReviewView::new(1, r);
+    assert!(v.lines.iter().any(|(l, _)| l == "+a    b"));
+    assert!(v.lines.iter().all(|(l, _)| !l.contains('\x1b')));
+    assert!(v.summary().contains("4 characters removed"));
+}
+
+#[test]
+fn sidebar_tag_never_shows_unknown_as_zero() {
+    use crate::ui::vm_tag;
+    let s = |iso, branch: Option<&str>, n| SessionInfo {
+        isolation: iso,
+        branch: branch.map(Into::into),
+        unfetched: n,
+        ..Default::default()
+    };
+    assert_eq!(vm_tag(&s(Isolation::Naked, None, None)), "");
+    assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), Some(3))), " vm:3");
+    assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), Some(0))), " vm");
+    assert_eq!(vm_tag(&s(Isolation::DevVm, Some("b"), None)), " vm:?");
+    assert_eq!(vm_tag(&s(Isolation::DevVm, None, None)), " vm");
+}
+
+fn start_search(app: &mut App) {
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('/')));
+}
+
+#[test]
+fn search_sends_the_query_and_steps() {
+    let (mut app, mut rx) = two_tab_app();
+    start_search(&mut app);
+    assert!(app.search.as_ref().is_some_and(|s| s.pane == 11 && s.editing));
+    app.on_event(key(CK::Char('a')));
+    app.on_event(key(CK::Char('b')));
+    app.on_event(key(CK::Backspace));
+    app.on_event(key(CK::Enter));
+    assert!(!app.search.as_ref().unwrap().editing);
+    app.on_event(key(CK::Char('n')));
+    app.on_event(key(CK::Char('N')));
+    assert_eq!(
+        sent(&mut rx),
+        [
+            ClientMsg::Search { pane: 11, query: "a".into() },
+            ClientMsg::Search { pane: 11, query: "ab".into() },
+            ClientMsg::Search { pane: 11, query: "a".into() },
+            ClientMsg::SearchStep { pane: 11, forward: true },
+            ClientMsg::SearchStep { pane: 11, forward: false },
+        ]
+    );
+}
+
+#[test]
+fn search_esc_goes_back_to_the_live_view() {
+    let (mut app, mut rx) = two_tab_app();
+    app.screens.insert(11, Default::default());
+    start_search(&mut app);
+    app.on_event(key(CK::Char('x')));
+    app.on_event(key(CK::Esc));
+    assert!(app.search.is_none());
+    assert_eq!(sent(&mut rx), [ClientMsg::Search { pane: 11, query: "x".into() }, ClientMsg::SearchEnd(11)]);
+    // Keys go to the pane again
+    app.on_event(key(CK::Char('q')));
+    assert!(matches!(sent(&mut rx).as_slice(), [ClientMsg::Input { pane: 11, .. }]));
+}
+
+#[test]
+fn search_with_an_empty_query_ends_on_enter() {
+    let (mut app, mut rx) = two_tab_app();
+    start_search(&mut app);
+    app.on_event(key(CK::Enter));
+    assert!(app.search.is_none());
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn search_ends_when_the_active_pane_changes() {
+    let (mut app, mut rx) = two_tab_app();
+    app.screens.insert(11, Default::default());
+    start_search(&mut app);
+    app.sessions.get_mut(&1).unwrap().tabs[0].active_pane = 12;
+    app.on_event(key(CK::Char('x')));
+    assert!(app.search.is_none());
+    let out = sent(&mut rx);
+    assert_eq!(out[0], ClientMsg::SearchEnd(11));
+    assert!(matches!(out[1], ClientMsg::Input { pane: 12, .. }));
+}
+
+#[test]
+fn search_field_and_matches_are_drawn() {
+    let (mut app, _rx) = two_tab_app();
+    app.sidebar_visible = false;
+    let mut screen = PaneScreen::default();
+    screen.apply(roboport_proto::PaneUpdate {
+        pane: 11,
+        size: Size::new(20, 3),
+        lines: vec![(
+            0,
+            "ab".chars()
+                .map(|ch| roboport_proto::Cell { ch, flags: roboport_proto::flags::MATCH, ..Default::default() })
+                .collect(),
+        )],
+        cursor: Default::default(),
+        display_offset: 2,
+        search: Some(roboport_proto::SearchInfo { current: 2, total: 5 }),
+    });
+    app.screens.insert(11, screen);
+    start_search(&mut app);
+    app.on_event(key(CK::Char('a')));
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+    t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = t.backend().buffer();
+    let rows: Vec<String> =
+        (0..10).map(|y| (0..60).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+    let field = rows.iter().find(|r| r.contains("/a")).expect("search field");
+    assert!(field.contains("2/5"), "{field}");
+    let y = rows.iter().position(|r| r.contains("ab")).unwrap() as u16;
+    let row = &rows[y as usize];
+    let x = row[..row.find("ab").unwrap()].chars().count() as u16;
+    assert_eq!(buf[(x, y)].bg, crate::theme::th().selection_bg);
+}
+
+#[test]
+fn tab_buttons_close_and_create_tabs() {
+    let (mut app, mut rx) = two_tab_app();
+    app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
+    app.hits.push((Rect::new(30, 0, 3, 1), Hit::NewTab));
+    app.hits.push((Rect::new(40, 0, 3, 1), Hit::PaneButton(PaneAction::SplitRight)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 31, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::NewTab { session: 1, command: None }]);
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 41, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
+}
+
+#[test]
+fn popup_buttons_act_like_keys_and_outside_clicks_close() {
+    let (mut app, mut rx) = two_tab_app();
+    app.overlay = Some(Overlay::ConfirmKill(1));
+    app.popup = Some(Rect::new(10, 10, 40, 5));
+    app.hits.push((Rect::new(11, 13, 8, 1), Hit::Key('y')));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 12, 13));
+    assert!(app.overlay.is_none());
+    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+    // Outside click closes; inside click on no button keeps the popup
+    app.overlay = Some(Overlay::ConfirmKill(1));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 20, 11));
+    assert!(app.overlay.is_some());
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 1, 1));
+    assert!(app.overlay.is_none());
+    // The composer keeps its text on an outside click
+    app.open_composer();
+    app.popup = Some(Rect::new(10, 10, 40, 5));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 1, 1));
+    assert!(matches!(app.overlay, Some(Overlay::Composer(_))));
+}
+
+#[test]
+fn right_click_opens_the_session_menu() {
+    let (mut app, mut rx) = two_tab_app();
+    app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
+    assert_eq!(app.items(), [Item::Project("~".into()), Item::Session(1)]);
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
+    let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
+    assert_eq!(menu.id, 1);
+    app.on_event(key(CK::Char('j')));
+    app.on_event(key(CK::Char('j')));
+    app.on_event(key(CK::Enter));
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
+    assert!(sent(&mut rx).is_empty());
+}
+
+fn draw_hits(app: &mut App, w: u16) -> Vec<(Rect, Hit)> {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 20)).unwrap();
+    app.term_size = Size::new(w, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, app)).unwrap();
+    app.hits.clone()
+}
+
+#[test]
+fn pane_buttons_show_only_on_hover_and_never_overlap() {
+    let (mut app, _rx) = two_tab_app();
+    let hits = draw_hits(&mut app, 100);
+    assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::PaneButton(_))));
+    let zone = hits.iter().find(|(_, h)| *h == Hit::ButtonZone).unwrap().0;
+    app.hover = Some(Hit::ButtonZone);
+    let hits = draw_hits(&mut app, 100);
+    let bar: Vec<_> = hits.iter().filter(|(r, _)| r.y == zone.y && r.height == 1).collect();
+    let n = bar.iter().filter(|(_, h)| matches!(h, Hit::PaneButton(_))).count();
+    assert_eq!(n, 4);
+    for (i, (a, ha)) in bar.iter().enumerate() {
+        for (b, hb) in &bar[i + 1..] {
+            let touch = a.intersects(*b);
+            let zone_pair = matches!(ha, Hit::ButtonZone) || matches!(hb, Hit::ButtonZone);
+            assert!(!touch || zone_pair, "{ha:?} overlaps {hb:?}");
+        }
+    }
+    // A narrow bar has no room, so no buttons and no zone
+    let hits = draw_hits(&mut app, 30);
+    assert!(!hits.iter().any(|(_, h)| matches!(h, Hit::PaneButton(_) | Hit::ButtonZone)));
+}
+
+#[test]
+fn closing_the_last_tab_asks_first() {
+    let (mut app, mut rx) = two_tab_app();
+    app.sessions.get_mut(&1).unwrap().tabs.truncate(1);
+    app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn hover_redraws_only_when_the_part_changes() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.hits.push((Rect::new(0, 0, 10, 1), Hit::Sidebar(0)));
+    app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+    app.dirty = false;
+    app.on_event(mouse(MouseEventKind::Moved, 3, 0));
+    assert!(app.dirty);
+    app.dirty = false;
+    app.on_event(mouse(MouseEventKind::Moved, 4, 0));
+    assert!(!app.dirty);
+    app.on_event(mouse(MouseEventKind::Moved, 30, 9));
+    assert!(app.dirty);
+    assert_eq!(app.pointer(), "ew-resize");
+    app.on_event(mouse(MouseEventKind::Moved, 50, 9));
+    assert_eq!(app.pointer(), "");
+}
+
+#[test]
+fn the_approval_band_blocks_the_mouse() {
+    let (mut app, mut rx) = app();
+    sent(&mut rx);
+    app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+    assert!(app.drag.is_none());
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn double_click_on_the_edge_hides_and_the_handle_shows() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    app.hits.push((Rect::new(30, 0, 1, 30), Hit::SidebarEdge));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 30, 4));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 30, 4));
+    assert!(!app.sidebar_visible);
+    assert!(app.areas(Rect::new(0, 0, 100, 30)).handle.is_some());
+    app.hits.clear();
+    app.hits.push((Rect::new(0, 0, 1, 30), Hit::SidebarHandle));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 0, 3));
+    assert!(app.sidebar_visible);
+}
+
+fn titled(statuses: &[AgentStatus], pane_title: &str) -> App {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    for (i, st) in statuses.iter().enumerate() {
+        let id = i as u64 + 1;
+        let pane = PaneInfo { id: 10 + id, title: pane_title.into(), status: *st, exit_code: None };
+        let tab = TabInfo {
+            id,
+            name: "1".into(),
+            layout: Layout::Pane(10 + id),
+            active_pane: 10 + id,
+            zoomed: None,
+            panes: vec![pane],
+        };
+        app.sessions.insert(id, SessionInfo { id, status: *st, tabs: vec![tab], ..Default::default() });
+    }
+    app
+}
+
+#[test]
+fn title_has_waiting_count_and_pane_title() {
+    use AgentStatus::*;
+    let mut app = titled(&[], "");
+    assert_eq!(app.title(), "roboport");
+    let mut app1 = titled(&[Idle], "fix the bug");
+    app1.attached = Some(1);
+    assert_eq!(app1.title(), "roboport - fix the bug");
+    // A busy glyph is not part of the topic
+    let mut busy = titled(&[Working], "\u{2810} fix the bug");
+    busy.attached = Some(1);
+    assert_eq!(busy.title(), "roboport - fix the bug");
+    // All 4 waiting statuses count
+    app = titled(&[Waiting, Question, Plan, Permission, Idle], "x");
+    assert_eq!(app.title(), "roboport (4 waiting)");
+    app.attached = Some(2);
+    assert_eq!(app.title(), "roboport (4 waiting) - x");
+    // No topic
+    let mut plain = titled(&[Idle], "Claude Code");
+    plain.attached = Some(1);
+    assert_eq!(plain.title(), "roboport");
+}
+
+#[test]
+fn pane_title_cannot_break_the_osc_sequence() {
+    assert_eq!(clean_title("a\x1b\\b\x07c\nd"), "a\\bcd");
+    assert_eq!(clean_title(&"x".repeat(80)), format!("{}...", "x".repeat(57)));
+    assert_eq!(clean_title(&"x".repeat(60)), "x".repeat(60));
+}
+
+fn app_with_helper() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    for (id, parent) in [(1, None), (2, Some(1)), (3, None)] {
+        app.sessions.insert(id, SessionInfo { id, parent, ..Default::default() });
+    }
+    (app, rx)
+}
+
+#[test]
+fn kill_dialog_offers_helpers() {
+    let (mut app, mut rx) = app_with_helper();
+    app.overlay = Some(Overlay::ConfirmKill(1));
+    app.on_event(key(CK::Char('a')));
+    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: true }]);
+    app.overlay = Some(Overlay::ConfirmKill(1));
+    app.on_event(key(CK::Char('y')));
+    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+    // Draw the dialog with the helper count
+    app.term_size = Size::new(80, 24);
+    app.overlay = Some(Overlay::ConfirmKill(1));
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let text: String = (0..24).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+    assert!(text.contains("It has 1 helper session."), "{text}");
+}
+
+#[test]
+fn review_popup_draws_without_control_characters() {
+    let (mut app, _rx) = two_tab_app();
+    let mut r = sample_review();
+    r.diff = "+ok\n+\x1b]0;x\x07bad\n".into();
+    app.term_size = Size::new(100, 30);
+    app.overlay = Some(Overlay::Review(Box::new(overlay::ReviewView::new(1, r))));
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let text: String = (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+    assert!(text.contains("+ok") && text.contains("enter fetch") && text.contains("1 commits"), "{text}");
+    assert!(!text.chars().any(|c| c.is_control()));
+    // A small terminal must not panic
+    let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6)).unwrap();
+    app.term_size = Size::new(20, 6);
+    small.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+}
+
+fn mk_done(id: u64, parent: Option<u64>, status: AgentStatus, done: Option<DoneBy>) -> SessionInfo {
+    SessionInfo {
+        id,
+        name: format!("s{id}"),
+        project: Some("p".into()),
+        status,
+        parent,
+        last_activity: now(),
+        done,
+        ..Default::default()
+    }
+}
+
+fn done_app(list: Vec<SessionInfo>) -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut cfg = Config::default();
+    cfg.ui.notifications = false;
+    let mut app = App::new(Mode::Ide, cfg, "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    for s in list {
+        app.sessions.insert(s.id, s);
+    }
+    (app, rx)
+}
+
+fn shown(app: &App) -> Vec<String> {
+    app.items()
+        .into_iter()
+        .filter_map(|it| match it {
+            Item::Session(id) => Some(format!("s{id}")),
+            Item::More { count, .. } => Some(format!("more{count}")),
+            Item::Project(_) => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_done_session_collapses_at_once() {
+    let (app, _rx) = done_app(vec![
+        mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
+        mk_done(2, None, AgentStatus::Idle, None),
+        mk_done(3, None, AgentStatus::Exited, Some(DoneBy::Agent)),
+    ]);
+    // The idle session that is not done stays: its last activity is new
+    assert_eq!(shown(&app), ["s2", "more2"]);
+}
+
+#[test]
+fn a_done_session_stays_visible_when_it_is_attached_waits_or_has_a_busy_helper() {
+    let (mut app, _rx) = done_app(vec![
+        mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
+        mk_done(2, None, AgentStatus::Question, Some(DoneBy::User)),
+        mk_done(3, None, AgentStatus::Idle, Some(DoneBy::User)),
+        mk_done(4, Some(3), AgentStatus::Working, None),
+    ]);
+    assert_eq!(shown(&app), ["s2", "s3", "s4", "more1"]);
+    app.attached = Some(1);
+    assert_eq!(shown(&app), ["s1", "s2", "s3", "s4"]);
+}
+
+#[test]
+fn the_done_key_marks_confirms_and_removes() {
+    let (mut app, mut rx) = done_app(vec![
+        mk_done(1, None, AgentStatus::Working, None),
+        mk_done(2, None, AgentStatus::Working, Some(DoneBy::Agent)),
+        mk_done(3, None, AgentStatus::Working, Some(DoneBy::User)),
+        mk_done(4, None, AgentStatus::Working, Some(DoneBy::Fetch)),
+    ]);
+    app.focus = Focus::Sidebar;
+    let expect = |id: u64, done: bool, app: &mut App, rx: &mut _| {
+        let idx = app.items().iter().position(|it| *it == Item::Session(id)).unwrap();
+        app.selected = idx;
+        app.on_event(key(CK::Char('D')));
+        let msg = ClientMsg::MarkDone { session: id, done, hint: false, recap: None };
+        assert_eq!(sent(rx), [msg], "session {id}");
+    };
+    expect(1, true, &mut app, &mut rx);
+    // The key turns a hint of the agent into a mark of the user
+    expect(2, true, &mut app, &mut rx);
+    expect(3, false, &mut app, &mut rx);
+    expect(4, false, &mut app, &mut rx);
+}
+
+#[test]
+fn the_prefix_menu_has_the_done_key() {
+    let (app, _rx) = done_app(vec![]);
+    assert!(app.prefix_menu().iter().any(|(k, _)| *k == "D"));
+}
+
+#[test]
+fn the_prefix_done_key_acts_on_the_session_on_screen() {
+    let (mut app, mut rx) = done_app(vec![mk_done(5, None, AgentStatus::Idle, None)]);
+    app.attached = Some(5);
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('D')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MarkDone { session: 5, done: true, hint: false, recap: None }]);
+}
+
+#[test]
+fn a_new_recap_of_an_agent_gives_one_notice() {
+    let (mut app, _rx) = done_app(vec![]);
+    let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::Agent));
+    s.done_recap = Some("tests pass".into());
+    app.sessions.insert(1, s.clone());
+    assert_eq!(app.done_notice(1, None), Some(("roboport: s1".into(), "tests pass".into())));
+    // The same text again: no second notice
+    assert_eq!(app.done_notice(1, Some(&s)), None);
+    // A mark of the user has no notice, and a mark with no recap has none
+    s.done = Some(DoneBy::User);
+    app.sessions.insert(1, s.clone());
+    assert_eq!(app.done_notice(1, None), None);
+    s.done = Some(DoneBy::Agent);
+    s.done_recap = None;
+    app.sessions.insert(1, s);
+    assert_eq!(app.done_notice(1, None), None);
+}
+
+#[test]
+fn the_footer_note_shows_the_recap_of_the_selected_row() {
+    let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::Agent));
+    s.done_recap = Some("tests pass".into());
+    let (mut app, _rx) = done_app(vec![s]);
+    app.attached = Some(1);
+    app.focus = Focus::Sidebar;
+    app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+    assert_eq!(app.selected_note().as_deref(), Some("done: tests pass"));
+    app.focus = Focus::Panes;
+    assert_eq!(app.selected_note(), None);
+}
+
+#[test]
+fn a_warning_mark_and_note_show_for_a_done_session_that_would_not_be_archived() {
+    let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User));
+    s.archive_hold = Some("3 commits not fetched".into());
+    s.done_recap = Some("tests pass".into());
+    let (mut app, _rx) = done_app(vec![s, mk_done(2, None, AgentStatus::Idle, Some(DoneBy::User))]);
+    app.expanded.insert("p".into());
+    app.focus = Focus::Sidebar;
+    app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+    // The warning wins over the recap
+    assert_eq!(app.selected_note().as_deref(), Some("not archived: 3 commits not fetched"));
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let rows: Vec<String> =
+        (0..30).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+    let row = |name: &str| rows.iter().find(|r| r.contains(name)).cloned().unwrap_or_default();
+    assert!(row("s1").contains("s1 !"), "{rows:?}");
+    assert!(!row("s2").contains('!'), "{rows:?}");
+}
+
+#[test]
+fn the_done_icon_shows_only_for_an_idle_done_session() {
+    let mut working = mk_done(2, None, AgentStatus::Working, Some(DoneBy::User));
+    working.name = "busy".into();
+    let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)), working]);
+    // Both stay on screen, so the icons are on screen
+    app.attached = Some(1);
+    app.expanded.insert("p".into());
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let rows: Vec<String> =
+        (0..30).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+    let row = |name: &str| rows.iter().find(|r| r.contains(name)).cloned().unwrap_or_default();
+    assert!(row("s1").contains('◉'), "{rows:?}");
+    assert!(!row("busy").contains('◉'), "{rows:?}");
+}
+
+fn saved(name: &str, devvm: bool) -> SavedInfo {
+    SavedInfo {
+        id: 1,
+        name: name.into(),
+        cwd: "/".into(),
+        harness: Some("claude".into()),
+        devvm,
+        branch: devvm.then(|| "roboport/x".to_string()),
+        resumes: !devvm,
+    }
+}
+
+#[test]
+fn saved_popup_keys() {
+    let (mut app, mut rx) = app_with_helper();
+    app.on_server(ServerMsg::Saved(Vec::new()));
+    assert!(app.overlay.is_none());
+    app.on_server(ServerMsg::Saved(vec![saved("a", false), saved("b", true)]));
+    assert!(matches!(app.overlay, Some(Overlay::Saved(_))));
+    // Draw the popup
+    app.term_size = Size::new(100, 30);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let buf = term.backend().buffer().clone();
+    let text: String = (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
+    assert!(text.contains("2 sessions from before the runner stopped"), "{text}");
+    assert!(text.contains("(resumes)") && text.contains("lost (DevVM), branch roboport/x"), "{text}");
+    // Other keys keep the popup
+    app.on_event(key(CK::Char('x')));
+    assert!(matches!(app.overlay, Some(Overlay::Saved(_))));
+    app.on_event(key(CK::Char('r')));
+    assert_eq!(sent(&mut rx), [ClientMsg::RestoreSaved { ids: Vec::new() }]);
+    app.on_server(ServerMsg::Saved(vec![saved("b", true)]));
+    app.on_event(key(CK::Char('d')));
+    assert_eq!(sent(&mut rx), [ClientMsg::DismissSaved]);
+    // Esc closes it without a message
+    app.on_server(ServerMsg::Saved(vec![saved("b", true)]));
+    app.on_event(key(CK::Esc));
+    assert!(app.overlay.is_none() && sent(&mut rx).is_empty());
+}
+
+#[test]
+fn kill_dialog_without_helpers_ignores_a() {
+    let (mut app, mut rx) = app_with_helper();
+    app.overlay = Some(Overlay::ConfirmKill(3));
+    app.on_event(key(CK::Char('a')));
+    assert!(sent(&mut rx).is_empty());
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn escape_denies() {
+    let (mut app, mut rx) = app();
+    app.approvals[0].1 = Instant::now() - APPROVAL_ARM;
+    app.on_event(key(CK::Esc));
+    assert!(sent(&mut rx).contains(&ClientMsg::Approve { id: 7, allow: false }));
+    app.on_server(ServerMsg::ApprovalDone(7));
+    assert!(app.areas(Rect::new(0, 0, 100, 30)).approval.is_none());
+}

@@ -1741,6 +1741,7 @@ dependencies = [
  "roboport-core",
  "roboport-proto",
  "rustls",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",
