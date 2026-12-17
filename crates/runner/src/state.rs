@@ -616,8 +616,13 @@ impl Runner {
         vm::cleanup_stale(&self.vm_label, &vms_dir());
     }
 
-    fn start_vm(self: &Arc<Self>, sid: SessionId, repo: Option<RepoSetup>, access: &Access) -> Result<Arc<VmHandle>> {
-        let mut config = self.config.devvm.clone();
+    fn start_vm(
+        self: &Arc<Self>,
+        sid: SessionId,
+        repo: Option<RepoSetup>,
+        mut config: roboport_core::config::DevVm,
+        access: &Access,
+    ) -> Result<Arc<VmHandle>> {
         config.network = access.network.clone();
         config.secret_env = access.secret_env.clone();
         if !access.github {
@@ -751,10 +756,15 @@ impl Runner {
 
     pub fn create_session(self: &Arc<Self>, profile: Profile, req: CreateSession) -> Result<SessionId> {
         policy::may_create(profile, req.isolation).map_err(anyhow::Error::msg)?;
-        self.create_inner(req, None)
+        self.create_inner(req, profile, None)
     }
 
-    fn create_inner(self: &Arc<Self>, req: CreateSession, child: Option<ChildCtx>) -> Result<SessionId> {
+    fn create_inner(
+        self: &Arc<Self>,
+        req: CreateSession,
+        profile: Profile,
+        child: Option<ChildCtx>,
+    ) -> Result<SessionId> {
         let cwd = req
             .cwd
             .filter(|d| d.is_dir())
@@ -781,9 +791,18 @@ impl Runner {
         };
         let named = req.name.as_ref().is_some_and(|n| !n.trim().is_empty());
         let name = req.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
+        // Settings come from the user config by folder name, never from files in the folder
+        let settings_name = project::settings_name(&cwd);
+        let devvm = self.config.devvm_for(settings_name.as_deref());
         let (access, parent, depth) = match child {
             Some(c) => (Some(c.access), Some(c.parent), c.depth),
-            None if req.isolation == Isolation::DevVm => (Some(Access::from_config(&self.config.devvm)), None, 0),
+            None if req.isolation == Isolation::DevVm => {
+                let base = Access::from_config(&self.config.devvm);
+                let access =
+                    policy::project_access(profile, &base, Access::from_config(&devvm), settings_name.as_deref())
+                        .map_err(anyhow::Error::msg)?;
+                (Some(access), None, 0)
+            }
             None => (None, None, 0),
         };
         let restartable =
@@ -798,7 +817,7 @@ impl Runner {
                 branch: format!("roboport/{}-{sid}-{:04x}", repo::branch_slug(&name), rand_u32() & 0xffff),
             });
             branch = repo.as_ref().map(|r| r.branch.clone());
-            Some(self.start_vm(sid, repo, access)?)
+            Some(self.start_vm(sid, repo, devvm, access)?)
         } else {
             None
         };
@@ -1334,7 +1353,7 @@ impl Runner {
             size: Size::new(40, 10),
         };
         let access = Access::from_config(&self.config.devvm);
-        self.create_inner(req, Some(ChildCtx { access, parent, depth }))
+        self.create_inner(req, Profile::Owner, Some(ChildCtx { access, parent, depth }))
     }
 
     fn create_child(self: &Arc<Self>, parent: SessionId, plan: ChildPlan) -> AgentReply {
@@ -1352,7 +1371,7 @@ impl Runner {
             isolation: Isolation::DevVm,
             size: Size::new(80, 24),
         };
-        match self.create_inner(req, Some(ChildCtx { access: plan.access, parent, depth })) {
+        match self.create_inner(req, Profile::Owner, Some(ChildCtx { access: plan.access, parent, depth })) {
             Ok(id) => {
                 tracing::info!(session = parent, "agent started session {id}");
                 AgentReply::Ok(AgentOk::Created(id))
