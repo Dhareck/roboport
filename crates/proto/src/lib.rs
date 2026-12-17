@@ -5,6 +5,7 @@ pub mod frame;
 pub mod guest;
 pub mod input;
 pub mod screen;
+pub mod text;
 
 use std::path::PathBuf;
 
