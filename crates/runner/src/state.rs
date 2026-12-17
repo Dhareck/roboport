@@ -23,6 +23,7 @@ use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
+use crate::done::{self, DoneMark, Marked};
 use crate::review::{self, ReviewState};
 use crate::saved::{Saved, SavedSession};
 
@@ -161,6 +162,8 @@ struct Session {
     /// Branch of a DevVM session in the host repo
     branch: Option<String>,
     review: ReviewState,
+    /// The session is finished; see `done.rs`
+    done: Option<DoneMark>,
 }
 
 /// A request for more access that waits for the user
@@ -479,7 +482,7 @@ impl Runner {
 
     /// Program output into the pane emulator
     fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
-        let (events, changed, waiting, turn_ended) = {
+        let (events, changed, waiting, turn_ended, new_work) = {
             let mut p = pane.lock();
             let before = (p.term.status(), p.title().to_owned());
             let events = p.term.feed(bytes);
@@ -493,10 +496,15 @@ impl Runner {
             let after = (p.term.status(), p.title().to_owned());
             let became_waiting = after.0.is_waiting() && !before.0.is_waiting();
             let turn_ended = before.0 == AgentStatus::Working && after.0 != AgentStatus::Working;
-            (events, before != after, became_waiting.then_some(after.0), turn_ended)
+            // Only a change of the status counts: a program that redraws its screen changes nothing here
+            let new_work = (after.0 == AgentStatus::Working && before.0 != AgentStatus::Working) || became_waiting;
+            (events, before != after, became_waiting.then_some(after.0), turn_ended, new_work)
         };
         if turn_ended && let Some(s) = self.state().sessions.get_mut(&pane.session) {
             s.review.stale = true;
+        }
+        if new_work {
+            self.clear_done(pane.session);
         }
         pane.last_activity.store(now(), Ordering::Relaxed);
         if let Some(status) = waiting {
@@ -853,6 +861,8 @@ impl Runner {
             parent: s.parent,
             unfetched: s.review.unfetched,
             branch: s.branch.clone(),
+            done: s.done.as_ref().map(|d| d.by),
+            done_recap: s.done.as_ref().and_then(|d| d.recap.clone()),
         }
     }
 
@@ -991,6 +1001,7 @@ impl Runner {
                 restartable,
                 branch,
                 review: ReviewState::default(),
+                done: None,
             },
         );
         drop(st);
@@ -1018,6 +1029,82 @@ impl Runner {
             self.remove_pane(p);
         }
         Ok(())
+    }
+
+    /// Marks a session as done, or removes the mark. `hint` is true when an agent in the session asks
+    pub fn mark_done(
+        &self,
+        profile: Profile,
+        id: SessionId,
+        done: bool,
+        hint: bool,
+        recap: Option<&str>,
+    ) -> Result<()> {
+        {
+            let st = self.state();
+            self.check_session(&st, profile, id)?;
+        }
+        if done {
+            self.set_done(id, if hint { DoneBy::Agent } else { DoneBy::User }, recap);
+        } else {
+            self.remove_done(id, hint);
+        }
+        Ok(())
+    }
+
+    /// Sets the mark. The runner checks the text, because a VM can send anything
+    pub(crate) fn set_done(&self, id: SessionId, by: DoneBy, recap: Option<&str>) {
+        let recap = done::clean_recap(recap);
+        let (name, notify) = {
+            let mut st = self.state();
+            let Some(s) = st.sessions.get_mut(&id) else { return };
+            let old = s.done.as_ref().and_then(|d| d.recap.clone());
+            let new = match done::mark(s.done.as_ref(), by, recap, now()) {
+                Marked::Ignored => return,
+                Marked::Set(m) | Marked::Updated(m) => m,
+            };
+            let notify = by == DoneBy::Agent && done::should_notify(old.as_deref(), new.recap.as_deref());
+            let text = new.recap.clone();
+            let changed = s.done.as_ref() != Some(&new);
+            s.done = Some(new);
+            if !changed {
+                return;
+            }
+            let name = notify.then(|| (self.info(&st, &st.sessions[&id]).name, text));
+            (name, notify)
+        };
+        if notify && let Some((name, Some(text))) = name {
+            self.notify_done(&name, &text);
+        }
+        self.emit(RunnerEvent::Session(id));
+        self.bump();
+    }
+
+    fn remove_done(&self, id: SessionId, hint: bool) {
+        let changed = match self.state().sessions.get_mut(&id) {
+            Some(s) if s.done.as_ref().is_some_and(|d| done::may_remove(d, hint)) => s.done.take().is_some(),
+            _ => false,
+        };
+        if changed {
+            self.emit(RunnerEvent::Session(id));
+            self.bump();
+        }
+    }
+
+    /// New work or new input ends the done state
+    fn clear_done(&self, id: SessionId) {
+        let changed = self.state().sessions.get_mut(&id).is_some_and(|s| s.done.take().is_some());
+        if changed {
+            self.emit(RunnerEvent::Session(id));
+        }
+    }
+
+    /// With no IDE open, the runner shows the recap of the agent; an IDE does it when one is open
+    fn notify_done(&self, name: &str, recap: &str) {
+        if !self.config.ui.notifications || self.ides.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        desktop_notify(&format!("roboport: {name}"), recap);
     }
 
     pub fn rename(&self, profile: Profile, id: SessionId, name: &str) -> Result<()> {
@@ -1057,6 +1144,7 @@ impl Runner {
         s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid, zoomed: None });
         s.active_tab = s.tabs.len() - 1;
         drop(st);
+        self.clear_done(sid);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
         Ok(())
@@ -1092,6 +1180,7 @@ impl Runner {
         // The new pane must be visible
         tab.zoomed = None;
         drop(st);
+        self.clear_done(sid);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
         Ok(())
@@ -1186,6 +1275,10 @@ impl Runner {
 
     pub fn input(&self, profile: Profile, pane: PaneId, ev: InputEvent) -> Result<()> {
         let pane = self.pane_checked(profile, pane)?;
+        // Keys and pastes are new input; focus reports and the mouse wheel are not
+        if matches!(ev, InputEvent::Key(_) | InputEvent::Paste(_)) {
+            self.clear_done(pane.session);
+        }
         let changed = {
             let mut p = pane.lock();
             let before = p.term.status();
@@ -1646,6 +1739,10 @@ impl Runner {
 }
 
 fn desktop_notify(title: &str, body: &str) {
+    // A test must never show a notification on the desktop of the developer
+    if cfg!(test) {
+        return;
+    }
     let _ = std::process::Command::new("notify-send")
         .args(["-a", "roboport", title, body])
         .stdin(std::process::Stdio::null())

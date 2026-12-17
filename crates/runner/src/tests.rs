@@ -618,3 +618,120 @@ async fn review_needs_a_devvm_session() {
     assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().unfetched, None);
     runner.shutdown();
 }
+
+// ---- done mark ----
+
+fn sh_session(runner: &std::sync::Arc<Runner>, script: &str) -> SessionId {
+    let req = CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv(script),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    runner.create_session(Profile::Owner, req).unwrap()
+}
+
+fn done_of(runner: &Runner, sid: SessionId) -> Option<DoneBy> {
+    runner.session_info(Profile::Owner, sid).unwrap().done
+}
+
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..100 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timeout: {what}");
+}
+
+fn first_pane(runner: &Runner, sid: SessionId) -> PaneId {
+    runner.session_info(Profile::Owner, sid).unwrap().tabs[0].panes[0].id
+}
+
+fn key(c: char) -> InputEvent {
+    InputEvent::Key(KeyEvent::new(KeyCode::Char(c), 0))
+}
+
+#[tokio::test]
+async fn done_mark_is_set_and_removed() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    assert_eq!(done_of(&runner, sid), None);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.mark_done(Profile::Owner, sid, false, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    // A remote client cannot see a naked session, so it cannot mark it
+    let e = runner.mark_done(Profile::Remote, sid, true, false, None).unwrap_err().to_string();
+    assert!(e.contains("no such session"), "{e}");
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn an_agent_hint_never_replaces_or_removes_a_user_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, true, Some("all tests pass\x1b[2J")).unwrap();
+    let info = runner.session_info(Profile::Owner, sid).unwrap();
+    assert_eq!((info.done, info.done_recap.as_deref()), (Some(DoneBy::Agent), Some("all tests pass[2J")));
+    // The user confirms the hint
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.mark_done(Profile::Owner, sid, true, true, Some("again")).unwrap();
+    runner.mark_done(Profile::Owner, sid, false, true, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn keys_and_pastes_clear_the_mark_but_focus_and_wheel_do_not() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "cat");
+    let pane = first_pane(&runner, sid);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.input(Profile::Owner, pane, InputEvent::Focus(true)).unwrap();
+    let wheel = MouseEvent { kind: MouseKind::ScrollUp, col: 1, row: 1, mods: 0 };
+    runner.input(Profile::Owner, pane, InputEvent::Mouse(wheel)).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.input(Profile::Owner, pane, key('a')).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.input(Profile::Owner, pane, InputEvent::Paste("x".into())).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_redraw_keeps_the_mark_and_new_work_clears_it() {
+    let runner = Runner::new(Config::default());
+    // Plain output first, then a progress report that starts work
+    let sid = sh_session(&runner, "sleep 0.6; printf 'redraw'; sleep 0.6; printf '\\033]9;4;3\\007'; sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("output", || runner.capture(Profile::Owner, sid).unwrap().iter().any(|l| l.contains("redraw"))).await;
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    until("work starts", || done_of(&runner, sid).is_none()).await;
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Working);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_waiting_hook_clears_the_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 0.6; printf '\\033]7701;roboport;question\\007'; sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("question", || done_of(&runner, sid).is_none()).await;
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Question);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_new_tab_clears_the_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.new_tab(Profile::Owner, sid, Some(argv("sleep 30"))).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.shutdown();
+}

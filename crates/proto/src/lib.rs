@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -218,6 +218,25 @@ pub struct Review {
     pub rewritten: bool,
 }
 
+/// Who marked a session as done. A mark of the agent is a hint only
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DoneBy {
+    User,
+    /// roboport, after a fetch that left nothing behind
+    Fetch,
+    Agent,
+}
+
+impl DoneBy {
+    /// Only a mark that the user or roboport made can start the archive timer
+    pub fn confirmed(self) -> bool {
+        self != Self::Agent
+    }
+}
+
+/// Longest recap text that the runner keeps
+pub const MAX_RECAP: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionId,
@@ -241,6 +260,10 @@ pub struct SessionInfo {
     pub unfetched: Option<u32>,
     /// Branch of a DevVM session in the host repo; None without a repo
     pub branch: Option<String>,
+    /// The session is done: it goes into the "N more..." line at once
+    pub done: Option<DoneBy>,
+    /// Text that the agent gave with its done mark
+    pub done_recap: Option<String>,
 }
 
 impl SessionInfo {
@@ -365,6 +388,14 @@ pub enum ClientMsg {
     DismissSaved,
     /// Diff stat and diff of a DevVM session branch against its base, read from the VM
     Review(SessionId),
+    /// Mark a session as done, or remove the mark. `hint` is true when an agent in the session asks:
+    /// the mark is then only a hint. `recap` is the text of the agent
+    MarkDone {
+        session: SessionId,
+        done: bool,
+        hint: bool,
+        recap: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +436,25 @@ pub enum ServerMsg {
     Saved(Vec<SavedInfo>),
     /// Answer to Review
     Reviewed(Review),
+}
+
+#[cfg(test)]
+mod done_tests {
+    use super::*;
+
+    #[test]
+    fn only_user_and_fetch_marks_are_confirmed() {
+        assert!(DoneBy::User.confirmed() && DoneBy::Fetch.confirmed());
+        assert!(!DoneBy::Agent.confirmed());
+    }
+
+    #[test]
+    fn mark_done_round_trip() {
+        let m = ClientMsg::MarkDone { session: 3, done: true, hint: true, recap: Some("ok".into()) };
+        let mut dec = FrameDecoder::new();
+        dec.push(&encode(&m));
+        assert_eq!(dec.next_msg::<ClientMsg>().unwrap(), Some(m));
+    }
 }
 
 #[cfg(test)]

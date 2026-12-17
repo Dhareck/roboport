@@ -229,6 +229,9 @@ impl Conn {
             }
             ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
             ClientMsg::Fetch(_) | ClientMsg::Review(_) => bail!("send Hello first"),
+            ClientMsg::MarkDone { session, done, hint, recap } => {
+                r.mark_done(p, session, done, hint, recap.as_deref())?
+            }
             ClientMsg::Ping => self.out.push(ServerMsg::Pong),
         }
         Ok(())

@@ -4,6 +4,7 @@ mod agent;
 mod claude_hooks;
 pub mod conn;
 pub mod daemon;
+mod done;
 mod review;
 mod saved;
 mod server;
