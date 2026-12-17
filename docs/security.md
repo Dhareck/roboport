@@ -56,6 +56,9 @@ flowchart LR
   - Through the [agent API](agent-api.md), the VM can only start, list and stop its own helper sessions
   - The VM can never type into or read another session
 - **Start a naked session**: the runner refuses the request of a VM, also with your approval
+- **Make roboport delete data**: a done mark from a VM is a hint only. It can hide its own session in the sidebar, but it never starts the archive timer and never stops a session
+  - The archive stops a DevVM session only after you marked it as done (or a clean fetch did), and after the runner asked the VM again and found no commit that is not fetched and no file that is not committed
+  - The answer comes from the VM. A VM that lies can hide work that is not fetched, so the work in that VM is lost when the archive deletes its disk; your repo never changes. Run `roboport diff` before you mark a session as done
 - **Widen its own access in a repository file**: roboport reads the per-project DevVM settings (`[project.NAME]`) only from your own config file, never from a file in the repository
   - A remote client cannot use a project that has more access than `[devvm]`
 - **Get more access** through a helper: a helper with more domains, ports or secrets than its parent needs your approval in the IDE
@@ -67,6 +70,13 @@ An agent in a DevVM can ask the runner for a helper session with `roboport-agent
 - Same or less access: the runner starts the helper at once
 - More access: an approval band in the IDE, not in any pane; while the band shows, all keys go to the band only
 - See [Agent API](agent-api.md)
+
+## Archive records
+- The records are in `sessions.json` in the state folder, with mode 0600, and only the owner of the runner can list, show, restore or remove them
+- A remote client cannot use the archive: the records have names and folders of naked sessions
+- The last screen in a record is cleaned of control characters, like all text from panes
+- The conversation id in a record comes from a Claude hook in the pane. The runner keeps only a lower case UUID, and passes it as one argument to the harness, never through a shell
+- An archive does not store secrets or the files of a session; it keeps text only
 
 ## Layers around the VM
 1. The agent runs as the user `agent`, not as root, in the VM

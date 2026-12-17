@@ -12,6 +12,7 @@ Each DevVM has `roboport-agent` in `/usr/local/bin`.
 | `roboport-agent new [options] [PROMPT]` | starts a helper session in a new DevVM |
 | `roboport-agent ls` | lists the sessions that this session started |
 | `roboport-agent kill ID` | stops a session that this session started |
+| `roboport-agent done [--recap TEXT]` | tells roboport that the work of this session is done; see [below](#tell-roboport-that-the-work-is-done) |
 
 Options of `new`:
 
@@ -45,6 +46,45 @@ roboport-agent new --allow pypi.org --harness claude "update the Python dependen
 The helper shows in the IDE sidebar under its parent session.
 The helper works on a copy of the same repository, on its own branch.
 The agent cannot choose a folder on your machine.
+
+## Tell roboport that the work is done
+`roboport-agent done` marks the session of the agent as done.
+The session goes into the "N more..." line of the IDE at once.
+With `--recap "text"` the agent gives a short text; roboport shows it in a notification and in the footer of the IDE.
+
+```bash
+roboport-agent done --recap "all tests pass, branch is committed"
+```
+
+- The mark is a hint only. The runner never stops a session and never deletes data because of it
+- A hint never starts the archive timer; only a mark that you make, or the mark after a clean fetch, can lead to an archive (see [Done sessions and the archive](ide.md#done-sessions-and-the-archive))
+- The request acts on the session of the VM link only, and counts in the rate limit
+- The runner removes control characters from the recap and cuts it at 200 characters
+- Any new input from you, or new work of the agent, removes the mark
+- The `roboport-agent` program is in the VM image: run `roboport devvm build` again to get the `done` command in your VMs
+
+Nothing calls `done` by itself: tell the agent when to call it.
+For example, put this in your `CLAUDE.md` (roboport syncs it into DevVMs with the `sync` list):
+
+```text
+When the task is finished and the work is committed, run `roboport-agent done --recap "what you did"`
+in a DevVM, or `roboport done --recap "what you did"` on the host.
+```
+
+### On the host
+A naked session has no `roboport-agent`: that program talks to the VM link, which exists only in a DevVM.
+A program on the host runs as you, so it uses the normal command `roboport done` with no target.
+The command reads `$ROBOPORT_SESSION` and marks its own session, as a hint of the agent.
+
+A Claude Code hook is optional. A `Stop` hook runs at the end of each reply, so it marks the session as done after every reply.
+Add it to your own Claude settings only if you want that:
+
+```json
+{ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "roboport done" }] }] } }
+```
+
+A hook can also print the code `roboport;done` (OSC 7701) to the pane: `printf '\033]7701;roboport;done\007' > "$ROBOPORT_TTY"`.
+roboport adds no `done` hook by itself.
 
 ## The rule: same or less access
 roboport compares the access of the new session with the access of the session that asks:

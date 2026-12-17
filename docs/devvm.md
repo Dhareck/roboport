@@ -151,6 +151,7 @@ roboport fetch "add input checks"
 - The branch appears in your repository as `roboport/<name>-<id>`
 - Your working tree and your current branch do not change
 - Run the fetch again to get new commits; the fetch replaces the old branch tip
+- After the fetch, roboport asks the VM once more. If no commit is left, no file is uncommitted, and the agent is idle, roboport marks the session as done (the message says `marked done`)
 
 Then examine the work and merge the branch as usual:
 
@@ -160,6 +161,19 @@ git merge roboport/add-input-checks-to-the-4
 ```
 
 The fetch is safe: git on your machine reads only commits from the VM, and never runs hooks or settings from the VM.
+
+### Done sessions and the VM disk
+The VM disk is deleted when the session stops.
+So roboport never stops a done DevVM session by itself while the VM has commits that are not fetched, or files that are not committed.
+The sidebar shows ` !` after the name, and the footer tells the reason.
+
+1. Look at the work (`roboport diff`)
+2. Ask the agent to commit all files
+3. Run `roboport fetch`; the session is marked as done, and after `archive_after` roboport stops it and keeps a record
+
+A record of a DevVM session shows the name, the branch and the last screen. It cannot start again, because the disk is gone; the branch in your repo has the commits.
+A DevVM session with no repo is never archived, because its files exist only in the VM.
+See [Done sessions and the archive](ide.md#done-sessions-and-the-archive).
 
 ## Push from the VM
 If you stored a GitHub token, the agent can push the session branch:
