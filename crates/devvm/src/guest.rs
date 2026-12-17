@@ -24,7 +24,10 @@ pub async fn dial(socket: &Path, port: u32) -> Result<BufReader<UnixStream>> {
     let mut stream = BufReader::new(UnixStream::connect(socket).await?);
     stream.get_mut().write_all(format!("CONNECT {port}\n").as_bytes()).await?;
     let mut line = String::new();
-    stream.read_line(&mut line).await?;
+    // A guest that never answers must not hold the stream for ever
+    tokio::time::timeout(Duration::from_secs(15), stream.read_line(&mut line))
+        .await
+        .map_err(|_| anyhow::anyhow!("vsock handshake timeout"))??;
     if !line.starts_with("OK ") {
         bail!("vsock handshake failed: {line:?}");
     }

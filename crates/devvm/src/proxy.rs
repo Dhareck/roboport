@@ -18,6 +18,8 @@ use roboport_proto::guest::GUEST_PROXY_PORT;
 use tokio::net::TcpStream;
 
 const MAX_HEAD: usize = 16 * 1024;
+/// Open proxy connections of one VM
+pub const MAX_CONNECTIONS: usize = 128;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
@@ -88,11 +90,19 @@ pub fn is_public(ip: IpAddr) -> bool {
                 return is_public_v4(v4);
             }
             let s = v6.segments();
+            // 6to4 holds an IPv4 address in bits 16 to 48
+            if s[0] == 0x2002 {
+                return is_public_v4(Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8));
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link local
+                || (s[0] & 0xffc0) == 0xfec0 // site local, deprecated
+                || s[..6] == [0; 6] // IPv4 compatible, deprecated
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo
+                || (s[0] == 0x100 && s[1..4] == [0; 3]) // discard only
                 || (s[0] == 0x64 && s[1] == 0xff9b) // NAT64
                 || (s[0] == 0x2001 && s[1] == 0xdb8)) // documentation
         }
@@ -111,6 +121,8 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || o[0] == 0
         || o[0] >= 240
         || (o[0] == 100 && (o[1] & 0xc0) == 64) // CGNAT, Tailscale
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // IETF protocol assignments
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99) // 6to4 relay, deprecated
         || (o[0] == 198 && (o[1] & 0xfe) == 18)) // benchmarking
 }
 
@@ -185,6 +197,10 @@ async fn read_head<S: AsyncRead + Unpin>(s: &mut S) -> Result<Head> {
         buf.extend_from_slice(&chunk[..n]);
     };
     let text = std::str::from_utf8(&buf[..end])?;
+    // A lone CR or LF or a NUL ends a line for some servers only, so a header could hide another header
+    if text.replace("\r\n", "").contains(['\r', '\n', '\0']) {
+        bail!("bad character in the request head");
+    }
     let mut lines = text.split("\r\n");
     let mut first = lines.next().unwrap_or_default().split(' ');
     let (method, target, version) = match (first.next(), first.next(), first.next(), first.next()) {
@@ -193,9 +209,12 @@ async fn read_head<S: AsyncRead + Unpin>(s: &mut S) -> Result<Head> {
     };
     let headers = lines
         .map(|l| {
-            l.split_once(':')
-                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-                .ok_or_else(|| anyhow!("bad header"))
+            // A folded line or an odd name is where a proxy and a server disagree
+            let (k, v) = l.split_once(':').ok_or_else(|| anyhow!("bad header"))?;
+            if k.is_empty() || k.bytes().any(|b| !(b.is_ascii_alphanumeric() || b"-_.".contains(&b))) {
+                bail!("bad header name");
+            }
+            Ok((k.to_string(), v.trim().to_string()))
         })
         .collect::<Result<_>>()?;
     Ok(Head { method, target, version, headers, rest: buf[end + 4..].to_vec() })
@@ -238,9 +257,17 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(mut client: S, policy:
 
     let checked = async {
         policy.check(&host, port)?;
+        if connect_mode && port == 80 {
+            // The proxy cannot read the Host header in a tunnel, so plain HTTP goes by http:// only
+            bail!("CONNECT to port 80 is not allowed, use an http:// URL");
+        }
         if !connect_mode {
-            let h = head.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.as_str());
-            if h.and_then(|h| split_host_port(h, 80).ok()).map(|(h, _)| h.to_ascii_lowercase()) != Some(host.clone()) {
+            let mut hosts = head.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("host"));
+            let h = hosts.next().map(|(_, v)| v.as_str());
+            if hosts.next().is_some()
+                || h.and_then(|h| split_host_port(h, 80).ok()).map(|(h, _)| h.to_ascii_lowercase())
+                    != Some(host.clone())
+            {
                 bail!("Host header does not match the URL");
             }
         }
@@ -262,7 +289,9 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin + Send>(mut client: S, policy:
         let mut first = head.rest;
         if port == 443 {
             // TLS: the server name in the ClientHello must be the allowed name
-            match read_client_hello(&mut client, &mut first).await.and_then(|b| sni(b).ok_or_else(|| anyhow!("no SNI")))
+            match read_client_hello(&mut client, &mut first)
+                .await
+                .and_then(|b| sni(b).ok_or_else(|| anyhow!("no usable server name (or ECH)")))
             {
                 Ok(name) if name.eq_ignore_ascii_case(&host) => {}
                 Ok(name) => {
@@ -349,21 +378,33 @@ pub fn sni(rec: &[u8]) -> Option<String> {
     r.take(cm)?;
     let ext_len = r.u16()? as usize;
     let mut ext = Reader(r.take(ext_len)?);
+    let mut name = None;
     while !ext.0.is_empty() {
         let (kind, len) = (ext.u16()?, ext.u16()? as usize);
         let body = ext.take(len)?;
-        if kind == 0 {
-            let mut b = Reader(body);
-            b.u16()?; // list length
-            if b.u8()? != 0 {
-                return None;
+        match kind {
+            // Encrypted ClientHello hides the real name behind the outer name, so refuse it
+            ECH | ECH_DRAFT => return None,
+            0 if name.is_none() => {
+                let mut b = Reader(body);
+                b.u16()?; // list length
+                if b.u8()? != 0 {
+                    return None;
+                }
+                let n = b.u16()? as usize;
+                name = Some(String::from_utf8(b.take(n)?.to_vec()).ok()?);
             }
-            let n = b.u16()? as usize;
-            return String::from_utf8(b.take(n)?.to_vec()).ok();
+            // Two names: the server may read the other one
+            0 => return None,
+            _ => {}
         }
     }
-    None
+    name
 }
+
+/// TLS extension numbers of Encrypted ClientHello: the final one and the draft
+const ECH: u16 = 0xfe0d;
+const ECH_DRAFT: u16 = 0xffce;
 
 struct Reader<'a>(&'a [u8]);
 
@@ -430,15 +471,26 @@ mod tests {
             "fe80::1",
             "::ffff:192.168.0.1",
             "224.0.0.1",
+            "192.0.0.8",
+            "2002:c0a8:0101::1",                    // 6to4 of 192.168.1.1
+            "2002:7f00:1::1",                       // 6to4 of 127.0.0.1
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2", // Teredo
+            "fec0::1",
+            "::10.0.0.1",
+            "64:ff9b::a00:1",
         ] {
             assert!(!is_public(bad.parse().unwrap()), "{bad}");
         }
-        for good in ["1.1.1.1", "160.79.104.10", "2606:4700::1111"] {
+        for good in ["1.1.1.1", "160.79.104.10", "2606:4700::1111", "2002:0808:0808::1"] {
             assert!(is_public(good.parse().unwrap()), "{good}");
         }
     }
 
     fn client_hello(name: &str) -> Vec<u8> {
+        client_hello_with(name, &[])
+    }
+
+    fn client_hello_with(name: &str, extra: &[(u16, &[u8])]) -> Vec<u8> {
         let n = name.as_bytes();
         let mut sni_ext = vec![0, 0];
         sni_ext.extend(((n.len() + 5) as u16).to_be_bytes());
@@ -451,6 +503,11 @@ mod tests {
         body.push(0); // session id
         body.extend([0, 2, 0x13, 0x01]); // one cipher suite
         body.extend([1, 0]); // compression
+        for (kind, data) in extra {
+            sni_ext.extend(kind.to_be_bytes());
+            sni_ext.extend((data.len() as u16).to_be_bytes());
+            sni_ext.extend(*data);
+        }
         body.extend((sni_ext.len() as u16).to_be_bytes());
         body.extend(sni_ext);
         let mut hs = vec![1, 0];
@@ -467,6 +524,56 @@ mod tests {
         assert_eq!(sni(&client_hello("api.anthropic.com")).as_deref(), Some("api.anthropic.com"));
         assert_eq!(sni(&client_hello("api.anthropic.com")[..20]), None);
         assert_eq!(sni(b"GET / HTTP/1.1\r\n"), None);
+    }
+
+    #[test]
+    fn ech_is_refused() {
+        // The ECH extension comes after the name, so the parser must read all extensions
+        assert_eq!(sni(&client_hello_with("claude.ai", &[(0x0017, b"")])).as_deref(), Some("claude.ai"));
+        assert_eq!(sni(&client_hello_with("claude.ai", &[(ECH, b"x")])), None);
+        assert_eq!(sni(&client_hello_with("claude.ai", &[(ECH_DRAFT, b"x")])), None);
+    }
+
+    async fn answer(request: &[u8], p: Policy) -> String {
+        let (mut a, b) = tokio::io::duplex(4096);
+        let log: Logger = Arc::new(|_| {});
+        let t = tokio::spawn(async move { handle(b, &p, &log).await });
+        a.write_all(request).await.unwrap();
+        let mut out = String::new();
+        a.read_to_string(&mut out).await.unwrap();
+        let _ = t.await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn odd_requests_are_refused() {
+        // CONNECT to port 80 would hide the Host header
+        let out = answer(
+            b"CONNECT example.org:80 HTTP/1.1\r\nHost: example.org\r\n\r\n",
+            policy(&["agent"], &["example.org"]),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 403") && out.contains("port 80"), "{out}");
+        // Two Host headers: the server may use the second one
+        let out = answer(
+            b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\nHost: evil.com\r\n\r\n",
+            policy(&["agent"], &["example.org"]),
+        )
+        .await;
+        assert!(out.starts_with("HTTP/1.1 403") && out.contains("Host header"), "{out}");
+        // A lone LF can start a header for the server, but not for the proxy
+        for raw in [
+            &b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\nX: a\nHost: evil.com\r\n\r\n"[..],
+            b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\nX: a\rHost: evil.com\r\n\r\n",
+            b"GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\n folded: x\r\n\r\n",
+        ] {
+            let (mut a, b) = tokio::io::duplex(4096);
+            let (p2, log): (Policy, Logger) = (policy(&["agent"], &["example.org"]), Arc::new(|_| {}));
+            let t = tokio::spawn(async move { handle(b, &p2, &log).await });
+            a.write_all(raw).await.unwrap();
+            drop(a);
+            assert!(t.await.unwrap().is_err(), "{:?}", String::from_utf8_lossy(raw));
+        }
     }
 
     #[tokio::test]

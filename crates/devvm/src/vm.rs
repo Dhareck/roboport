@@ -353,6 +353,8 @@ async fn run(
         policy.github = Some(Arc::new(mitm));
     }
     let policy = Arc::new(policy);
+    // A guest can open any number of streams, and each one holds file descriptors of the runner
+    let proxy_slots = Arc::new(tokio::sync::Semaphore::new(proxy::MAX_CONNECTIONS));
     let pending: Arc<Mutex<Pending>> = Arc::default();
 
     let proxy_log: proxy::Logger = {
@@ -400,8 +402,10 @@ async fn run(
                     GuestToHost::Error { id, msg } => VmEvent::Error { id, msg },
                     GuestToHost::Agent { id, data } => VmEvent::Agent { id, data },
                     GuestToHost::ProxyOpen { id } => {
+                        let Ok(slot) = Arc::clone(&proxy_slots).try_acquire_owned() else { continue };
                         let (socket, policy, log) = (socket.clone(), Arc::clone(&policy), Arc::clone(&proxy_log));
                         tokio::spawn(async move {
+                            let _slot = slot;
                             let _ = proxy::pickup(&socket, id, &policy, &log).await;
                         });
                         continue;
