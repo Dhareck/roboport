@@ -8,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use roboport_core::layout;
 use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Drag, Focus, Hit, Item, PaneAction};
 use crate::overlay::{self, Field, Overlay};
@@ -542,8 +542,13 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
         && s.editing
         && let Some(r) = active_rect
     {
-        let x = r.x + 1 + s.buf.cursor_pos().1;
-        f.set_cursor_position(Position::new(x.min(r.x + r.width.saturating_sub(1)), r.y + r.height.saturating_sub(1)));
+        let info = app.screens.get(&active).and_then(|sc| sc.search);
+        let width = r.width as usize - search_tail(&s.buf.text, info, r.width as usize).len();
+        let (_, col) = search_view(&s.buf.text, s.buf.cursor, width);
+        f.set_cursor_position(Position::new(
+            r.x + col.min(r.width.saturating_sub(1)),
+            r.y + r.height.saturating_sub(1),
+        ));
     } else if panes_focused
         && app.search.is_none()
         && let (Some(r), Some(screen)) = (active_rect, app.screens.get(&active))
@@ -561,27 +566,50 @@ fn draw_search(buf: &mut Buffer, s: &crate::app::SearchUi, info: Option<roboport
         return;
     }
     let y = r.y + r.height - 1;
-    let state = match info {
-        _ if s.buf.text.is_empty() => String::new(),
-        Some(i) if i.total > 0 => format!(" {}/{} ", i.current, i.total),
-        Some(_) => " no match ".to_owned(),
-        None => String::new(),
-    };
     let style = Style::new().fg(th().on_accent).bg(th().message);
     for x in r.x..r.x + r.width {
         buf[(x, y)].set_symbol(" ").set_style(style);
     }
     let w = r.width as usize;
-    let tail = if state.len() + 4 < w { state } else { String::new() };
-    let field = truncate_start(&format!("/{}", s.buf.text), w - tail.len());
+    let tail = search_tail(&s.buf.text, info, w);
+    let (field, _) = search_view(&s.buf.text, s.buf.cursor, w - tail.len());
     buf.set_string(r.x, y, field, style);
     buf.set_string(r.x + r.width - tail.len() as u16, y, tail, style.add_modifier(Modifier::BOLD));
 }
 
-/// The end of a text, when it is too wide
-fn truncate_start(text: &str, width: usize) -> String {
-    let n = text.chars().count();
-    if n <= width { text.to_owned() } else { text.chars().skip(n - width).collect() }
+/// The match count at the right end of the search field, or "" if there is no room
+fn search_tail(query: &str, info: Option<roboport_proto::SearchInfo>, width: usize) -> String {
+    let state = match info {
+        _ if query.is_empty() => String::new(),
+        Some(i) if i.total > 0 => format!(" {}/{} ", i.current, i.total),
+        Some(_) => " no match ".to_owned(),
+        None => String::new(),
+    };
+    if state.len() + 4 < width { state } else { String::new() }
+}
+
+/// The part of the search field to show, and the cursor column in it
+///
+/// The field text starts with "/". The text scrolls so that the cursor stays visible.
+fn search_view(query: &str, cursor: usize, width: usize) -> (String, u16) {
+    let full = format!("/{query}");
+    let cur_col = 1 + query[..cursor].width();
+    let skip = (cur_col + 1).saturating_sub(width);
+    let mut skipped = 0;
+    let mut shown = String::new();
+    let mut used = 0;
+    for ch in full.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if skipped < skip {
+            skipped += cw;
+        } else if used + cw <= width {
+            shown.push(ch);
+            used += cw;
+        } else {
+            break;
+        }
+    }
+    (shown, (cur_col - skipped) as u16)
 }
 
 const ARM_UP: u8 = 1;
@@ -936,5 +964,50 @@ mod separator_tests {
         assert_eq!(separator_glyph(arms[&(10, 5)], false), "┬");
         assert_eq!(separator_glyph(arms[&(9, 5)], false), "─");
         assert_eq!(separator_glyph(arms[&(10, 6)], false), "│");
+    }
+}
+
+#[cfg(test)]
+mod search_view_tests {
+    use super::*;
+
+    #[test]
+    fn short_query_is_not_scrolled() {
+        assert_eq!(search_view("abc", 3, 20), ("/abc".to_owned(), 4));
+        assert_eq!(search_view("abc", 1, 20), ("/abc".to_owned(), 2));
+    }
+
+    #[test]
+    fn wide_query_keeps_the_end_visible() {
+        let q = "abcdefghijklmnopqrstuvwxyz";
+        let (shown, col) = search_view(q, q.len(), 10);
+        assert_eq!(shown, "rstuvwxyz");
+        assert_eq!(col, 9);
+        assert!(shown.width() < 10);
+    }
+
+    #[test]
+    fn cursor_in_the_middle_stays_visible() {
+        let q = "abcdefghijklmnopqrstuvwxyz";
+        let (shown, col) = search_view(q, 15, 10);
+        assert!(usize::from(col) < 10);
+        assert_eq!(shown.chars().nth(col as usize), Some('p'));
+    }
+
+    #[test]
+    fn wide_characters_do_not_break_the_cursor() {
+        let q = "\u{65e5}\u{672c}\u{8a9e}\u{30c6}\u{30b9}\u{30c8}";
+        let (shown, col) = search_view(q, q.len(), 7);
+        assert!(shown.width() <= 7);
+        assert!(col < 7);
+        assert!(shown.ends_with('\u{30c8}'));
+    }
+
+    #[test]
+    fn tail_hides_in_a_narrow_pane() {
+        let info = Some(roboport_proto::SearchInfo { current: 1, total: 3 });
+        assert_eq!(search_tail("a", info, 30), " 1/3 ");
+        assert_eq!(search_tail("a", info, 8), "");
+        assert_eq!(search_tail("", info, 30), "");
     }
 }
