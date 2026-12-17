@@ -1,0 +1,245 @@
+//! Popups: the keys and the mouse of the composer, pickers and dialogs
+
+use super::*;
+
+impl App {
+    pub(super) fn overlay_key(&mut self, k: CKE) -> Effect {
+        let ctrl = k.modifiers.contains(CM::CONTROL);
+        let Some(ov) = self.overlay.take() else {
+            return Effect::None;
+        };
+        if k.code == CK::Esc || (ctrl && k.code == CK::Char('c')) {
+            return Effect::None;
+        }
+        match ov {
+            Overlay::Help => {}
+            Overlay::Review(mut v) => {
+                let page = 15;
+                match k.code {
+                    CK::Enter => {
+                        self.say("fetching the branch from the VM...");
+                        self.send(ClientMsg::Fetch(v.session));
+                        return Effect::None;
+                    }
+                    CK::Char('q') => return Effect::None,
+                    CK::Down | CK::Char('j') => v.scroll_by(1),
+                    CK::Up | CK::Char('k') => v.scroll_by(-1),
+                    CK::PageDown | CK::Char(' ') => v.scroll_by(page),
+                    CK::PageUp => v.scroll_by(-page),
+                    CK::Home | CK::Char('g') => v.scroll = 0,
+                    CK::End | CK::Char('G') => v.scroll = v.lines.len().saturating_sub(1),
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Review(v));
+            }
+            Overlay::Menu(mut menu) => {
+                let n = menu.items.len();
+                let pick = match k.code {
+                    CK::Down | CK::Char('j') => {
+                        menu.selected = (menu.selected + 1).min(n - 1);
+                        None
+                    }
+                    CK::Up | CK::Char('k') => {
+                        menu.selected = menu.selected.saturating_sub(1);
+                        None
+                    }
+                    CK::Enter => Some(menu.items[menu.selected].1),
+                    CK::Char(c) if menu.items.iter().any(|(_, key)| *key == c) => Some(c),
+                    _ => None,
+                };
+                let Some(pick) = pick else {
+                    self.overlay = Some(Overlay::Menu(menu));
+                    return Effect::None;
+                };
+                let id = menu.id;
+                match pick {
+                    'o' => {
+                        self.attach(id);
+                        self.focus = Focus::Panes;
+                    }
+                    'r' => {
+                        let name = self.sessions.get(&id).map(|s| s.name.clone()).unwrap_or_default();
+                        self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
+                    }
+                    'x' => self.overlay = Some(Overlay::ConfirmKill(id)),
+                    _ => {
+                        if !self.folded.remove(&id) {
+                            self.folded.insert(id);
+                        }
+                    }
+                }
+            }
+            Overlay::ConfirmKill(id) => match k.code {
+                CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillSession { id, with_helpers: false }),
+                CK::Char('a') | CK::Char('A') if self.descendants(id) > 0 => {
+                    self.send(ClientMsg::KillSession { id, with_helpers: true });
+                }
+                _ => {}
+            },
+            Overlay::Saved(list) => match k.code {
+                CK::Char('r') | CK::Char('R') => self.send(ClientMsg::RestoreSaved { ids: Vec::new() }),
+                CK::Char('d') | CK::Char('D') => self.send(ClientMsg::DismissSaved),
+                _ => self.overlay = Some(Overlay::Saved(list)),
+            },
+            Overlay::Rename(id, mut buf) => {
+                if k.code == CK::Enter {
+                    self.send(ClientMsg::RenameSession { id, name: buf.text.clone() });
+                } else {
+                    buf.key(&k);
+                    self.overlay = Some(Overlay::Rename(id, buf));
+                }
+            }
+            Overlay::Picker(mut p) => {
+                let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                match k.code {
+                    CK::Enter => {
+                        let list = overlay::filter(self.sessions.values(), &p.query.text);
+                        if let Some(s) = list.get(p.selected) {
+                            let id = s.id;
+                            self.attach(id);
+                            self.focus = Focus::Panes;
+                        }
+                        return Effect::None;
+                    }
+                    CK::Down | CK::Tab => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
+                    CK::Char('n') | CK::Char('j') if ctrl => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
+                    CK::Up | CK::BackTab => p.selected = p.selected.saturating_sub(1),
+                    CK::Char('p') | CK::Char('k') if ctrl => p.selected = p.selected.saturating_sub(1),
+                    _ => {
+                        if p.query.key(&k) {
+                            p.selected = 0;
+                        }
+                    }
+                }
+                self.overlay = Some(Overlay::Picker(p));
+            }
+            Overlay::Composer(mut c) => {
+                let newline = k.code == CK::Enter && (k.modifiers.contains(CM::SHIFT) || k.modifiers.contains(CM::ALT));
+                match k.code {
+                    CK::Char('g') if ctrl => {
+                        c.field = Field::Prompt;
+                        self.overlay = Some(Overlay::Composer(c));
+                        return Effect::Editor;
+                    }
+                    CK::Enter if newline && c.field == Field::Prompt => c.prompt.insert("\n"),
+                    // The project list in the Dir field takes the movement keys
+                    CK::Up | CK::Char('p')
+                        if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Up || ctrl) =>
+                    {
+                        c.dir_sel = c.dir_sel.saturating_sub(1);
+                    }
+                    CK::Down | CK::Char('n')
+                        if c.field == Field::Dir && !c.dir_matches().is_empty() && (k.code == CK::Down || ctrl) =>
+                    {
+                        c.dir_sel = (c.dir_sel + 1).min(c.dir_matches().len() - 1);
+                    }
+                    CK::Tab if c.field == Field::Dir && c.accept_dir() => {}
+                    CK::Enter => {
+                        // Enter on a typed query that is no folder takes the selected project
+                        if c.field == Field::Dir && !roboport_core::config::expand_home(c.dir.text.trim()).is_dir() {
+                            c.accept_dir();
+                        }
+                        self.submit_composer(&c);
+                        return Effect::None;
+                    }
+                    CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => c.move_field(1),
+                    CK::BackTab | CK::Up if !(c.field == Field::Prompt && k.code == CK::Up) => c.move_field(-1),
+                    CK::Left | CK::Char('h') if matches!(c.field, Field::Harness | Field::Isolation) => c.cycle(-1),
+                    CK::Right | CK::Char('l') | CK::Char(' ')
+                        if matches!(c.field, Field::Harness | Field::Isolation) =>
+                    {
+                        c.cycle(1)
+                    }
+                    _ if c.field == Field::Dir => c.dir_key(&k),
+                    _ => {
+                        if let Some(b) = c.active_buf() {
+                            b.key(&k);
+                        }
+                    }
+                }
+                self.overlay = Some(Overlay::Composer(c));
+            }
+        }
+        Effect::None
+    }
+
+    pub(super) fn submit_composer(&mut self, c: &Composer) {
+        let dir = c.dir.text.trim();
+        let cwd = if dir.is_empty() { None } else { Some(roboport_core::config::expand_home(dir)) };
+        let name = c.name.text.trim();
+        self.send(ClientMsg::CreateSession(CreateSession {
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            cwd,
+            command: c.command(),
+            isolation: c.isolation,
+            size: if self.viewport.cols > 0 { self.viewport } else { Size::new(80, 24) },
+        }));
+        self.focus = Focus::Panes;
+    }
+
+    pub(super) fn on_overlay_mouse(&mut self, m: CME) {
+        let pos = ratatui::layout::Position::new(m.column, m.row);
+        let hit = self.hits.iter().find(|(r, _)| r.contains(pos)).map(|(_, h)| *h);
+        let hover = hit.filter(|h| !matches!(h, Hit::Pane(..)));
+        if hover != self.hover {
+            self.hover = hover;
+            self.dirty = true;
+        }
+        let key = |c: char| match c {
+            '\x1b' => CKE::new(CK::Esc, CM::NONE),
+            c => CKE::new(CK::Char(c), CM::NONE),
+        };
+        match (m.kind, hit) {
+            (MouseEventKind::Moved, Some(Hit::PickerRow(i))) => {
+                if let Some(Overlay::Picker(p)) = &mut self.overlay {
+                    p.selected = i;
+                }
+            }
+            (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp, _) => {
+                let down = m.kind == MouseEventKind::ScrollDown;
+                match &mut self.overlay {
+                    Some(Overlay::Picker(p)) => {
+                        let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                        p.selected =
+                            if down { (p.selected + 1).min(n.saturating_sub(1)) } else { p.selected.saturating_sub(1) };
+                    }
+                    Some(Overlay::Menu(_)) => {
+                        self.overlay_key(CKE::new(if down { CK::Down } else { CK::Up }, CM::NONE));
+                    }
+                    Some(Overlay::Review(v)) => v.scroll_by(if down { 3 } else { -3 }),
+                    _ => {}
+                }
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::Key(c))) => {
+                let effect = self.overlay_key(key(c));
+                // Buttons never open the editor, so the effect has no work left
+                let _ = effect;
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::PickerRow(i))) => {
+                let Some(Overlay::Picker(p)) = &self.overlay else { return };
+                let id = overlay::filter(self.sessions.values(), &p.query.text).get(i).map(|s| s.id);
+                if let Some(id) = id {
+                    self.overlay = None;
+                    self.attach(id);
+                    self.focus = Focus::Panes;
+                }
+            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::ComposerField(f))) => {
+                if let Some(Overlay::Composer(c)) = &mut self.overlay {
+                    if c.field == f && matches!(f, Field::Harness | Field::Isolation) {
+                        c.cycle(1);
+                    }
+                    c.field = f;
+                }
+            }
+            (MouseEventKind::Down(_), None) => {
+                let outside = self.popup.is_none_or(|r| !r.contains(pos));
+                // A click outside must not throw away what the user typed in the composer
+                if outside && !matches!(self.overlay, Some(Overlay::Composer(_))) {
+                    self.overlay = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
