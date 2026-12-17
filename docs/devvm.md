@@ -193,6 +193,7 @@ See [the config reference](config.md#projectname) for the matching rule and the 
 
 A project with its own `setup` gets its own VM image.
 roboport builds that image on the first start in the project.
+To build it before, run `roboport devvm build --project NAME`, or run `roboport devvm build` in a folder of the project.
 roboport keeps each image that a VM used in the last 24 hours, so a project image stays while you use it.
 Only your own config sets project settings; a file in the repository never does.
 

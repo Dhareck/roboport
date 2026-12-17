@@ -204,12 +204,18 @@ See [Secrets and tokens](secrets.md).
 
 ## roboport devvm build
 ```bash
-roboport devvm build
+roboport devvm build [--project NAME]
 ```
 
 Builds the VM disk image now, and prints its path.
 roboport also builds the image when the first DevVM session starts.
 If the image exists already, the command only prints the path.
+
+- With no option, the command uses the settings of the project of the current folder, if your config has a `[project.NAME]` table for it
+- `--project NAME` uses the settings of `[project.NAME]`; the command fails if the config has no such table
+- A project with its own `setup` gets its own image, so build it with this option to have the image ready before the first session
+- The shell completes `NAME` from the project tables of your config
+- See [Settings for each project](devvm.md#settings-for-each-project)
 
 ## roboport runner
 ```bash

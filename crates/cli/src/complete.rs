@@ -76,6 +76,21 @@ pub fn session_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
         .collect()
 }
 
+/// Names of the `[project.NAME]` tables that start with `prefix`
+fn filter_projects(names: impl Iterator<Item = String>, prefix: &str) -> Vec<String> {
+    let mut out: Vec<String> = names.filter(|n| n.starts_with(prefix)).collect();
+    out.sort();
+    out
+}
+
+pub fn project_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok(config) = roboport_core::config::Config::load() else { return Vec::new() };
+    filter_projects(config.project.keys().cloned(), &current.to_string_lossy())
+        .into_iter()
+        .map(CompletionCandidate::new)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,6 +98,12 @@ mod tests {
 
     fn s(id: u64, name: &str) -> SessionInfo {
         SessionInfo { id, name: name.into(), status: AgentStatus::Working, ..Default::default() }
+    }
+
+    #[test]
+    fn projects_match_by_prefix() {
+        let names = ["web", "docs", "web-app"].map(String::from);
+        assert_eq!(filter_projects(names.into_iter(), "we"), ["web", "web-app"]);
     }
 
     #[test]
