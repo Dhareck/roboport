@@ -551,7 +551,11 @@ impl Runner {
                 TermEvent::Notify { title, body } => {
                     self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
                 }
-                TermEvent::ClipboardStore(text) => self.emit(RunnerEvent::Clipboard { session: pane.session, text }),
+                // Only the focused pane may copy: a pane in the background or in another tab cannot change the clipboard
+                TermEvent::ClipboardStore(text) if self.is_active_pane(&pane) => {
+                    self.emit(RunnerEvent::Clipboard { session: pane.session, text })
+                }
+                TermEvent::ClipboardStore(_) => {}
                 TermEvent::Done => self.set_done(pane.session, DoneBy::Agent, None),
                 TermEvent::PtyWrite(_) => {}
             }
@@ -560,6 +564,12 @@ impl Runner {
             self.emit(RunnerEvent::Session(pane.session));
         }
         self.bump();
+    }
+
+    /// The focused pane of the shown tab of its session
+    fn is_active_pane(&self, pane: &Pane) -> bool {
+        let st = self.state();
+        st.sessions.get(&pane.session).and_then(|s| s.tabs.get(s.active_tab)).is_some_and(|t| t.active_pane == pane.id)
     }
 
     fn pane_exited(&self, pane: &Arc<Pane>) {
