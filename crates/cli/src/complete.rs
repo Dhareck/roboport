@@ -35,7 +35,7 @@ fn filter_sessions(sessions: &[SessionInfo], prefix: &str) -> Vec<(String, Strin
     let p = prefix.to_lowercase();
     let mut out = Vec::new();
     for s in sessions {
-        let help = crate::status_word(s.status).to_owned();
+        let help = crate::status_word(s).to_owned();
         let id = s.id.to_string();
         if s.name.to_lowercase().starts_with(&p) {
             out.push((s.name.clone(), help.clone()));
@@ -66,6 +66,31 @@ fn running_sessions() -> Vec<SessionInfo> {
     };
     rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), fetch).await.ok().flatten() })
         .unwrap_or_default()
+}
+
+/// Ids of the archive records, with the name and the mark as help. Empty when no runner runs
+pub fn archive_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return Vec::new();
+    };
+    let fetch = async {
+        let stream = conn::try_connect_local().await?;
+        let (rd, wr) = stream.into_split();
+        let mut c = Connection::from_stream(rd, wr, "completion").await.ok()?;
+        c.request(&ClientMsg::ListArchive, |m| match m {
+            ServerMsg::Archive(l) => Some(l),
+            _ => None,
+        })
+        .await
+        .ok()
+    };
+    let list = rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), fetch).await.ok().flatten() });
+    let prefix = current.to_string_lossy();
+    list.unwrap_or_default()
+        .into_iter()
+        .filter(|a| a.id.to_string().starts_with(prefix.as_ref()))
+        .map(|a| CompletionCandidate::new(a.id.to_string()).help(Some(format!("{}, {}", a.name, a.mark()).into())))
+        .collect()
 }
 
 pub fn session_candidates(current: &OsStr) -> Vec<CompletionCandidate> {

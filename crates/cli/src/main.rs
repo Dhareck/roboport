@@ -60,6 +60,17 @@ enum Cmd {
     Saved,
     /// Start the saved sessions again; DevVM sessions cannot start again
     Restore,
+    /// Mark a session as done, so it goes into the "N more..." line (without a target: this session)
+    Done {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: Option<String>,
+        /// Remove the done mark
+        #[arg(long)]
+        undo: bool,
+        /// A short text for the user; an agent can say what it did
+        #[arg(long)]
+        recap: Option<String>,
+    },
     /// Kill a session and its processes
     Kill {
         #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
@@ -93,6 +104,11 @@ enum Cmd {
         #[arg(short, long = "key")]
         keys: Vec<String>,
     },
+    /// Sessions that roboport stopped after they were done
+    Archive {
+        #[command(subcommand)]
+        cmd: ArchiveCmd,
+    },
     /// Manage the runner daemon
     Runner {
         #[command(subcommand)]
@@ -109,6 +125,27 @@ enum Cmd {
     Devvm {
         #[command(subcommand)]
         cmd: DevvmCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ArchiveCmd {
+    /// List the archive records
+    Ls,
+    /// Show one record with the last screen of the session
+    Show {
+        #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
+        id: u64,
+    },
+    /// Start an archived session again; a Claude session continues its conversation
+    Restore {
+        #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
+        id: u64,
+    },
+    /// Forget a record
+    Rm {
+        #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
+        id: u64,
     },
 }
 
@@ -307,8 +344,11 @@ fn age(secs: u64) -> String {
     }
 }
 
-fn status_word(s: AgentStatus) -> &'static str {
-    match s {
+fn status_word(s: &SessionInfo) -> &'static str {
+    if s.done.is_some() && s.status == AgentStatus::Idle {
+        return "done";
+    }
+    match s.status {
         AgentStatus::Idle => "idle",
         AgentStatus::Working => "working",
         AgentStatus::Waiting => "waiting",
@@ -321,6 +361,22 @@ fn status_word(s: AgentStatus) -> &'static str {
 
 fn own_session() -> Option<SessionId> {
     std::env::var("ROBOPORT_SESSION").ok()?.parse().ok()
+}
+
+/// The request for `roboport done`. With a target, the user marks the session. With no target, an agent
+/// in a session marks its own session, which is only a hint
+fn done_message(
+    sessions: &[SessionInfo],
+    target: Option<&str>,
+    own: Option<SessionId>,
+    undo: bool,
+    recap: Option<String>,
+) -> Result<ClientMsg> {
+    let (session, hint) = match target {
+        Some(t) => (resolve(sessions, t)?, false),
+        None => (own.context("give a session, or run this inside a roboport session")?, true),
+    };
+    Ok(ClientMsg::MarkDone { session, done: !undo, hint, recap })
 }
 
 async fn attach(c: Connection, config: Config, id: SessionId) -> Result<()> {
@@ -420,7 +476,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!(
                     "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  {}",
                     s.id,
-                    status_word(s.status),
+                    status_word(&s),
                     s.project.as_deref().unwrap_or("-"),
                     name,
                     s.parent.map_or("-".to_string(), |p| p.to_string()),
@@ -453,6 +509,44 @@ async fn run(cli: Cli) -> Result<()> {
             }
             if let Some(e) = error {
                 bail!("{e}");
+            }
+        }
+        Some(Cmd::Done { target, undo, recap }) => {
+            let mut c = connect().await?;
+            let sessions = match &target {
+                Some(_) => list(&mut c).await?,
+                None => Vec::new(),
+            };
+            let msg = done_message(&sessions, target.as_deref(), own_session(), undo, recap)?;
+            c.send(&msg).await?;
+            c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
+            println!("{}", if undo { "done mark removed" } else { "marked done" });
+        }
+        Some(Cmd::Archive { cmd }) => {
+            let mut c = connect().await?;
+            let pick = |m: ServerMsg| match m {
+                ServerMsg::Archive(l) => Some(l),
+                _ => None,
+            };
+            match cmd {
+                ArchiveCmd::Ls => print!("{}", render_archive(&c.request(&ClientMsg::ListArchive, pick).await?)),
+                ArchiveCmd::Show { id } => {
+                    let list = c.request(&ClientMsg::ShowArchive(id), pick).await?;
+                    print!("{}", render_archive_record(list.first().context("no such record")?));
+                }
+                ArchiveCmd::Restore { id } => {
+                    let sid = c
+                        .request(&ClientMsg::RestoreArchive(id), |m| match m {
+                            ServerMsg::Created(sid) => Some(sid),
+                            _ => None,
+                        })
+                        .await?;
+                    println!("restored record {id} as session {sid}");
+                }
+                ArchiveCmd::Rm { id } => {
+                    c.request(&ClientMsg::RemoveArchive(id), pick).await?;
+                    println!("removed record {id}");
+                }
             }
         }
         Some(Cmd::Kill { target, with_helpers }) => {
@@ -635,6 +729,35 @@ fn main() -> Result<()> {
 
 /// Text for `roboport diff`. Color and the hint only when `tty`. The runner cleaned the text;
 /// escape characters are removed again here, so a bug in the runner cannot reach the terminal
+fn render_archive(list: &[ArchiveInfo]) -> String {
+    if list.is_empty() {
+        return "no archived sessions\n".into();
+    }
+    let name_w = list.iter().map(|a| a.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
+    let mut out = format!("{:>4}  {:<name_w$}  {:<32} {:>5}  FOLDER\n", "ID", "NAME", "MARK", "AGE");
+    for a in list {
+        let name: String = a.name.chars().take(name_w).collect();
+        out +=
+            &format!("{:>4}  {name:<name_w$}  {:<32} {:>5}  {}\n", a.id, a.mark(), age(a.archived_at), a.cwd.display());
+    }
+    out
+}
+
+fn render_archive_record(a: &ArchiveInfo) -> String {
+    let mut out = format!("{} (record {})\nmark: {}\nfolder: {}\n", a.name, a.id, a.mark(), a.cwd.display());
+    if let Some(b) = &a.branch {
+        out += &format!("branch: {b}\n");
+    }
+    if let Some(r) = &a.done_recap {
+        out += &format!("recap: {r}\n");
+    }
+    out += "last screen:\n";
+    for l in &a.last_screen {
+        out += &format!("  {l}\n");
+    }
+    out
+}
+
 fn render_review(r: &Review, tty: bool, target: &str) -> String {
     use roboport_proto::text::{DiffLine, clean_text, diff_line_kind};
     let paint = |code: &str, line: &str| if tty { format!("\x1b[{code}m{line}\x1b[0m") } else { line.to_string() };
@@ -711,6 +834,63 @@ mod tests {
         assert!(out.contains("roboport fetch"));
         // The escape from the text is gone; the only escapes are our own color codes
         assert!(!out.contains("\x1b[2J"));
+    }
+
+    fn info(id: u64, name: &str) -> SessionInfo {
+        SessionInfo { id, name: name.into(), ..Default::default() }
+    }
+
+    fn record(id: u64, name: &str) -> ArchiveInfo {
+        ArchiveInfo {
+            id,
+            name: name.into(),
+            cwd: "/work/api".into(),
+            harness: Some("claude".into()),
+            devvm: false,
+            branch: None,
+            archived_at: 0,
+            conversation: true,
+            resumes: true,
+            done_recap: Some("tests pass".into()),
+            last_screen: vec!["$ ls".into(), "a b".into()],
+        }
+    }
+
+    #[test]
+    fn archive_list_and_record_render() {
+        assert_eq!(render_archive(&[]), "no archived sessions\n");
+        let out = render_archive(&[record(3, "api")]);
+        assert!(out.contains("resumes conversation") && out.contains("/work/api") && out.lines().count() == 2, "{out}");
+        let one = render_archive_record(&record(3, "api"));
+        assert!(one.contains("recap: tests pass") && one.contains("  $ ls\n  a b\n"), "{one}");
+    }
+
+    #[test]
+    fn done_with_a_target_is_a_user_mark() {
+        let list = [info(1, "api"), info(2, "web")];
+        let m = done_message(&list, Some("web"), Some(1), false, None).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: true, hint: false, recap: None });
+        let m = done_message(&list, Some("2"), None, true, None).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: false, hint: false, recap: None });
+        assert!(done_message(&list, Some("nope"), None, false, None).is_err());
+    }
+
+    #[test]
+    fn done_with_no_target_is_a_hint_of_the_own_session() {
+        let m = done_message(&[], None, Some(7), false, Some("tests pass".into())).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 7, done: true, hint: true, recap: Some("tests pass".into()) });
+        let e = done_message(&[], None, None, false, None).unwrap_err().to_string();
+        assert!(e.contains("inside a roboport session"), "{e}");
+    }
+
+    #[test]
+    fn done_shows_as_a_status_only_when_idle() {
+        let mut s = info(1, "a");
+        assert_eq!(status_word(&s), "idle");
+        s.done = Some(DoneBy::User);
+        assert_eq!(status_word(&s), "done");
+        s.status = AgentStatus::Working;
+        assert_eq!(status_word(&s), "working");
     }
 
     const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";

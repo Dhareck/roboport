@@ -6,7 +6,7 @@ use roboport_core::config::Config;
 use roboport_proto::*;
 
 use crate::conn::Connection;
-use crate::state::Runner;
+use crate::state::{Runner, View};
 
 async fn connect(runner: &std::sync::Arc<Runner>, profile: Profile) -> Connection {
     let (client, server) = tokio::io::duplex(1 << 20);
@@ -429,7 +429,7 @@ impl Drop for TmpDir {
 
 /// The file that a runner leaves with one live session
 fn save_live(dir: &TmpDir, s: crate::saved::SavedSession) {
-    let file = crate::saved::SavedFile { live: vec![s], offer: Vec::new() };
+    let file = crate::saved::SavedFile { live: vec![s], ..Default::default() };
     crate::saved::write(&dir.0.join("sessions.json"), &file).unwrap();
 }
 
@@ -491,6 +491,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
             env: Default::default(),
             claude_hooks: false,
             continue_args: vec!["--continue".into()],
+            resume_args: vec!["--resume".into(), "{id}".into()],
         },
     );
     let a = Runner::with_store(config.clone(), dir.0.clone());
@@ -525,6 +526,7 @@ async fn devvm_entries_are_listed_but_never_restored() {
         tabs: vec!["1".into()],
         devvm: true,
         branch: Some("roboport/vm1-1-abcd".into()),
+        claude_session: None,
     };
     save_live(&dir, lost);
     let r = Runner::with_store(Config::default(), dir.0.clone());
@@ -554,6 +556,7 @@ async fn saved_messages_work_over_the_protocol() {
             tabs: vec!["main".into(), "logs".into()],
             devvm: false,
             branch: None,
+            claude_session: None,
         },
     );
     let r = Runner::with_store(Config::default(), dir.0.clone());
@@ -616,5 +619,431 @@ async fn review_needs_a_devvm_session() {
     assert!(e.contains("no such session"), "{e}");
     // No VM means no count, never 0
     assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().unfetched, None);
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().dirty, None);
+    let e = runner.check_branch(Profile::Owner, sid).await.unwrap_err().to_string();
+    assert!(e.contains("not a DevVM session"), "{e}");
     runner.shutdown();
+}
+
+// ---- done mark ----
+
+fn sh_session(runner: &std::sync::Arc<Runner>, script: &str) -> SessionId {
+    let req = CreateSession {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv(script),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    runner.create_session(Profile::Owner, req).unwrap()
+}
+
+fn done_of(runner: &Runner, sid: SessionId) -> Option<DoneBy> {
+    runner.session_info(Profile::Owner, sid).unwrap().done
+}
+
+async fn until(what: &str, mut f: impl FnMut() -> bool) {
+    for _ in 0..100 {
+        if f() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timeout: {what}");
+}
+
+fn first_pane(runner: &Runner, sid: SessionId) -> PaneId {
+    runner.session_info(Profile::Owner, sid).unwrap().tabs[0].panes[0].id
+}
+
+fn key(c: char) -> InputEvent {
+    InputEvent::Key(KeyEvent::new(KeyCode::Char(c), 0))
+}
+
+#[tokio::test]
+async fn done_mark_is_set_and_removed() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    assert_eq!(done_of(&runner, sid), None);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.mark_done(Profile::Owner, sid, false, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    // A remote client cannot see a naked session, so it cannot mark it
+    let e = runner.mark_done(Profile::Remote, sid, true, false, None).unwrap_err().to_string();
+    assert!(e.contains("no such session"), "{e}");
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn an_agent_hint_never_replaces_or_removes_a_user_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, true, Some("all tests pass\x1b[2J")).unwrap();
+    let info = runner.session_info(Profile::Owner, sid).unwrap();
+    assert_eq!((info.done, info.done_recap.as_deref()), (Some(DoneBy::Agent), Some("all tests pass[2J")));
+    // The user confirms the hint
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.mark_done(Profile::Owner, sid, true, true, Some("again")).unwrap();
+    runner.mark_done(Profile::Owner, sid, false, true, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn keys_and_pastes_clear_the_mark_but_focus_and_wheel_do_not() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "cat");
+    let pane = first_pane(&runner, sid);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.input(Profile::Owner, pane, InputEvent::Focus(true)).unwrap();
+    let wheel = MouseEvent { kind: MouseKind::ScrollUp, col: 1, row: 1, mods: 0 };
+    runner.input(Profile::Owner, pane, InputEvent::Mouse(wheel)).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.input(Profile::Owner, pane, key('a')).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.input(Profile::Owner, pane, InputEvent::Paste("x".into())).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_redraw_keeps_the_mark_and_new_work_clears_it() {
+    let runner = Runner::new(Config::default());
+    // Plain output first, then a progress report that starts work
+    let sid = sh_session(&runner, "sleep 0.6; printf 'redraw'; sleep 0.6; printf '\\033]9;4;3\\007'; sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("output", || runner.capture(Profile::Owner, sid).unwrap().iter().any(|l| l.contains("redraw"))).await;
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    until("work starts", || done_of(&runner, sid).is_none()).await;
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Working);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_waiting_hook_clears_the_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 0.6; printf '\\033]7701;roboport;question\\007'; sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("question", || done_of(&runner, sid).is_none()).await;
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Question);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_new_tab_clears_the_mark() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 30");
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    runner.new_tab(Profile::Owner, sid, Some(argv("sleep 30"))).unwrap();
+    assert_eq!(done_of(&runner, sid), None);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn done_hook_in_a_pane_gives_an_agent_hint_that_the_user_can_confirm() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 0.4; printf '\\033]7701;roboport;done\\007'; sleep 30");
+    until("done hint", || done_of(&runner, sid).is_some()).await;
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::Agent));
+    // The hint stops nothing
+    assert_ne!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Exited);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.shutdown();
+}
+
+const CONVERSATION: &str = "08ded164-0078-48e5-9104-466c4a74a73c";
+
+fn id_harness() -> Config {
+    let mut config = Config::default();
+    let script = format!("printf '\\033]7701;roboport;session={CONVERSATION}\\007'; echo ARGS:\"$@\"; sleep 5");
+    config.harness.insert(
+        "h".into(),
+        roboport_core::config::Harness {
+            command: vec!["sh".into(), "-c".into(), script, "x".into()],
+            prompt_arg: true,
+            env: Default::default(),
+            claude_hooks: false,
+            continue_args: vec!["--continue".into()],
+            resume_args: vec!["--resume".into(), "{id}".into()],
+        },
+    );
+    config
+}
+
+async fn screen_has(r: &Runner, sid: SessionId, line: &str) -> bool {
+    for _ in 0..50 {
+        if r.capture(Profile::Owner, sid).unwrap().iter().any(|l| l == line) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn restore_resumes_the_conversation_that_a_hook_reported() {
+    let dir = TmpDir::new("resume-id");
+    let a = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = a
+        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .unwrap();
+    assert!(screen_has(&a, sid, "ARGS:").await);
+    a.shutdown();
+    // The id is in the saved file
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join("sessions.json")).unwrap()).unwrap();
+    assert_eq!(file["live"][0]["claude_session"], CONVERSATION);
+
+    let b = Runner::with_store(id_harness(), dir.0.clone());
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let sid = b.list(Profile::Owner)[0].id;
+    assert!(screen_has(&b, sid, &format!("ARGS:--resume {CONVERSATION}")).await);
+    b.shutdown();
+}
+
+#[tokio::test]
+async fn a_harness_with_no_resume_args_continues_the_last_conversation() {
+    let dir = TmpDir::new("resume-none");
+    let mut config = id_harness();
+    config.harness.get_mut("h").unwrap().resume_args.clear();
+    let a = Runner::with_store(config.clone(), dir.0.clone());
+    let sid = a
+        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .unwrap();
+    assert!(screen_has(&a, sid, "ARGS:").await);
+    a.shutdown();
+    let b = Runner::with_store(config, dir.0.clone());
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    let sid = b.list(Profile::Owner)[0].id;
+    assert!(screen_has(&b, sid, "ARGS:--continue").await);
+    b.shutdown();
+}
+
+#[tokio::test]
+async fn a_bad_conversation_id_is_refused_before_a_process_starts() {
+    let runner = Runner::new(id_harness());
+    let cmd = CommandSpec::ResumeId { name: "h".into(), id: "x; touch /tmp/pwned".into() };
+    let e = runner.create_session(Profile::Owner, session_req("bad", cmd)).unwrap_err().to_string();
+    assert!(e.contains("not a conversation id"), "{e}");
+    assert!(runner.list(Profile::Owner).is_empty());
+    let mut none = id_harness();
+    none.harness.get_mut("h").unwrap().resume_args.clear();
+    let cmd = CommandSpec::ResumeId { name: "h".into(), id: CONVERSATION.into() };
+    let e = Runner::new(none).create_session(Profile::Owner, session_req("n", cmd)).unwrap_err().to_string();
+    assert!(e.contains("cannot resume one conversation"), "{e}");
+}
+
+// ---- archive ----
+
+fn archive_req(runner: &std::sync::Arc<Runner>, name: &str, cmd: CommandSpec) -> SessionId {
+    runner.create_session(Profile::Owner, session_req(name, cmd)).unwrap()
+}
+
+#[tokio::test]
+async fn an_archived_session_is_stopped_kept_and_restored_with_its_conversation() {
+    let dir = TmpDir::new("archive");
+    let r = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = archive_req(&r, "api", CommandSpec::Harness { name: "h".into(), prompt: None });
+    assert!(screen_has(&r, sid, "ARGS:").await);
+    r.mark_done(Profile::Owner, sid, true, true, Some("tests pass")).unwrap();
+    let id = r.archive_now(sid).unwrap();
+    assert!(r.list(Profile::Owner).is_empty(), "the session stopped");
+
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].id, list[0].name.as_str(), list[0].mark().as_str()), (id, "api", "resumes conversation"));
+    assert!(list[0].last_screen.is_empty());
+    let shown = r.archive_show(Profile::Owner, id).unwrap();
+    assert!(shown.last_screen.iter().any(|l| l == "ARGS:"), "{:?}", shown.last_screen);
+    assert_eq!(shown.done_recap.as_deref(), Some("tests pass"));
+
+    let new = r.archive_restore(Profile::Owner, id).unwrap();
+    assert!(screen_has(&r, new, &format!("ARGS:--resume {CONVERSATION}")).await);
+    assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    assert!(r.archive_restore(Profile::Owner, id).is_err());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_failed_archive_write_stops_nothing() {
+    let dir = TmpDir::new("archive-nowrite");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let blocker = dir.0.join("file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let r = Runner::with_store(Config::default(), blocker.join("sub"));
+    let sid = plain_session(&r);
+    assert!(r.archive_now(sid).is_err());
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_devvm_record_shows_the_branch_and_cannot_restart() {
+    let dir = TmpDir::new("archive-vm");
+    let rec = crate::saved::ArchiveRecord {
+        id: 4,
+        session: crate::saved::SavedSession {
+            name: "vm1".into(),
+            named: true,
+            cwd: "/".into(),
+            harness: Some("claude".into()),
+            tabs: vec!["1".into()],
+            devvm: true,
+            branch: Some("roboport/vm1-1-abcd".into()),
+            claude_session: None,
+        },
+        archived_at: 1,
+        done_recap: None,
+        last_screen: vec!["bye".into()],
+    };
+    crate::saved::write(
+        &dir.0.join("sessions.json"),
+        &crate::saved::SavedFile { archive: vec![rec], ..Default::default() },
+    )
+    .unwrap();
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list[0].mark(), "lost (DevVM), branch roboport/vm1-1-abcd");
+    let e = r.archive_restore(Profile::Owner, 4).unwrap_err().to_string();
+    assert!(e.contains("roboport/vm1-1-abcd") && e.contains("VM disk is deleted"), "{e}");
+    // The record stays after a failed restore
+    assert_eq!(r.archive_list(Profile::Owner).unwrap().len(), 1);
+    assert!(r.list(Profile::Owner).is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn only_the_owner_uses_the_archive_over_the_protocol() {
+    let dir = TmpDir::new("archive-proto");
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.archive_now(sid).unwrap();
+    let mut remote = connect(&r, Profile::Remote).await;
+    for msg in
+        [ClientMsg::ListArchive, ClientMsg::ShowArchive(1), ClientMsg::RestoreArchive(1), ClientMsg::RemoveArchive(1)]
+    {
+        let e = remote.request(&msg, |_| None::<()>).await.unwrap_err();
+        assert!(e.to_string().contains("only the owner"), "{e}");
+    }
+    let mut owner = connect(&r, Profile::Owner).await;
+    let pick = |m: ServerMsg| match m {
+        ServerMsg::Archive(l) => Some(l),
+        _ => None,
+    };
+    assert_eq!(owner.request(&ClientMsg::ListArchive, pick).await.unwrap().len(), 1);
+    assert_eq!(owner.request(&ClientMsg::ShowArchive(1), pick).await.unwrap().len(), 1);
+    assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.unwrap().is_empty());
+    assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.is_err());
+    r.shutdown();
+}
+
+// ---- archive timer ----
+
+fn timer_config() -> Config {
+    let mut c = Config::default();
+    c.runner.archive_after = 1;
+    c
+}
+
+async fn tick_for(r: &std::sync::Arc<Runner>, secs: f64) {
+    let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
+    while tokio::time::Instant::now() < end {
+        r.archive_tick();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_the_user_marked_is_archived_after_the_time() {
+    let dir = TmpDir::new("timer");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    // Not marked: nothing happens
+    tick_for(&r, 1.3).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("archived", || {
+        r.archive_tick();
+        r.list(Profile::Owner).is_empty()
+    })
+    .await;
+    tick_for(&r, 0.3).await;
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list.len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_hint_of_the_agent_never_starts_the_timer() {
+    let dir = TmpDir::new("timer-hint");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, true, Some("done")).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_session_on_screen_is_not_archived_until_the_client_leaves() {
+    let dir = TmpDir::new("timer-view");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    let view = View { conn: 77, session: sid, viewport: Size::new(40, 10), seen: Default::default() };
+    r.attach(Profile::Owner, &view).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.detach(77);
+    until("archived", || {
+        r.archive_tick();
+        r.list(Profile::Owner).is_empty()
+    })
+    .await;
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_session_with_helpers_is_not_archived_and_shows_a_warning() {
+    let dir = TmpDir::new("timer-helper");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.create_helper_for_test(sid, "sleep 30").unwrap();
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 2);
+    let info = r.session_info(Profile::Owner, sid).unwrap();
+    assert_eq!(info.archive_hold.as_deref(), Some("has helper sessions"));
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_new_input_stops_the_archive() {
+    let dir = TmpDir::new("timer-input");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = sh_session(&r, "cat");
+    let pane = first_pane(&r, sid);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    r.input(Profile::Owner, pane, key('x')).unwrap();
+    tick_for(&r, 1.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn the_timer_is_off_with_zero() {
+    let dir = TmpDir::new("timer-off");
+    let mut c = Config::default();
+    c.runner.archive_after = 0;
+    let r = Runner::with_store(c, dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tick_for(&r, 1.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
 }

@@ -79,6 +79,7 @@ roboport ls
 ```
 
 Lists the sessions with id, status, project, name, parent id, idle time and title.
+The status is `done` for an idle session that is marked as done.
 The parent id is `-` for a session that you started, and the id of the parent session for a helper session.
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
@@ -113,6 +114,52 @@ Starts all saved sessions again, except the DevVM sessions.
 - roboport does not restore the splits of a tab; each tab has 1 pane
 - A session that cannot start stays in the saved list, and the command prints the reason
 - To forget the saved sessions, push `d` in the IDE popup
+
+## roboport done
+```bash
+roboport done TARGET
+roboport done TARGET --undo
+roboport done --recap "tests pass"
+```
+
+Marks a session as done, so it goes into the "N more..." line at once. See [Done sessions and the archive](ide.md#done-sessions-and-the-archive).
+
+- With a `TARGET` (a name or an id, as for `roboport fetch`), this is your own mark
+- With no `TARGET`, the command marks the session that it runs in (it reads `$ROBOPORT_SESSION`), as a hint of the agent
+  - A hint hides the session, but it never starts the archive timer, and it cannot remove your own mark
+  - This is the command for an agent in a naked session; in a DevVM the agent uses `roboport-agent done`
+- `--undo` removes the mark
+- `--recap TEXT` gives a short text; roboport shows it in a notification and in the footer of the IDE
+
+## roboport archive
+```bash
+roboport archive ls
+roboport archive show ID
+roboport archive restore ID
+roboport archive rm ID
+```
+
+Works with the sessions that roboport stopped after they were done. These commands start the runner if it is not running.
+`ID` is the number in the first column of `ls`.
+
+| Command | What it does |
+|---|---|
+| `ls` | lists the records with id, name, mark, age and folder |
+| `show ID` | shows one record: the folder, the branch, the recap of the agent and the last screen |
+| `restore ID` | starts the session again and removes the record; a failed start keeps the record |
+| `rm ID` | forgets a record |
+
+| Mark | Meaning |
+|---|---|
+| `resumes conversation` | a restore starts `claude --resume <id>`, so the conversation comes back |
+| `resumes last in folder` | roboport has no conversation id; a restore continues the last conversation in the folder |
+| `fresh start` | the harness cannot continue a conversation |
+| `shell` | a shell in the folder |
+| `lost (DevVM), branch B` | the VM disk is deleted, so the session cannot start again; the branch `B` in your repo has the commits |
+
+- The archive keeps the 200 newest records
+- The records are in `sessions.json` in the state folder (mode 0600), with the list of saved sessions
+- Only the owner of the runner can use these commands
 
 ## roboport kill
 ```bash
@@ -160,6 +207,8 @@ roboport fetch TARGET
 Copies the session branch from the VM into your repository on the host.
 The command works for DevVM sessions only.
 
+After a fetch, roboport asks the VM again. If the VM has no commits that are not fetched and no files that are not committed, and the agent is idle, roboport marks the session as done and the command prints `(marked done)`.
+
 The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
 Your working tree and your current branch do not change.
 See [DevVM sessions](devvm.md#get-the-work-back).
@@ -206,7 +255,8 @@ Add 1 line to the start file of your shell:
 - `roboport att` and the tab key gives `attach`
 - `roboport attach` and the tab key shows the names of your sessions; type digits to see the ids
 - The session names complete only while the runner runs; completion never starts the runner
-- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send`, `fetch` and `diff`
+- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send`, `fetch`, `diff` and `done`
+- `archive show`, `archive restore` and `archive rm` complete the record ids
 
 ## roboport secret
 ```bash

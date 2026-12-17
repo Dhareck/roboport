@@ -20,6 +20,7 @@ The sidebar:
   - `vm` alone means that all commits are fetched, or that the session has no repo
   - the number refreshes when the agent finishes a turn, after a fetch, and about every minute
 - shows a mark before the name of a helper session that an agent started
+- shows ` !` after the name of a done session that roboport would not archive; select the session and the footer tells why (see [Done sessions and the archive](#done-sessions-and-the-archive))
 - names a session that has no name from you after the title of its first tab:
   - an agent session shows the topic from the agent title, for example `fix-parser`
   - a shell session shows the program that runs, for example `nvim`, and `shell` at the prompt
@@ -32,6 +33,7 @@ The sidebar:
 - `◆` (orange): Claude waits for you to approve a plan
 - `?` (blue): Claude asks you a question
 - `●` (yellow): the agent needs your input for another reason, for example a bell or a notification
+- `◉` (blue, theme color `done`): the session is marked as done and the agent is idle
 - `✓` (green): the program stopped with exit code 0
 - `✗` (red): the program stopped with an error
 
@@ -40,6 +42,7 @@ Other agents show the yellow icon.
 
 Idle sessions that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
 Change the time with `collapse_idle_after` in the [configuration](config.md).
+A session that is marked as done goes into the line at once, with no wait.
 
 The status changes as the agent works:
 
@@ -49,6 +52,8 @@ stateDiagram-v2
     state "Waiting (yellow dot)" as Waiting
     state "Idle (dim circle)" as Idle
     state "In the N more... line" as Collapsed
+    state "Done (blue circle)" as Done
+    state "Archived (record only)" as Archived
     state "Exited OK (green check)" as ExitedOK
     state "Exited with error (red x)" as ExitedError
     [*] --> Working: the session starts
@@ -58,6 +63,10 @@ stateDiagram-v2
     Idle --> Working: you send a prompt
     Idle --> Collapsed: 1 hour with no activity
     Collapsed --> Working: new activity
+    Idle --> Done: you, the agent, or a clean fetch marks it
+    Done --> Collapsed: at once
+    Done --> Working: you type, or the agent starts work
+    Collapsed --> Archived: archive_after, if you marked it and nothing is lost
     Working --> ExitedOK: exit code 0
     Working --> ExitedError: exit code not 0
     Idle --> ExitedOK: exit code 0
@@ -97,6 +106,7 @@ flowchart LR
 | `f` or `w` | find a session by name (fuzzy search) |
 | `r` | rename the session |
 | `X` | kill the session (asks first) |
+| `D` | mark the session as done, or remove the mark (see [Done sessions and the archive](#done-sessions-and-the-archive)) |
 | `G` | DevVM only: show the diff of the session branch (see [Review before fetch](#review-before-fetch)) |
 | `g` | DevVM only: copy the session branch into your repo |
 | `PgUp` or `u`, `PgDn` | scroll the pane up or down |
@@ -126,6 +136,60 @@ The popup shows:
 - The VM runs git; your machine only reads the text
 - The runner removes terminal escape sequences and characters that hide text before the text reaches the IDE; the popup shows how many characters it removed
 - A diff larger than 512 KiB is cut at a whole line, and the popup says so
+
+## Done sessions and the archive
+A done session is a session whose work is finished.
+roboport hides a done session in the "N more..." line, and later it can stop the session and keep a record.
+
+### Mark a session as done
+| Who | How |
+|---|---|
+| you | push the prefix key and `D`, or `D` in the sidebar, or `roboport done NAME` |
+| the agent | `roboport-agent done` in a DevVM, or `roboport done` on the host (see [Agent API](agent-api.md#tell-roboport-that-the-work-is-done)) |
+| roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM sessions](devvm.md#get-the-work-back)) |
+
+- The `D` key on a done session removes the mark; on a session that the agent marked, it confirms the mark
+- A mark of the agent is a hint only: it hides the session, but it never starts the archive timer
+- The mark ends when you type or paste into the session, or when you open a new tab or split
+- The mark ends when the agent starts to work, or waits for you again (a spinner in the title, progress, a bell, a notification or a hook)
+- Plain output does not end the mark, so a program that redraws a status line does not undo it
+- A session on screen, a working session and a waiting session stay in the sidebar, also when they are done
+- If the agent gives a recap with its mark, roboport shows a notification with the recap; select the session to see the recap in the footer
+
+### The archive
+After `archive_after` seconds (default 1 day, see [configuration](config.md)), roboport stops a session that you marked as done and keeps a record.
+The record has the name, the folder, the harness, the branch, the last screen and the Claude conversation id.
+
+roboport never archives:
+- a session with a mark of the agent only
+- a session that you look at, that works, or that waits for you
+- a session that has helper sessions, and a helper session
+- a DevVM session that has commits that are not fetched, or files that are not committed (the VM disk is deleted when the session stops)
+- a DevVM session that has no repo, because its files are only in the VM
+- a DevVM session when roboport cannot read the VM
+
+In these DevVM cases the sidebar shows ` !` after the name, and the footer shows the reason, for example `not archived: 3 commits not fetched`.
+Run `roboport fetch` to take the work; the fetch marks the session as done again, and the timer starts then.
+
+Stopping a session ends all its tabs and all programs in them, for example a dev server in a shell tab.
+
+Use the archive with the command line: `roboport archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-archive)).
+The IDE has no archive list.
+
+```mermaid
+flowchart TD
+    done["session marked as done"] --> who{"mark of you or of a fetch?"}
+    who -- "no, the agent" --> stay["hidden only, no archive"]
+    who -- yes --> time{"archive_after passed?"}
+    time -- no --> wait["wait"]
+    time -- yes --> busy{"on screen, busy, waiting, or has helpers?"}
+    busy -- yes --> wait
+    busy -- no --> vm{"DevVM session?"}
+    vm -- no --> save["write the record, stop the session"]
+    vm -- yes --> clean{"all commits fetched, no uncommitted files?"}
+    clean -- yes --> save
+    clean -- no --> warn["warning ! in the sidebar, ask again in 1 minute"]
+```
 
 ## Search the scrollback
 Push the prefix key and `/` to search the text of the active pane, with the scrollback.
@@ -167,6 +231,7 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 | `space` or `tab` | fold or unfold the helper sessions of the selected session |
 | `r` | rename the selected session |
 | `x` or `d` | kill the selected session (asks first) |
+| `D` | mark the selected session as done, or remove the mark |
 | `/` | find a session by name |
 
 A helper session that an agent starts with the [agent API](agent-api.md) shows under its parent session, with tree lines:
@@ -275,6 +340,7 @@ roboport also sends a desktop notification with `notify-send`, if `notifications
 
 - The notification text gives the reason, for example "asks a question" or "needs a permission decision"
 - roboport sends no notification for the session that you look at
+- When an agent marks its session as done and gives a recap, roboport sends a notification with the recap text; a mark with no recap sends none
 - You can click the notification to show its session in the IDE (see below)
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you

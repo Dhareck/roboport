@@ -228,6 +228,8 @@ pub struct Runner {
     pub keep_exited: bool,
     /// Allow OSC 52 clipboard writes from naked sessions
     pub clipboard_write: bool,
+    /// Seconds after which roboport stops a session that you marked as done, and keeps a record. 0: never
+    pub archive_after: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,6 +247,9 @@ pub struct Harness {
     /// Extra arguments that continue the last conversation in the folder; empty starts fresh
     #[serde(default)]
     pub continue_args: Vec<String>,
+    /// Extra arguments that continue one conversation; `{id}` is the conversation id. Empty: not possible
+    #[serde(default)]
+    pub resume_args: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -270,7 +275,7 @@ impl Default for Ui {
 
 impl Default for Runner {
     fn default() -> Self {
-        Self { shell: None, scrollback: 10_000, keep_exited: true, clipboard_write: true }
+        Self { shell: None, scrollback: 10_000, keep_exited: true, clipboard_write: true, archive_after: 86_400 }
     }
 }
 
@@ -285,6 +290,7 @@ impl Default for Config {
                 env: BTreeMap::new(),
                 claude_hooks: true,
                 continue_args: vec!["--continue".into()],
+                resume_args: vec!["--resume".into(), "{id}".into()],
             },
         );
         Self {
@@ -381,6 +387,8 @@ mod tests {
         assert_eq!(c.harness["claude"].continue_args, ["--continue"]);
         let c: Config = toml::from_str("[harness.qwen]\ncommand = [\"qwen\"]\n").unwrap();
         assert!(c.harness["qwen"].continue_args.is_empty());
+        assert!(c.harness["qwen"].resume_args.is_empty());
+        assert_eq!(Config::default().harness["claude"].resume_args, ["--resume", "{id}"]);
     }
 
     #[test]
@@ -399,6 +407,12 @@ mod tests {
         assert!(c.harness.contains_key("claude"));
         assert_eq!(c.harness["qwen"].env["FOO"], "1");
         assert!(c.harness["qwen"].prompt_arg);
+    }
+
+    #[test]
+    fn archive_after_is_one_day_by_default() {
+        assert_eq!(Config::default().runner.archive_after, 86_400);
+        assert_eq!(Config::parse("[runner]\narchive_after = 0").unwrap().runner.archive_after, 0);
     }
 
     #[test]

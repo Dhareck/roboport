@@ -22,12 +22,14 @@ theme = "terminal"
 scrollback = 10000
 keep_exited = true
 clipboard_write = true
+archive_after = 86400
 
 [harness.claude]
 command = ["claude"]
 prompt_arg = true
 claude_hooks = true
 continue_args = ["--continue"]
+resume_args = ["--resume", "{id}"]
 
 [devvm]
 base_image = "docker.io/library/alpine:3"
@@ -112,6 +114,7 @@ A color is one of these values:
 | `question` | Claude asks a question |
 | `attention` | Claude waits for a permission decision or a plan approval |
 | `ok`, `error` | a program that stopped with exit code 0, or with an error |
+| `done` | the icon of a session that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
 | `key` | key hints and buttons |
 | `message` | messages in the footer and the search prompt |
@@ -125,6 +128,7 @@ The IDE does not start if the theme name or a color is not valid, and shows the 
 | `scrollback` | `10000` | lines of history for each pane |
 | `keep_exited` | `true` | keep a pane open after its program stops, so you can read the output; shells always close |
 | `clipboard_write` | `true` | let programs in naked sessions copy text to your clipboard (OSC 52) |
+| `archive_after` | `86400` | seconds after which roboport stops a session that you marked as done, and keeps a record; `0` turns the archive off; see [Done sessions and the archive](ide.md#done-sessions-and-the-archive) |
 
 Programs in DevVM sessions can never write to your clipboard.
 
@@ -147,10 +151,13 @@ env = { AIDER_DARK_MODE = "1" }
 | `env` | `{}` | extra environment variables |
 | `claude_hooks` | `false` (`true` for `claude`) | add Claude Code hooks that tell roboport about questions, plans and permission prompts |
 | `continue_args` | `[]` (`["--continue"]` for `claude`) | arguments that continue the last conversation; roboport adds them when it restores a saved session |
+| `resume_args` | `[]` (`["--resume", "{id}"]` for `claude`) | arguments that continue one conversation; roboport puts the conversation id in place of `{id}`. roboport uses them when it knows the id, and uses `continue_args` when it does not |
 
 With `claude_hooks`, roboport starts the program as `claude --settings '<hooks>'`.
 The `--settings` flag applies to that one process only, so roboport does not change your Claude settings files.
 Each hook only writes a status code to the pane terminal, and makes no permission decision.
+Two of the hooks (`SessionStart` and `UserPromptSubmit`) also write the id of the conversation, so that roboport can restore the exact conversation of a session.
+A harness with no hooks has no id, so a restore uses `continue_args`.
 
 Use a harness with `roboport new -H aider`, or select the harness in the composer.
 

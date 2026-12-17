@@ -23,8 +23,10 @@ use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
-use crate::review::{self, ReviewState};
-use crate::saved::{Saved, SavedSession};
+use crate::archive::{self, Facts, Step};
+use crate::done::{self, DoneMark, Marked};
+use crate::review::{self, BranchState, ReviewState};
+use crate::saved::{self, Saved, SavedSession};
 
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
@@ -161,6 +163,12 @@ struct Session {
     /// Branch of a DevVM session in the host repo
     branch: Option<String>,
     review: ReviewState,
+    /// The session is finished; see `done.rs`
+    done: Option<DoneMark>,
+    /// An archive job runs for this session
+    archiving: bool,
+    /// No new archive job before this time
+    archive_next: Option<Instant>,
 }
 
 /// A request for more access that waits for the user
@@ -232,10 +240,31 @@ pub struct Runner {
     vm_label: String,
     /// The saved session list and the offer of the last runner
     saved: Saved,
+    /// Which session each connection shows. Lock order: after `state`
+    viewers: Mutex<HashMap<u64, SessionId>>,
 }
 
 /// argv, extra env, is a shell
 type Resolved = (Vec<String>, Vec<(String, String)>, bool);
+
+/// How a harness starts again
+enum Resume<'a> {
+    No,
+    /// The last conversation in the folder
+    Last,
+    Id(&'a str),
+}
+
+/// The `resume_args` of a harness with the id in place of `{id}`. The id is checked: it is an argument, never a shell word
+fn resume_id_args(template: &[String], id: &str) -> Result<Vec<String>> {
+    if template.is_empty() {
+        bail!("this harness cannot resume one conversation");
+    }
+    if !roboport_term::valid_session_id(id) {
+        bail!("not a conversation id");
+    }
+    Ok(template.iter().map(|a| a.replace("{id}", id)).collect())
+}
 
 /// Same for every start of the runner with the same runtime dir
 fn vm_label() -> String {
@@ -283,6 +312,7 @@ impl Runner {
             ides: AtomicU64::new(0),
             vm_label: vm_label(),
             saved: Saved::open(dir),
+            viewers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -360,19 +390,22 @@ impl Runner {
             CommandSpec::Shell => (vec![self.config.shell()], Vec::new(), true),
             CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
             CommandSpec::Argv(_) => bail!("empty command"),
-            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), false)?,
-            CommandSpec::Resume { name } => self.resolve_harness(name, None, true)?,
+            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), Resume::No)?,
+            CommandSpec::Resume { name } => self.resolve_harness(name, None, Resume::Last)?,
+            CommandSpec::ResumeId { name, id } => self.resolve_harness(name, None, Resume::Id(id))?,
         })
     }
 
-    fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: bool) -> Result<Resolved> {
+    fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: Resume) -> Result<Resolved> {
         let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
         let mut argv = h.command.clone();
         if h.claude_hooks {
             argv = crate::claude_hooks::wrap(argv);
         }
-        if resume {
-            argv.extend(h.continue_args.iter().cloned());
+        match resume {
+            Resume::No => {}
+            Resume::Last => argv.extend(h.continue_args.iter().cloned()),
+            Resume::Id(id) => argv.extend(resume_id_args(&h.resume_args, id)?),
         }
         if h.prompt_arg
             && let Some(p) = prompt.filter(|p| !p.trim().is_empty())
@@ -479,7 +512,7 @@ impl Runner {
 
     /// Program output into the pane emulator
     fn feed(&self, pane: &Arc<Pane>, bytes: &[u8]) {
-        let (events, changed, waiting, turn_ended) = {
+        let (events, changed, waiting, turn_ended, new_work) = {
             let mut p = pane.lock();
             let before = (p.term.status(), p.title().to_owned());
             let events = p.term.feed(bytes);
@@ -493,10 +526,15 @@ impl Runner {
             let after = (p.term.status(), p.title().to_owned());
             let became_waiting = after.0.is_waiting() && !before.0.is_waiting();
             let turn_ended = before.0 == AgentStatus::Working && after.0 != AgentStatus::Working;
-            (events, before != after, became_waiting.then_some(after.0), turn_ended)
+            // Only a change of the status counts: a program that redraws its screen changes nothing here
+            let new_work = (after.0 == AgentStatus::Working && before.0 != AgentStatus::Working) || became_waiting;
+            (events, before != after, became_waiting.then_some(after.0), turn_ended, new_work)
         };
         if turn_ended && let Some(s) = self.state().sessions.get_mut(&pane.session) {
             s.review.stale = true;
+        }
+        if new_work {
+            self.clear_done(pane.session);
         }
         pane.last_activity.store(now(), Ordering::Relaxed);
         if let Some(status) = waiting {
@@ -514,6 +552,7 @@ impl Runner {
                     self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
                 }
                 TermEvent::ClipboardStore(text) => self.emit(RunnerEvent::Clipboard { session: pane.session, text }),
+                TermEvent::Done => self.set_done(pane.session, DoneBy::Agent, None),
                 TermEvent::PtyWrite(_) => {}
             }
         }
@@ -666,8 +705,14 @@ impl Runner {
         let tip = repo::fetch_back(&vm, r).await?;
         // The VM branch can have a new commit since the bundle; ask the VM what is left
         self.set_stale(sid);
-        let _ = self.refresh_one(sid).await;
-        Ok(format!("{} in {}: {tip}", r.branch, r.host_root.display()))
+        let left = self.refresh_one(sid).await.ok().flatten();
+        let status = self.session_info(Profile::Owner, sid).map(|i| i.status);
+        let done = status.is_some_and(|s| review::fetch_marks_done(left, s));
+        if done {
+            self.set_done(sid, DoneBy::Fetch, None);
+        }
+        let note = if done { " (marked done)" } else { "" };
+        Ok(format!("{} in {}: {tip}{note}", r.branch, r.host_root.display()))
     }
 
     /// The VM is gone: the count is unknown from now on
@@ -675,6 +720,7 @@ impl Runner {
         if let Some(s) = self.state().sessions.get_mut(&sid) {
             s.review.vm_stopped = true;
             s.review.unfetched = None;
+            s.review.dirty = None;
         }
         self.emit(RunnerEvent::Session(sid));
     }
@@ -698,12 +744,13 @@ impl Runner {
     }
 
     /// Stores the result of a query. The count is unknown after an error
-    fn store_unfetched(&self, sid: SessionId, count: Option<u32>) {
+    fn store_unfetched(&self, sid: SessionId, count: Option<u32>, dirty: Option<u32>) {
         let changed = {
             let mut st = self.state();
             let Some(s) = st.sessions.get_mut(&sid) else { return };
-            let changed = s.review.unfetched != count;
+            let changed = s.review.unfetched != count || s.review.dirty != dirty;
             s.review.unfetched = count;
+            s.review.dirty = dirty;
             s.review.checked = Some(Instant::now());
             s.review.stale = false;
             s.review.in_flight = false;
@@ -741,31 +788,39 @@ impl Runner {
             Ok::<_, anyhow::Error>(review::build_review(&r.branch, &base, host_tip.as_deref(), &raw))
         }
         .await;
-        self.store_unfetched(sid, res.as_ref().ok().and_then(|r| r.unfetched));
+        self.store_unfetched(sid, res.as_ref().ok().and_then(|r| r.unfetched), res.as_ref().ok().map(|r| r.dirty));
         res
     }
 
     /// Fresh count of commits that are not in the host repo yet. Never the cached value.
-    /// Only `Ok(0)` means that nothing is lost; an error means unknown.
-    /// A later archive step must also look at `dirty`, which this call does not return
+    /// Only `Ok(0)` means that no commit is lost; an error means unknown.
+    /// Files that are not committed are not in the count: use `check_branch` for them
     pub async fn check_unfetched(&self, profile: Profile, sid: SessionId) -> Result<u32> {
+        Ok(self.check_branch(profile, sid).await?.unfetched)
+    }
+
+    /// Fresh state of the session branch in the VM: commits not fetched, and files not committed
+    pub async fn check_branch(&self, profile: Profile, sid: SessionId) -> Result<BranchState> {
         let vm = self.repo_vm(profile, sid)?;
         let r = vm.repo.as_ref().context("this session has no repo")?;
         let host_tip = repo::host_tip(r).await;
         let raw = tokio::time::timeout(review::QUERY_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), false))
             .await
             .context("the VM took too long")??;
-        Ok(roboport_devvm::repo::unfetched(&raw.meta, host_tip.as_deref()))
+        Ok(BranchState {
+            unfetched: roboport_devvm::repo::unfetched(&raw.meta, host_tip.as_deref()),
+            dirty: raw.meta.dirty,
+        })
     }
 
-    /// Updates the cached count of one session
-    async fn refresh_one(&self, sid: SessionId) -> Result<()> {
+    /// Updates the cached count of one session. None when another query runs for it
+    async fn refresh_one(&self, sid: SessionId) -> Result<Option<BranchState>> {
         if !self.claim_review(sid) {
-            return Ok(());
+            return Ok(None);
         }
-        let res = self.check_unfetched(Profile::Owner, sid).await;
-        self.store_unfetched(sid, res.as_ref().ok().copied());
-        res.map(|_| ())
+        let res = self.check_branch(Profile::Owner, sid).await;
+        self.store_unfetched(sid, res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
+        res.map(Some)
     }
 
     /// The daemon calls this every second. It starts at most one query, and only for a session that
@@ -853,6 +908,15 @@ impl Runner {
             parent: s.parent,
             unfetched: s.review.unfetched,
             branch: s.branch.clone(),
+            dirty: s.review.dirty,
+            archive_hold: archive::cached_hold(
+                &self.facts(st, s, false),
+                s.review.unfetched,
+                s.review.dirty,
+                s.review.vm_stopped,
+            ),
+            done: s.done.as_ref().map(|d| d.by),
+            done_recap: s.done.as_ref().and_then(|d| d.recap.clone()),
         }
     }
 
@@ -904,7 +968,9 @@ impl Runner {
             CommandSpec::Harness { name, prompt: Some(p) } if !p.trim().is_empty() => {
                 (Some(name.clone()), short_name(p))
             }
-            CommandSpec::Harness { name, .. } | CommandSpec::Resume { name } => (Some(name.clone()), name.clone()),
+            CommandSpec::Harness { name, .. } | CommandSpec::Resume { name } | CommandSpec::ResumeId { name, .. } => {
+                (Some(name.clone()), name.clone())
+            }
             CommandSpec::Shell => (None, "shell".into()),
             CommandSpec::Argv(argv) => (
                 None,
@@ -934,8 +1000,13 @@ impl Runner {
             }
             None => (None, None, 0),
         };
-        let restartable =
-            matches!(req.command, CommandSpec::Harness { .. } | CommandSpec::Resume { .. } | CommandSpec::Shell);
+        let restartable = matches!(
+            req.command,
+            CommandSpec::Harness { .. }
+                | CommandSpec::Resume { .. }
+                | CommandSpec::ResumeId { .. }
+                | CommandSpec::Shell
+        );
         let mut branch = None;
         let vm = if let Some(access) = access.as_ref().filter(|_| req.isolation == Isolation::DevVm) {
             let repo = project::git_root(&cwd).map(|root| RepoSetup {
@@ -991,6 +1062,9 @@ impl Runner {
                 restartable,
                 branch,
                 review: ReviewState::default(),
+                done: None,
+                archiving: false,
+                archive_next: None,
             },
         );
         drop(st);
@@ -1018,6 +1092,82 @@ impl Runner {
             self.remove_pane(p);
         }
         Ok(())
+    }
+
+    /// Marks a session as done, or removes the mark. `hint` is true when an agent in the session asks
+    pub fn mark_done(
+        &self,
+        profile: Profile,
+        id: SessionId,
+        done: bool,
+        hint: bool,
+        recap: Option<&str>,
+    ) -> Result<()> {
+        {
+            let st = self.state();
+            self.check_session(&st, profile, id)?;
+        }
+        if done {
+            self.set_done(id, if hint { DoneBy::Agent } else { DoneBy::User }, recap);
+        } else {
+            self.remove_done(id, hint);
+        }
+        Ok(())
+    }
+
+    /// Sets the mark. The runner checks the text, because a VM can send anything
+    pub(crate) fn set_done(&self, id: SessionId, by: DoneBy, recap: Option<&str>) {
+        let recap = done::clean_recap(recap);
+        let (name, notify) = {
+            let mut st = self.state();
+            let Some(s) = st.sessions.get_mut(&id) else { return };
+            let old = s.done.as_ref().and_then(|d| d.recap.clone());
+            let new = match done::mark(s.done.as_ref(), by, recap, now()) {
+                Marked::Ignored => return,
+                Marked::Set(m) | Marked::Updated(m) => m,
+            };
+            let notify = by == DoneBy::Agent && done::should_notify(old.as_deref(), new.recap.as_deref());
+            let text = new.recap.clone();
+            let changed = s.done.as_ref() != Some(&new);
+            s.done = Some(new);
+            if !changed {
+                return;
+            }
+            let name = notify.then(|| (self.info(&st, &st.sessions[&id]).name, text));
+            (name, notify)
+        };
+        if notify && let Some((name, Some(text))) = name {
+            self.notify_done(&name, &text);
+        }
+        self.emit(RunnerEvent::Session(id));
+        self.bump();
+    }
+
+    fn remove_done(&self, id: SessionId, hint: bool) {
+        let changed = match self.state().sessions.get_mut(&id) {
+            Some(s) if s.done.as_ref().is_some_and(|d| done::may_remove(d, hint)) => s.done.take().is_some(),
+            _ => false,
+        };
+        if changed {
+            self.emit(RunnerEvent::Session(id));
+            self.bump();
+        }
+    }
+
+    /// New work or new input ends the done state
+    fn clear_done(&self, id: SessionId) {
+        let changed = self.state().sessions.get_mut(&id).is_some_and(|s| s.done.take().is_some());
+        if changed {
+            self.emit(RunnerEvent::Session(id));
+        }
+    }
+
+    /// With no IDE open, the runner shows the recap of the agent; an IDE does it when one is open
+    fn notify_done(&self, name: &str, recap: &str) {
+        if !self.config.ui.notifications || self.ides.load(Ordering::Relaxed) > 0 {
+            return;
+        }
+        desktop_notify(&format!("roboport: {name}"), recap);
     }
 
     pub fn rename(&self, profile: Profile, id: SessionId, name: &str) -> Result<()> {
@@ -1057,6 +1207,7 @@ impl Runner {
         s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid, zoomed: None });
         s.active_tab = s.tabs.len() - 1;
         drop(st);
+        self.clear_done(sid);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
         Ok(())
@@ -1092,6 +1243,7 @@ impl Runner {
         // The new pane must be visible
         tab.zoomed = None;
         drop(st);
+        self.clear_done(sid);
         self.emit(RunnerEvent::Session(sid));
         self.bump();
         Ok(())
@@ -1186,6 +1338,10 @@ impl Runner {
 
     pub fn input(&self, profile: Profile, pane: PaneId, ev: InputEvent) -> Result<()> {
         let pane = self.pane_checked(profile, pane)?;
+        // Keys and pastes are new input; focus reports and the mouse wheel are not
+        if matches!(ev, InputEvent::Key(_) | InputEvent::Paste(_)) {
+            self.clear_done(pane.session);
+        }
         let changed = {
             let mut p = pane.lock();
             let before = p.term.status();
@@ -1301,21 +1457,38 @@ impl Runner {
 
     // ---- saved sessions ----
 
+    /// The conversation id that a hook reported, from the first pane that has one.
+    /// A DevVM session has no use for it: its disk is gone after a stop
+    fn conversation_id(&self, st: &State, s: &Session) -> Option<String> {
+        if s.isolation == Isolation::DevVm {
+            return None;
+        }
+        s.tabs
+            .iter()
+            .flat_map(|t| layout::panes(&t.layout))
+            .find_map(|id| st.panes.get(&id).and_then(|p| p.lock().term.claude_session().map(str::to_owned)))
+    }
+
     fn snapshot(&self) -> Vec<SavedSession> {
         let st = self.state();
         st.sessions
             .values()
             .filter(|s| s.parent.is_none() && (s.restartable || s.isolation == Isolation::DevVm))
-            .map(|s| SavedSession {
-                name: s.name.clone(),
-                named: s.named,
-                cwd: s.cwd.clone(),
-                harness: s.harness.clone(),
-                tabs: s.tabs.iter().map(|t| t.name.clone()).collect(),
-                devvm: s.isolation == Isolation::DevVm,
-                branch: s.branch.clone(),
-            })
+            .map(|s| self.saved_of(&st, s))
             .collect()
+    }
+
+    fn saved_of(&self, st: &State, s: &Session) -> SavedSession {
+        SavedSession {
+            name: s.name.clone(),
+            named: s.named,
+            cwd: s.cwd.clone(),
+            harness: s.harness.clone(),
+            tabs: s.tabs.iter().map(|t| t.name.clone()).collect(),
+            devvm: s.isolation == Isolation::DevVm,
+            branch: s.branch.clone(),
+            claude_session: self.conversation_id(st, s),
+        }
     }
 
     /// Writes the session list if it changed; the daemon calls this every second
@@ -1336,17 +1509,25 @@ impl Runner {
         if profile != Profile::Owner {
             bail!("only the owner can restore sessions");
         }
-        let failed = self.saved.restore(ids, |s| self.restore_one(s), || self.snapshot());
+        let failed = self.saved.restore(ids, |s| self.restore_one(s).map(|_| ()), || self.snapshot());
         if !failed.is_empty() {
             bail!("cannot restore {}", failed.join("; "));
         }
         Ok(())
     }
 
-    fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<()> {
-        let command = match &s.harness {
-            Some(name) => CommandSpec::Resume { name: name.clone() },
-            None => CommandSpec::Shell,
+    /// The harness has `resume_args`, so one conversation can start again
+    fn can_resume_id(&self, harness: &str) -> bool {
+        self.config.harness.get(harness).is_some_and(|h| !h.resume_args.is_empty())
+    }
+
+    fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<SessionId> {
+        let command = match (&s.harness, &s.claude_session) {
+            (Some(name), Some(id)) if self.can_resume_id(name) => {
+                CommandSpec::ResumeId { name: name.clone(), id: id.clone() }
+            }
+            (Some(name), _) => CommandSpec::Resume { name: name.clone() },
+            (None, _) => CommandSpec::Shell,
         };
         let sid = self.create_session(
             Profile::Owner,
@@ -1369,6 +1550,163 @@ impl Runner {
         session.active_tab = 0;
         drop(st);
         self.emit(RunnerEvent::Session(sid));
+        Ok(sid)
+    }
+
+    // ---- archive ----
+
+    /// The records hold names and folders of naked sessions, so only the owner can use them
+    fn owner_only(profile: Profile, what: &str) -> Result<()> {
+        if profile != Profile::Owner {
+            bail!("only the owner can {what} archived sessions");
+        }
+        Ok(())
+    }
+
+    pub fn archive_list(&self, profile: Profile) -> Result<Vec<ArchiveInfo>> {
+        Self::owner_only(profile, "list")?;
+        Ok(self.saved.archive_list(&self.config, false))
+    }
+
+    pub fn archive_show(&self, profile: Profile, id: u64) -> Result<ArchiveInfo> {
+        Self::owner_only(profile, "show")?;
+        let rec = self.saved.archive_get(id).with_context(|| format!("no archive record {id}"))?;
+        Ok(rec.info(&self.config, true))
+    }
+
+    /// Starts the session of a record again. A DevVM record cannot start: its disk is gone
+    pub fn archive_restore(self: &Arc<Self>, profile: Profile, id: u64) -> Result<SessionId> {
+        Self::owner_only(profile, "restore")?;
+        self.saved.restore_archive(
+            id,
+            |rec| {
+                if rec.session.devvm {
+                    match &rec.session.branch {
+                        Some(b) => {
+                            bail!("lost (DevVM): the VM disk is deleted; the branch {b} in your repo has the commits")
+                        }
+                        None => bail!("lost (DevVM): the VM disk is deleted and the session had no branch"),
+                    }
+                }
+                self.restore_one(&rec.session)
+            },
+            || self.snapshot(),
+        )
+    }
+
+    pub fn archive_remove(&self, profile: Profile, id: u64) -> Result<Vec<ArchiveInfo>> {
+        Self::owner_only(profile, "remove")?;
+        if !self.saved.remove_archive(id) {
+            bail!("no archive record {id}");
+        }
+        Ok(self.saved.archive_list(&self.config, false))
+    }
+
+    /// Keeps a record of the session, then stops it. This does not check any rule: the caller must
+    /// have checked that the session is done and that nothing is lost. A failed write stops nothing
+    pub(crate) fn archive_now(&self, sid: SessionId) -> Result<u64> {
+        let (saved, recap) = {
+            let st = self.state();
+            let s = st.sessions.get(&sid).context("no such session")?;
+            (self.saved_of(&st, s), s.done.as_ref().and_then(|d| d.recap.clone()))
+        };
+        let screen = saved::trim_screen(self.capture(Profile::Owner, sid).unwrap_or_default());
+        let id = self.saved.add_archive(saved, recap, screen, now()).context("cannot write the archive record")?;
+        if let Err(e) = self.kill_session(Profile::Owner, sid, false) {
+            self.saved.remove_archive(id);
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    // ---- archive timer ----
+
+    /// What the archive rules need to know about a session. `attached` is read only when asked
+    fn facts(&self, st: &State, s: &Session, with_attached: bool) -> Facts {
+        let attached =
+            with_attached && self.viewers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|v| *v == s.id);
+        let mut status = AgentStatus::Idle;
+        let mut any = false;
+        for id in s.tabs.iter().flat_map(|t| layout::panes(&t.layout)) {
+            if let Some(pane) = st.panes.get(&id) {
+                let ps = pane.lock().term.status();
+                status = if any { status.max(ps) } else { ps };
+                any = true;
+            }
+        }
+        Facts {
+            confirmed_done_at: s.done.as_ref().filter(|d| d.by.confirmed()).map(|d| d.at),
+            attached,
+            status,
+            helpers: st.sessions.values().filter(|c| c.parent == Some(s.id)).count(),
+            is_helper: s.parent.is_some(),
+            devvm: s.isolation == Isolation::DevVm,
+            has_repo: s.vm.as_ref().is_some_and(|v| v.repo.is_some()),
+        }
+    }
+
+    fn step_now(&self, sid: SessionId) -> Step {
+        let st = self.state();
+        match st.sessions.get(&sid) {
+            Some(s) => archive::decide(&self.facts(&st, s, true), now(), self.config.runner.archive_after),
+            None => Step::Wait,
+        }
+    }
+
+    /// The daemon calls this every second. It starts at most one archive job, and a session that was not
+    /// safe is asked again after a minute only
+    pub fn archive_tick(self: &Arc<Self>) {
+        let after = self.config.runner.archive_after;
+        if after == 0 {
+            return;
+        }
+        let due = {
+            let mut st = self.state();
+            let t = Instant::now();
+            let found = st.sessions.values().find_map(|s| {
+                if s.archiving || s.archive_next.is_some_and(|n| n > t) {
+                    return None;
+                }
+                match archive::decide(&self.facts(&st, s, true), now(), after) {
+                    Step::Wait => None,
+                    step => Some((s.id, step)),
+                }
+            });
+            if let Some((sid, _)) = found {
+                st.sessions.get_mut(&sid).unwrap().archiving = true;
+            }
+            found
+        };
+        if let Some((sid, step)) = due {
+            let r = Arc::clone(self);
+            tokio::spawn(async move {
+                let res = r.archive_job(sid, step).await;
+                if let Err(e) = &res {
+                    tracing::info!(session = sid, "not archived: {e}");
+                }
+                if let Some(s) = r.state().sessions.get_mut(&sid) {
+                    s.archiving = false;
+                    s.archive_next = res.is_err().then(|| Instant::now() + archive::RETRY_AFTER);
+                }
+            });
+        }
+    }
+
+    async fn archive_job(self: &Arc<Self>, sid: SessionId, step: Step) -> Result<()> {
+        if step == Step::CheckBranch {
+            let res = self.check_branch(Profile::Owner, sid).await;
+            let (u, d) = (res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
+            // The warning in the sidebar comes from these numbers
+            self.store_unfetched(sid, u, d);
+            archive::judge(res.ok()).map_err(anyhow::Error::msg)?;
+        }
+        // Nothing may have changed while the VM answered
+        if self.step_now(sid) == Step::Wait {
+            bail!("the session changed");
+        }
+        let r = Arc::clone(self);
+        let id = tokio::task::spawn_blocking(move || r.archive_now(sid)).await??;
+        tracing::info!(session = sid, record = id, "archived a done session");
         Ok(())
     }
 
@@ -1435,6 +1773,11 @@ impl Runner {
                     Ok(()) => AgentReply::Ok(AgentOk::Killed),
                     Err(e) => AgentReply::Error(format!("{e:#}")),
                 }
+            }
+            AgentRequest::Done { recap } => {
+                drop(st);
+                self.set_done(sid, DoneBy::Agent, recap.as_deref());
+                AgentReply::Ok(AgentOk::Done)
             }
             AgentRequest::CreateSession(c) => {
                 drop(st);
@@ -1568,8 +1911,14 @@ impl Runner {
         s.size_owner = Some(view.conn);
         s.viewport = view.viewport;
         drop(st);
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).insert(view.conn, view.session);
         self.bump();
         Ok(())
+    }
+
+    /// A connection no longer shows a session
+    pub fn detach(&self, conn: u64) {
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     }
 
     /// Changed lines of the visible panes. None when the session is gone
@@ -1646,6 +1995,10 @@ impl Runner {
 }
 
 fn desktop_notify(title: &str, body: &str) {
+    // A test must never show a notification on the desktop of the developer
+    if cfg!(test) {
+        return;
+    }
     let _ = std::process::Command::new("notify-send")
         .args(["-a", "roboport", title, body])
         .stdin(std::process::Stdio::null())

@@ -321,10 +321,58 @@ impl App {
 
     // ---- sidebar ----
 
+    /// A session that rests goes into the "N more..." line: at once when it is done, else after a wait
     fn quiet(&self, s: &SessionInfo) -> bool {
         Some(s.id) != self.attached
             && matches!(s.status, AgentStatus::Idle | AgentStatus::Exited)
-            && now().saturating_sub(s.last_activity) > self.config.ui.collapse_idle_after
+            && (s.done.is_some() || now().saturating_sub(s.last_activity) > self.config.ui.collapse_idle_after)
+    }
+
+    /// Text for the footer when the sidebar row of a session is selected: why roboport would not archive it, or the recap of the agent
+    pub fn selected_note(&self) -> Option<String> {
+        if self.focus != Focus::Sidebar {
+            return None;
+        }
+        let Some(Item::Session(id)) = self.items().get(self.selected).cloned() else { return None };
+        let s = self.sessions.get(&id)?;
+        if let Some(why) = &s.archive_hold {
+            return Some(format!("not archived: {why}"));
+        }
+        s.done_recap.as_ref().filter(|_| s.done.is_some()).map(|r| format!("done: {r}"))
+    }
+
+    /// Marks the session as done, or removes the mark of the user or of roboport.
+    /// A mark of the agent is only a hint, so the key confirms it
+    fn toggle_done(&mut self, id: SessionId) {
+        let Some(s) = self.sessions.get(&id) else { return };
+        let remove = matches!(s.done, Some(DoneBy::User | DoneBy::Fetch));
+        self.send(ClientMsg::MarkDone { session: id, done: !remove, hint: false, recap: None });
+        self.say(if remove { "done mark removed" } else { "marked done" });
+    }
+
+    /// Title and text of the notification for a new recap of an agent; None when there is nothing new
+    pub fn done_notice(&self, id: SessionId, old: Option<&SessionInfo>) -> Option<(String, String)> {
+        let s = self.sessions.get(&id)?;
+        let new = s.done_recap.as_deref().filter(|_| s.done == Some(DoneBy::Agent))?;
+        if old.and_then(|o| o.done_recap.as_deref()) == Some(new) {
+            return None;
+        }
+        Some((format!("roboport: {}", s.name), new.to_owned()))
+    }
+
+    fn notify_done(&mut self, id: SessionId, old: Option<&SessionInfo>) {
+        if !self.config.ui.notifications {
+            return;
+        }
+        let Some((title, body)) = self.done_notice(id, old) else { return };
+        self.say(format!("{title}: {body}"));
+        let clicks = self.clicks.clone();
+        // A test must never show a notification on the desktop of the developer
+        if !cfg!(test) {
+            roboport_core::notify::send_clickable(&title, &body, move || {
+                let _ = clicks.send(id);
+            });
+        }
     }
 
     pub fn items(&self) -> Vec<Item> {
@@ -498,6 +546,9 @@ impl App {
                 if became_waiting && (Some(id) != self.attached || !self.term_focused) {
                     self.notify(id);
                 }
+                if Some(id) != self.attached || !self.term_focused {
+                    self.notify_done(id, old.as_ref());
+                }
                 if self.pending_attach == Some(id) {
                     self.pending_attach = None;
                     self.attach(id);
@@ -554,7 +605,7 @@ impl App {
                 (None, false) if self.mode == Mode::Ide => self.overlay = Some(Overlay::Saved(list)),
                 _ => {}
             },
-            ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) => {}
+            ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) | ServerMsg::Archive(_) => {}
         }
     }
 
@@ -595,9 +646,11 @@ impl App {
         let title = format!("roboport: {}", s.name);
         self.say(format!("{} {reason}", s.name));
         let clicks = self.clicks.clone();
-        roboport_core::notify::send_clickable(&title, &body, move || {
-            let _ = clicks.send(id);
-        });
+        if !cfg!(test) {
+            roboport_core::notify::send_clickable(&title, &body, move || {
+                let _ = clicks.send(id);
+            });
+        }
     }
 
     /// The user clicked a notification, show its session
@@ -811,6 +864,11 @@ impl App {
                     self.overlay = Some(Overlay::ConfirmKill(*id));
                 }
             }
+            CK::Char('D') => {
+                if let Some(Item::Session(id)) = self.items().get(self.selected).cloned() {
+                    self.toggle_done(id);
+                }
+            }
             CK::Char('r') => {
                 if let Some(Item::Session(id)) = self.items().get(self.selected)
                     && let Some(s) = self.sessions.get(id)
@@ -900,6 +958,7 @@ impl App {
             ("f", "find session"),
             ("r", "rename session"),
             ("X", "kill session"),
+            ("D", "mark session done, or undo"),
             ("G", "review DevVM branch (diff), then fetch"),
             ("g", "fetch DevVM branch into your repo"),
             ("PgUp/PgDn", "scroll"),
@@ -987,6 +1046,11 @@ impl App {
             CK::Char('X') => {
                 if let Some(id) = sid {
                     self.overlay = Some(Overlay::ConfirmKill(id));
+                }
+            }
+            CK::Char('D') => {
+                if let Some(id) = sid {
+                    self.toggle_done(id);
                 }
             }
             CK::Char('h') => return self.focus_dir(Direction::Left),
@@ -2258,6 +2322,175 @@ mod tests {
         let mut small = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6)).unwrap();
         app.term_size = Size::new(20, 6);
         small.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    }
+
+    fn mk_done(id: u64, parent: Option<u64>, status: AgentStatus, done: Option<DoneBy>) -> SessionInfo {
+        SessionInfo {
+            id,
+            name: format!("s{id}"),
+            project: Some("p".into()),
+            status,
+            parent,
+            last_activity: now(),
+            done,
+            ..Default::default()
+        }
+    }
+
+    fn done_app(list: Vec<SessionInfo>) -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut cfg = Config::default();
+        cfg.ui.notifications = false;
+        let mut app = App::new(Mode::Ide, cfg, "/".into(), tx).unwrap();
+        app.term_size = Size::new(100, 30);
+        for s in list {
+            app.sessions.insert(s.id, s);
+        }
+        (app, rx)
+    }
+
+    fn shown(app: &App) -> Vec<String> {
+        app.items()
+            .into_iter()
+            .filter_map(|it| match it {
+                Item::Session(id) => Some(format!("s{id}")),
+                Item::More { count, .. } => Some(format!("more{count}")),
+                Item::Project(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_done_session_collapses_at_once() {
+        let (app, _rx) = done_app(vec![
+            mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
+            mk_done(2, None, AgentStatus::Idle, None),
+            mk_done(3, None, AgentStatus::Exited, Some(DoneBy::Agent)),
+        ]);
+        // The idle session that is not done stays: its last activity is new
+        assert_eq!(shown(&app), ["s2", "more2"]);
+    }
+
+    #[test]
+    fn a_done_session_stays_visible_when_it_is_attached_waits_or_has_a_busy_helper() {
+        let (mut app, _rx) = done_app(vec![
+            mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
+            mk_done(2, None, AgentStatus::Question, Some(DoneBy::User)),
+            mk_done(3, None, AgentStatus::Idle, Some(DoneBy::User)),
+            mk_done(4, Some(3), AgentStatus::Working, None),
+        ]);
+        assert_eq!(shown(&app), ["s2", "s3", "s4", "more1"]);
+        app.attached = Some(1);
+        assert_eq!(shown(&app), ["s1", "s2", "s3", "s4"]);
+    }
+
+    #[test]
+    fn the_done_key_marks_confirms_and_removes() {
+        let (mut app, mut rx) = done_app(vec![
+            mk_done(1, None, AgentStatus::Working, None),
+            mk_done(2, None, AgentStatus::Working, Some(DoneBy::Agent)),
+            mk_done(3, None, AgentStatus::Working, Some(DoneBy::User)),
+            mk_done(4, None, AgentStatus::Working, Some(DoneBy::Fetch)),
+        ]);
+        app.focus = Focus::Sidebar;
+        let expect = |id: u64, done: bool, app: &mut App, rx: &mut _| {
+            let idx = app.items().iter().position(|it| *it == Item::Session(id)).unwrap();
+            app.selected = idx;
+            app.on_event(key(CK::Char('D')));
+            let msg = ClientMsg::MarkDone { session: id, done, hint: false, recap: None };
+            assert_eq!(sent(rx), [msg], "session {id}");
+        };
+        expect(1, true, &mut app, &mut rx);
+        // The key turns a hint of the agent into a mark of the user
+        expect(2, true, &mut app, &mut rx);
+        expect(3, false, &mut app, &mut rx);
+        expect(4, false, &mut app, &mut rx);
+    }
+
+    #[test]
+    fn the_prefix_menu_has_the_done_key() {
+        let (app, _rx) = done_app(vec![]);
+        assert!(app.prefix_menu().iter().any(|(k, _)| *k == "D"));
+    }
+
+    #[test]
+    fn the_prefix_done_key_acts_on_the_session_on_screen() {
+        let (mut app, mut rx) = done_app(vec![mk_done(5, None, AgentStatus::Idle, None)]);
+        app.attached = Some(5);
+        app.prefix_pending = true;
+        app.on_event(key(CK::Char('D')));
+        assert_eq!(sent(&mut rx), [ClientMsg::MarkDone { session: 5, done: true, hint: false, recap: None }]);
+    }
+
+    #[test]
+    fn a_new_recap_of_an_agent_gives_one_notice() {
+        let (mut app, _rx) = done_app(vec![]);
+        let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::Agent));
+        s.done_recap = Some("tests pass".into());
+        app.sessions.insert(1, s.clone());
+        assert_eq!(app.done_notice(1, None), Some(("roboport: s1".into(), "tests pass".into())));
+        // The same text again: no second notice
+        assert_eq!(app.done_notice(1, Some(&s)), None);
+        // A mark of the user has no notice, and a mark with no recap has none
+        s.done = Some(DoneBy::User);
+        app.sessions.insert(1, s.clone());
+        assert_eq!(app.done_notice(1, None), None);
+        s.done = Some(DoneBy::Agent);
+        s.done_recap = None;
+        app.sessions.insert(1, s);
+        assert_eq!(app.done_notice(1, None), None);
+    }
+
+    #[test]
+    fn the_footer_note_shows_the_recap_of_the_selected_row() {
+        let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::Agent));
+        s.done_recap = Some("tests pass".into());
+        let (mut app, _rx) = done_app(vec![s]);
+        app.attached = Some(1);
+        app.focus = Focus::Sidebar;
+        app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+        assert_eq!(app.selected_note().as_deref(), Some("done: tests pass"));
+        app.focus = Focus::Panes;
+        assert_eq!(app.selected_note(), None);
+    }
+
+    #[test]
+    fn a_warning_mark_and_note_show_for_a_done_session_that_would_not_be_archived() {
+        let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User));
+        s.archive_hold = Some("3 commits not fetched".into());
+        s.done_recap = Some("tests pass".into());
+        let (mut app, _rx) = done_app(vec![s, mk_done(2, None, AgentStatus::Idle, Some(DoneBy::User))]);
+        app.expanded.insert("p".into());
+        app.focus = Focus::Sidebar;
+        app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+        // The warning wins over the recap
+        assert_eq!(app.selected_note().as_deref(), Some("not archived: 3 commits not fetched"));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> =
+            (0..30).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+        let row = |name: &str| rows.iter().find(|r| r.contains(name)).cloned().unwrap_or_default();
+        assert!(row("s1").contains("s1 !"), "{rows:?}");
+        assert!(!row("s2").contains('!'), "{rows:?}");
+    }
+
+    #[test]
+    fn the_done_icon_shows_only_for_an_idle_done_session() {
+        let mut working = mk_done(2, None, AgentStatus::Working, Some(DoneBy::User));
+        working.name = "busy".into();
+        let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)), working]);
+        // Both stay on screen, so the icons are on screen
+        app.attached = Some(1);
+        app.expanded.insert("p".into());
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> =
+            (0..30).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+        let row = |name: &str| rows.iter().find(|r| r.contains(name)).cloned().unwrap_or_default();
+        assert!(row("s1").contains('◉'), "{rows:?}");
+        assert!(!row("busy").contains('◉'), "{rows:?}");
     }
 
     fn saved(name: &str, devvm: bool) -> SavedInfo {

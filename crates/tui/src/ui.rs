@@ -43,7 +43,8 @@ fn modifier(f: u16) -> Modifier {
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
+/// `done`: the session is marked done; the icon shows only while the agent is idle
+fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>, done: bool) -> Span<'static> {
     match s {
         AgentStatus::Working => {
             let i = (app.started.elapsed().as_millis() / 80) as usize % SPINNER.len();
@@ -55,6 +56,7 @@ fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>) -> Span<'static> {
         AgentStatus::Permission => Span::styled("●", Style::new().fg(th().attention)),
         AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(th().error)),
         AgentStatus::Exited => Span::styled("✓", Style::new().fg(th().ok)),
+        AgentStatus::Idle if done => Span::styled("◉", Style::new().fg(th().done)),
         AgentStatus::Idle => Span::styled("○", Style::new().fg(th().dim)),
     }
 }
@@ -332,7 +334,10 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 let folded =
                     if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
                 let lead = branch.width() as u16;
-                let name_w = area.width.saturating_sub(4 + lead + (vm.len() + folded.len()) as u16) as usize;
+                // A warning mark shows when roboport would not archive this done session
+                let warn = if s.archive_hold.is_some() { " !" } else { "" };
+                let name_w =
+                    area.width.saturating_sub(4 + lead + (vm.len() + folded.len() + warn.len()) as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
                 // A bar at the left edge marks the session on screen
                 let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
@@ -342,8 +347,9 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     Span::styled(name, style),
                     Span::styled(vm.to_string(), Style::new().fg(th().dim)),
                     Span::styled(folded, Style::new().fg(th().dim)),
+                    Span::styled(warn, Style::new().fg(th().attention).add_modifier(Modifier::BOLD)),
                     Span::raw(" "),
-                    status_glyph(app, s.status, exit),
+                    status_glyph(app, s.status, exit, s.done.is_some()),
                 ])
             }
             Item::More { count, .. } => Line::from(vec![
@@ -409,7 +415,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             Style::new().fg(th().dim)
         };
-        let mut glyph = status_glyph(app, status, exit);
+        let mut glyph = status_glyph(app, status, exit, false);
         if i == active {
             glyph.style = glyph.style.bg(th().accent);
         }
@@ -748,6 +754,10 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let hint = app.hover.and_then(hint);
     let line = match &app.message {
         Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().message))),
+        None if hint.is_none() && app.selected_note().is_some() => Line::from(Span::styled(
+            format!(" {}", truncate(&app.selected_note().unwrap_or_default(), w)),
+            Style::new().fg(th().dim),
+        )),
         None if hint.is_some() => {
             Line::from(Span::styled(format!(" {}", truncate(hint.unwrap_or_default(), w)), Style::new().fg(th().dim)))
         }
@@ -793,7 +803,7 @@ fn draw_help(f: &mut Frame, app: &mut App, full: Rect) {
         ("alt+h/j/k/l", "focus pane (left of the first pane: sidebar)"),
         ("alt+n / alt+p", "next / previous session"),
         ("alt+1..9", "select tab"),
-        ("sidebar", "j/k move, enter open, r rename, x kill, c new, / find"),
+        ("sidebar", "j/k move, enter open, r rename, x kill, D done, c new, / find"),
         ("mouse", "click, drag lines and sidebar edge, right-click a session"),
     ] {
         lines.push(Line::from(format!("  {k:<14} {l}")));
@@ -990,7 +1000,8 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
         let y = inner.y + 1 + (i - skip) as u16;
         new_hits.push((Rect::new(inner.x, y, inner.width, 1), Hit::PickerRow(i)));
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
-        let mut spans = vec![status_glyph(app, s.status, exit), Span::raw(" "), Span::raw(overlay::label(s))];
+        let mut spans =
+            vec![status_glyph(app, s.status, exit, s.done.is_some()), Span::raw(" "), Span::raw(overlay::label(s))];
         if let Some(parent) = s.parent.and_then(|p| app.sessions.get(&p)) {
             spans.push(Span::styled(format!("  in {}", parent.name), Style::new().fg(th().dim)));
         }

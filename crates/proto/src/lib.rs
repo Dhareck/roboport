@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 pub type SessionId = u64;
 pub type TabId = u64;
@@ -62,6 +62,8 @@ pub enum CommandSpec {
     Argv(Vec<String>),
     /// A harness preset that continues its last conversation in the folder, without a prompt
     Resume { name: String },
+    /// A harness preset that continues one conversation by its id. The runner checks the id
+    ResumeId { name: String, id: String },
 }
 
 /// A session that a runner saved before it stopped
@@ -89,6 +91,42 @@ impl SavedInfo {
             (false, true, _) => "resumes".into(),
             (false, false, Some(_)) => "fresh start".into(),
             (false, false, None) => "shell".into(),
+        }
+    }
+}
+
+/// A session that roboport stopped after it was done, and kept a record of
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveInfo {
+    pub id: u64,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub harness: Option<String>,
+    pub devvm: bool,
+    pub branch: Option<String>,
+    /// Unix seconds
+    pub archived_at: u64,
+    /// The record has a conversation id, and the harness can resume it
+    pub conversation: bool,
+    /// The harness continues the last conversation in the folder
+    pub resumes: bool,
+    pub done_recap: Option<String>,
+    /// Text rows of the last screen. Empty in a list; the answer to `ShowArchive` has them
+    pub last_screen: Vec<String>,
+}
+
+impl ArchiveInfo {
+    /// What a restore does with the session
+    pub fn mark(&self) -> String {
+        match (self.devvm, self.conversation, self.resumes, &self.harness) {
+            (true, ..) => match &self.branch {
+                Some(b) => format!("lost (DevVM), branch {b}"),
+                None => "lost (DevVM)".into(),
+            },
+            (false, true, ..) => "resumes conversation".into(),
+            (false, false, true, _) => "resumes last in folder".into(),
+            (false, false, false, Some(_)) => "fresh start".into(),
+            (false, false, false, None) => "shell".into(),
         }
     }
 }
@@ -218,6 +256,25 @@ pub struct Review {
     pub rewritten: bool,
 }
 
+/// Who marked a session as done. A mark of the agent is a hint only
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DoneBy {
+    User,
+    /// roboport, after a fetch that left nothing behind
+    Fetch,
+    Agent,
+}
+
+impl DoneBy {
+    /// Only a mark that the user or roboport made can start the archive timer
+    pub fn confirmed(self) -> bool {
+        self != Self::Agent
+    }
+}
+
+/// Longest recap text that the runner keeps
+pub const MAX_RECAP: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SessionInfo {
     pub id: SessionId,
@@ -241,6 +298,14 @@ pub struct SessionInfo {
     pub unfetched: Option<u32>,
     /// Branch of a DevVM session in the host repo; None without a repo
     pub branch: Option<String>,
+    /// The session is done: it goes into the "N more..." line at once
+    pub done: Option<DoneBy>,
+    /// Text that the agent gave with its done mark
+    pub done_recap: Option<String>,
+    /// DevVM with a repo: files in the VM with changes that are not committed. None means unknown (never 0)
+    pub dirty: Option<u32>,
+    /// A session that is done and would not be archived, with the reason (for the sidebar)
+    pub archive_hold: Option<String>,
 }
 
 impl SessionInfo {
@@ -365,6 +430,22 @@ pub enum ClientMsg {
     DismissSaved,
     /// Diff stat and diff of a DevVM session branch against its base, read from the VM
     Review(SessionId),
+    /// Mark a session as done, or remove the mark. `hint` is true when an agent in the session asks:
+    /// the mark is then only a hint. `recap` is the text of the agent
+    MarkDone {
+        session: SessionId,
+        done: bool,
+        hint: bool,
+        recap: Option<String>,
+    },
+    /// The archive records, without the last screens; owner profile only
+    ListArchive,
+    /// One archive record with its last screen
+    ShowArchive(u64),
+    /// Start an archived session again; the answer is `Created`
+    RestoreArchive(u64),
+    /// Forget an archive record
+    RemoveArchive(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -405,6 +486,54 @@ pub enum ServerMsg {
     Saved(Vec<SavedInfo>),
     /// Answer to Review
     Reviewed(Review),
+    /// Answer to ListArchive, ShowArchive and RemoveArchive
+    Archive(Vec<ArchiveInfo>),
+}
+
+#[cfg(test)]
+mod done_tests {
+    use super::*;
+
+    #[test]
+    fn archive_marks() {
+        let mut a = ArchiveInfo {
+            id: 1,
+            name: "a".into(),
+            cwd: "/".into(),
+            harness: Some("claude".into()),
+            devvm: false,
+            branch: None,
+            archived_at: 0,
+            conversation: true,
+            resumes: true,
+            done_recap: None,
+            last_screen: vec![],
+        };
+        assert_eq!(a.mark(), "resumes conversation");
+        a.conversation = false;
+        assert_eq!(a.mark(), "resumes last in folder");
+        a.resumes = false;
+        assert_eq!(a.mark(), "fresh start");
+        a.harness = None;
+        assert_eq!(a.mark(), "shell");
+        a.devvm = true;
+        a.branch = Some("roboport/x-1-ab".into());
+        assert_eq!(a.mark(), "lost (DevVM), branch roboport/x-1-ab");
+    }
+
+    #[test]
+    fn only_user_and_fetch_marks_are_confirmed() {
+        assert!(DoneBy::User.confirmed() && DoneBy::Fetch.confirmed());
+        assert!(!DoneBy::Agent.confirmed());
+    }
+
+    #[test]
+    fn mark_done_round_trip() {
+        let m = ClientMsg::MarkDone { session: 3, done: true, hint: true, recap: Some("ok".into()) };
+        let mut dec = FrameDecoder::new();
+        dec.push(&encode(&m));
+        assert_eq!(dec.next_msg::<ClientMsg>().unwrap(), Some(m));
+    }
 }
 
 #[cfg(test)]
