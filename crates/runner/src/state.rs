@@ -1450,11 +1450,17 @@ impl Runner {
         let owner = s.size_owner == Some(view.conn);
         let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);
         let mut out = Vec::new();
+        // Old search matches need a later frame
+        let mut retry = false;
         for (id, rect) in layout::visible_rects(&tab.layout, tab.zoomed, area) {
             let Some(pane) = st.panes.get(&id) else {
                 continue;
             };
             let mut p = pane.lock();
+            if p.term.search_tick() {
+                p.generation += 1;
+            }
+            retry |= p.term.search_pending();
             let want = Size::new(rect.w, rect.h);
             if owner && rect.w >= 2 && rect.h >= 1 && p.term.vt().size() != want {
                 p.term.resize(want);
@@ -1502,6 +1508,9 @@ impl Runner {
         let visible: Vec<PaneId> =
             layout::visible_rects(&tab.layout, tab.zoomed, area).into_iter().map(|(id, _)| id).collect();
         view.seen.retain(|id, _| visible.contains(id));
+        if retry {
+            self.bump();
+        }
         Some(out)
     }
 }

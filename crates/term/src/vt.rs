@@ -1,6 +1,7 @@
 //! Terminal emulator backends behind one trait
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener};
@@ -47,6 +48,11 @@ pub trait Vt: Send {
     fn search_step(&mut self, forward: bool);
     fn search_end(&mut self);
     fn search_info(&self) -> Option<SearchInfo>;
+    /// Find the matches again, if output changed the grid and enough time has passed.
+    /// Returns true if the matches changed
+    fn search_tick(&mut self) -> bool;
+    /// The matches are older than the grid
+    fn search_pending(&self) -> bool;
 }
 
 #[derive(Clone, Copy)]
@@ -82,6 +88,7 @@ pub struct AlacrittyVt {
     events: Listener,
     outer: OuterColors,
     search: Option<Search>,
+    refresh: Refresh,
 }
 
 pub struct VtOptions {
@@ -89,6 +96,27 @@ pub struct VtOptions {
     /// Allow OSC 52 clipboard writes. Reads are never allowed
     pub clipboard_write: bool,
 }
+
+/// When the matches are due for a new search
+///
+/// A search over a large scrollback is slow, so output only marks the matches as old.
+/// The next search waits for a few times the cost of the last one.
+struct Refresh {
+    /// Lines that the grid scrolled since the last search
+    pending_shift: i32,
+    stale: bool,
+    cost: Duration,
+    done: Instant,
+}
+
+impl Default for Refresh {
+    fn default() -> Self {
+        Self { pending_shift: 0, stale: false, cost: Duration::ZERO, done: Instant::now() }
+    }
+}
+
+/// Wait this many times the cost of a search before the next one
+const REFRESH_WAIT: u32 = 4;
 
 impl AlacrittyVt {
     /// One row of the current view, with the scrollback offset
@@ -112,15 +140,18 @@ impl AlacrittyVt {
             events,
             outer: OuterColors::default(),
             search: None,
+            refresh: Refresh::default(),
         }
     }
 
     /// Find the matches again after the grid changed; the current match stays near its line
     fn refresh_search(&mut self, shift: i32) {
         let Some(s) = &mut self.search else { return };
+        let start = Instant::now();
         let old = s.current.map(|i| s.matches[i].line() - shift);
         s.set_matches(search::find(self.term.grid(), &s.query));
         s.current = old.and_then(|l| s.nearest(l));
+        self.refresh = Refresh { pending_shift: 0, stale: false, cost: start.elapsed(), done: Instant::now() };
     }
 
     /// Scroll so that the current match shows; a match in view stays where it is
@@ -238,8 +269,8 @@ impl Vt for AlacrittyVt {
         let hist = self.term.grid().history_size() as i32;
         self.parser.advance(&mut self.term, bytes);
         if self.search.is_some() {
-            let grown = self.term.grid().history_size() as i32 - hist;
-            self.refresh_search(-grown);
+            self.refresh.pending_shift -= self.term.grid().history_size() as i32 - hist;
+            self.refresh.stale = true;
         }
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         for ev in events {
@@ -364,10 +395,14 @@ impl Vt for AlacrittyVt {
         s.set_matches(search::find(self.term.grid(), query));
         s.step(false);
         self.search = Some(s);
+        self.refresh = Refresh::default();
         self.reveal();
     }
 
     fn search_step(&mut self, forward: bool) {
+        if self.refresh.stale {
+            self.refresh_search(self.refresh.pending_shift);
+        }
         if let Some(s) = &mut self.search {
             s.step(forward);
         }
@@ -381,6 +416,19 @@ impl Vt for AlacrittyVt {
     fn search_info(&self) -> Option<SearchInfo> {
         let s = self.search.as_ref()?;
         Some(SearchInfo { current: s.current.map_or(0, |i| i as u32 + 1), total: s.matches.len() as u32 })
+    }
+
+    fn search_tick(&mut self) -> bool {
+        let r = &self.refresh;
+        if self.search.is_none() || !r.stale || r.done.elapsed() < r.cost * REFRESH_WAIT {
+            return false;
+        }
+        self.refresh_search(r.pending_shift);
+        true
+    }
+
+    fn search_pending(&self) -> bool {
+        self.search.is_some() && self.refresh.stale
     }
 }
 
@@ -596,6 +644,76 @@ mod tests {
         }
     }
 
+    /// Cost of one search refresh over a full scrollback; run with `--ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn search_cost_with_large_scrollback() {
+        use std::time::Instant;
+        let size = Size::new(120, 40);
+        let opts = VtOptions { scrollback: 100_000, clipboard_write: false };
+        let mut v = AlacrittyVt::new(size, opts);
+        let mut ev = Vec::new();
+        let mut chunk = String::new();
+        for i in 0..110_000 {
+            chunk.push_str(&format!("[{i:06}] compiling crate number {i} with some typical log output text\r\n"));
+            if i % 1000 == 999 {
+                v.feed(chunk.as_bytes(), &mut ev);
+                chunk.clear();
+            }
+        }
+        let hist = v.term.grid().history_size();
+        for query in ["99", "compiling", "zzz"] {
+            let t = Instant::now();
+            v.search_set(query);
+            let first = t.elapsed();
+            let total = v.search_info().unwrap().total;
+            let t = Instant::now();
+            for i in 0..20 {
+                v.feed(format!("new line {i}\r\n").as_bytes(), &mut ev);
+            }
+            let per = t.elapsed() / 20;
+            println!("history {hist} query {query:?}: {total} matches, set {first:?}, feed with search {per:?}");
+        }
+        v.search_end();
+        let t = Instant::now();
+        for i in 0..20 {
+            v.feed(format!("new line {i}\r\n").as_bytes(), &mut ev);
+        }
+        println!("feed without search {:?}", t.elapsed() / 20);
+    }
+
+    #[test]
+    fn search_refresh_waits_for_a_tick() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 1");
+        assert_eq!(v.search_info().unwrap().total, 11);
+        let mut ev = Vec::new();
+        v.feed(b"build step 100\r\n", &mut ev);
+        assert!(v.search_pending());
+        assert_eq!(v.search_info().unwrap().total, 11);
+        // A slow last search delays the next one
+        v.refresh.cost = Duration::from_secs(3600);
+        assert!(!v.search_tick());
+        assert!(v.search_pending());
+        v.refresh.cost = Duration::ZERO;
+        assert!(v.search_tick());
+        assert!(!v.search_pending());
+        assert_eq!(v.search_info().unwrap().total, 12);
+    }
+
+    #[test]
+    fn search_step_uses_fresh_matches() {
+        let mut v = vt();
+        log(&mut v, 30);
+        v.search_set("step 1");
+        let mut ev = Vec::new();
+        v.feed(b"build step 100\r\n", &mut ev);
+        v.search_step(true);
+        assert!(!v.search_pending());
+        assert_eq!(v.search_info().unwrap().total, 12);
+    }
+
     #[test]
     fn search_finds_text_in_scrollback_and_scrolls() {
         let mut v = vt();
@@ -709,6 +827,7 @@ mod tests {
         let before = v.search_info().unwrap().total;
         let mut ev = Vec::new();
         v.feed(b"step 3 again\r\n", &mut ev);
+        v.search_tick();
         assert_eq!(v.search_info().unwrap().total, before + 1);
     }
 
@@ -721,6 +840,7 @@ mod tests {
         let want = text(&v, (0..5).find(|&r| text(&v, r) == "build step 12").unwrap());
         let mut ev = Vec::new();
         v.feed(b"more\r\nmore\r\n", &mut ev);
+        v.search_tick();
         let row = (0..5).find(|&r| v.line(r).iter().any(|c| c.flags & flags::MATCH_CURRENT != 0)).unwrap();
         assert_eq!(text(&v, row), want);
     }
