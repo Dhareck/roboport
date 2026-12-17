@@ -119,7 +119,29 @@ sequenceDiagram
 
 ## Get the work back
 Tell the agent to commit its work.
-Then copy the branch into your repository:
+
+### Review first
+Look at the work before you fetch it:
+
+```bash
+roboport diff "add input checks"
+```
+
+- In the IDE: push the prefix key, then `G`; push `enter` in the popup to fetch
+- The sidebar shows `vm:3` when 3 commits are not in your repo yet, and `vm:?` when roboport does not know
+- Git runs in the VM. Your machine reads only text, and runs no git command on the content of the VM for the diff
+- The text comes from the agent, so the runner removes escape sequences and hidden characters first
+- Changes that the agent did not commit are not in the diff, and the fetch does not copy them
+
+```mermaid
+flowchart LR
+    vm["VM: git diff, cut at 512 KiB"] --> runner["runner: remove escape sequences"]
+    runner --> cli["roboport diff"]
+    runner --> ide["IDE popup"]
+```
+
+### Fetch
+Copy the branch into your repository:
 
 ```bash
 roboport fetch "add input checks"

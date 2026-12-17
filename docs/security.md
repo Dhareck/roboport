@@ -47,6 +47,8 @@ flowchart LR
 - **Hide the destination**: the proxy checks the TLS name and the `Host` header against the allowed domain
 - **Get your GitHub token**: the VM has a fake token; the real token stays in the runner
 - **Push to other repositories**: the proxy gives the real token only to a push to the session repository
+- **Attack your terminal with a diff**: git runs in the VM, and the runner removes escape sequences, other control characters and characters that hide or reorder text from the diff, once, before any client gets it
+  - The number of unfetched commits comes from the VM. Use it as a hint; a VM that lies can make it wrong, but it cannot change your repo
 - **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
 - **Change your config**: config sync goes from your home into the VM only
 - **Read your clipboard**: no program can read the clipboard; the IDE reads the clipboard only for your own `ctrl+v` in a DevVM pane
