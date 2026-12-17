@@ -4,7 +4,7 @@
   <br>
 </p>
 
-roboport is a terminal multiplexer for coding agents, similar to tmux.
+roboport is a terminal multiplexer for sloppers, similar to tmux.
 Sessions run on the host or in a microVM.
 
 ## Features
@@ -23,9 +23,6 @@ Sessions run on the host or in a microVM.
   - The VM gets a placeholder token
   - A proxy on the host adds the real token
 - Terminal colors and the kitty keyboard protocol pass through to the programs
-
-## The IDE
-![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](docs/img/ide-screen.svg)
 
 ## How it works
 ```mermaid
