@@ -78,6 +78,11 @@ enum Cmd {
         #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
         target: String,
     },
+    /// Show the diff stat and the diff of a DevVM session branch, read from the VM
+    Diff {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: String,
+    },
     /// Type text and keys into a session's active pane
     Send {
         #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
@@ -479,6 +484,19 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?;
             println!("fetched {msg}");
         }
+        Some(Cmd::Diff { target }) => {
+            let mut c = connect().await?;
+            let sessions = list(&mut c).await?;
+            let id = resolve(&sessions, &target)?;
+            let review = c
+                .request(&ClientMsg::Review(id), |m| match m {
+                    ServerMsg::Reviewed(r) => Some(r),
+                    _ => None,
+                })
+                .await?;
+            let tty = std::io::stdout().is_terminal();
+            print!("{}", render_review(&review, tty, &target));
+        }
         Some(Cmd::Capture { target }) => {
             let mut c = connect().await?;
             let sessions = list(&mut c).await?;
@@ -615,9 +633,85 @@ fn main() -> Result<()> {
     rt.block_on(run(cli))
 }
 
+/// Text for `roboport diff`. Color and the hint only when `tty`. The runner cleaned the text;
+/// escape characters are removed again here, so a bug in the runner cannot reach the terminal
+fn render_review(r: &Review, tty: bool, target: &str) -> String {
+    use roboport_proto::text::{DiffLine, clean_text, diff_line_kind};
+    let paint = |code: &str, line: &str| if tty { format!("\x1b[{code}m{line}\x1b[0m") } else { line.to_string() };
+    let unfetched = r.unfetched.map_or("?".to_string(), |n| n.to_string());
+    let mut out =
+        format!("{}  {}..{}  {} commits, {unfetched} not fetched\n", paint("1", &r.branch), r.base, r.tip, r.commits);
+    if r.dirty > 0 {
+        out += &format!("{} files in the VM have changes that are not committed; fetch does not copy them\n", r.dirty);
+    }
+    if r.rewritten {
+        out += "history was rewritten: the base commit is not in the history of the branch\n";
+    }
+    if r.removed > 0 {
+        out += &format!("{} control or hidden characters were removed from the text\n", r.removed);
+    }
+    out += "\n";
+    let stat = clean_text(r.stat.as_bytes()).text;
+    if !stat.is_empty() {
+        out += &stat;
+        out += "\n";
+    }
+    let diff = clean_text(r.diff.as_bytes()).text;
+    for line in diff.lines() {
+        let code = match diff_line_kind(line) {
+            DiffLine::Header => "1",
+            DiffLine::Hunk => "36",
+            DiffLine::Add => "32",
+            DiffLine::Del => "31",
+            DiffLine::Context => "",
+        };
+        out += &if code.is_empty() { line.to_string() } else { paint(code, line) };
+        out += "\n";
+    }
+    if r.truncated {
+        out += &format!("[diff cut at {} KiB; run git diff in your repo after the fetch to see all]\n", 512);
+    }
+    if tty {
+        out += &format!("\nTo copy the branch into your repo: roboport fetch {target:?}\n");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample() -> Review {
+        Review {
+            branch: "roboport/x-1-abcd".into(),
+            base: "aaaa".into(),
+            tip: "bbbb".into(),
+            commits: 2,
+            unfetched: None,
+            dirty: 1,
+            stat: " a | 1 +\n".into(),
+            diff: "diff --git a/a b/a\n+new\n-old\n\x1b[2J+evil\n".into(),
+            truncated: true,
+            removed: 3,
+            rewritten: false,
+        }
+    }
+
+    #[test]
+    fn diff_to_a_pipe_is_plain() {
+        let out = render_review(&sample(), false, "x");
+        assert!(!out.contains('\x1b') && !out.contains("roboport fetch"), "{out}");
+        assert!(out.contains("2 commits, ? not fetched") && out.contains("+evil") && out.contains("[diff cut"));
+    }
+
+    #[test]
+    fn diff_to_a_terminal_has_color_and_a_hint() {
+        let out = render_review(&sample(), true, "x");
+        assert!(out.contains("\x1b[32m+new") && out.contains("\x1b[31m-old"));
+        assert!(out.contains("roboport fetch"));
+        // The escape from the text is gone; the only escapes are our own color codes
+        assert!(!out.contains("\x1b[2J"));
+    }
 
     const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";
 

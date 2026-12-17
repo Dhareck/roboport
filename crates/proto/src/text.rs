@@ -243,3 +243,53 @@ mod tests {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLine {
+    /// `diff --git`, `index`, `---`, `+++` and other header lines
+    Header,
+    Hunk,
+    Add,
+    Del,
+    Context,
+}
+
+/// What a line of a unified diff is, from its first characters
+pub fn diff_line_kind(line: &str) -> DiffLine {
+    if line.starts_with("diff --git")
+        || line.starts_with("index ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+        || line.starts_with("new file mode")
+        || line.starts_with("deleted file mode")
+        || line.starts_with("similarity index")
+        || line.starts_with("rename ")
+        || line.starts_with("Binary files")
+    {
+        DiffLine::Header
+    } else if line.starts_with("@@") {
+        DiffLine::Hunk
+    } else if line.starts_with('+') {
+        DiffLine::Add
+    } else if line.starts_with('-') {
+        DiffLine::Del
+    } else {
+        DiffLine::Context
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn kinds() {
+        assert_eq!(diff_line_kind("diff --git a/x b/x"), DiffLine::Header);
+        assert_eq!(diff_line_kind("+++ b/x"), DiffLine::Header);
+        assert_eq!(diff_line_kind("--- a/x"), DiffLine::Header);
+        assert_eq!(diff_line_kind("@@ -1 +1 @@"), DiffLine::Hunk);
+        assert_eq!(diff_line_kind("+a"), DiffLine::Add);
+        assert_eq!(diff_line_kind("-a"), DiffLine::Del);
+        assert_eq!(diff_line_kind(" a"), DiffLine::Context);
+    }
+}
