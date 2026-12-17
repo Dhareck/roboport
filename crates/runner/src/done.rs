@@ -24,7 +24,7 @@ pub enum Marked {
 /// The recap without control characters, cut at `MAX_RECAP`; None when it is empty.
 /// A VM can send any text, so this runs in the runner
 pub fn clean_recap(text: Option<&str>) -> Option<String> {
-    let t: String = text?.chars().filter(|c| !c.is_control()).take(MAX_RECAP).collect();
+    let t: String = text?.chars().filter(|c| !roboport_proto::text::is_unsafe_inline(*c)).take(MAX_RECAP).collect();
     let t = t.trim();
     (!t.is_empty()).then(|| t.to_owned())
 }
@@ -88,6 +88,7 @@ mod tests {
     #[test]
     fn recap_is_clean_and_short() {
         assert_eq!(clean_recap(Some("  ok\x1b[2J\n done ")).as_deref(), Some("ok[2J done"));
+        assert_eq!(clean_recap(Some("a\u{202e}b\u{200b}c")).as_deref(), Some("abc"));
         assert_eq!(clean_recap(Some(" \n ")), None);
         assert_eq!(clean_recap(None), None);
         assert_eq!(clean_recap(Some(&"x".repeat(500))).unwrap().len(), MAX_RECAP);

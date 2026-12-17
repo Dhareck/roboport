@@ -10,8 +10,30 @@ pub struct Clean {
     pub removed: u32,
 }
 
-fn is_hidden_format(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}' | '\u{FEFF}')
+/// Characters that hide text or change its order, like U+202E
+pub fn is_hidden_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{FEFF}'
+    )
+}
+
+/// A character that must not reach a screen from an untrusted line of text
+pub fn is_unsafe_inline(c: char) -> bool {
+    c.is_control() || is_hidden_format(c)
+}
+
+/// One line of untrusted text with no control, hiding or reordering characters
+pub fn clean_inline(text: &str) -> String {
+    text.chars().filter(|c| !is_unsafe_inline(*c)).collect()
 }
 
 /// Keeps text, tab and newline. Removes escape sequences with their payload, other control

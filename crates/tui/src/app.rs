@@ -1677,7 +1677,7 @@ pub struct Areas {
 /// A pane title is safe for an OSC sequence: no control characters, at most 60 characters
 fn clean_title(s: &str) -> String {
     const MAX: usize = 60;
-    let s: String = s.chars().filter(|c| !c.is_control()).collect();
+    let s: String = roboport_proto::text::clean_inline(s);
     let s = s.trim();
     if s.chars().count() <= MAX {
         return s.to_owned();

@@ -44,7 +44,7 @@ const MAX_NOTICES: usize = 4;
 
 /// Titles and notification text come from untrusted programs
 pub fn sanitize(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect()
+    text.chars().filter(|c| !roboport_proto::text::is_unsafe_inline(*c)).take(MAX_TITLE).collect()
 }
 
 pub struct PaneTerm {
@@ -231,6 +231,19 @@ impl PaneTerm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_and_cells_lose_reordering_characters() {
+        assert_eq!(sanitize("safe\u{202e}txt\u{200b}.exe\u{2066}"), "safetxt.exe");
+        let mut t = PaneTerm::new(Size::new(20, 3), VtOptions { scrollback: 10, clipboard_write: false });
+        t.feed("a\u{202e}b\u{301}\u{200d}".as_bytes());
+        let line = t.vt().line(0);
+        assert!(line.iter().all(|c| !roboport_proto::text::is_hidden_format(c.ch)));
+        assert!(
+            line.iter()
+                .all(|c| c.extra.as_deref().is_none_or(|e| !e.chars().any(roboport_proto::text::is_hidden_format)))
+        );
+    }
 
     fn term() -> PaneTerm {
         PaneTerm::new(Size::new(40, 5), VtOptions { scrollback: 100, clipboard_write: true })
