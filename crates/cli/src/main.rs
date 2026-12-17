@@ -60,6 +60,17 @@ enum Cmd {
     Saved,
     /// Start the saved sessions again; DevVM sessions cannot start again
     Restore,
+    /// Mark a session as done, so it goes into the "N more..." line (without a target: this session)
+    Done {
+        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        target: Option<String>,
+        /// Remove the done mark
+        #[arg(long)]
+        undo: bool,
+        /// A short text for the user; an agent can say what it did
+        #[arg(long)]
+        recap: Option<String>,
+    },
     /// Kill a session and its processes
     Kill {
         #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
@@ -307,8 +318,11 @@ fn age(secs: u64) -> String {
     }
 }
 
-fn status_word(s: AgentStatus) -> &'static str {
-    match s {
+fn status_word(s: &SessionInfo) -> &'static str {
+    if s.done.is_some() && s.status == AgentStatus::Idle {
+        return "done";
+    }
+    match s.status {
         AgentStatus::Idle => "idle",
         AgentStatus::Working => "working",
         AgentStatus::Waiting => "waiting",
@@ -321,6 +335,22 @@ fn status_word(s: AgentStatus) -> &'static str {
 
 fn own_session() -> Option<SessionId> {
     std::env::var("ROBOPORT_SESSION").ok()?.parse().ok()
+}
+
+/// The request for `roboport done`. With a target, the user marks the session. With no target, an agent
+/// in a session marks its own session, which is only a hint
+fn done_message(
+    sessions: &[SessionInfo],
+    target: Option<&str>,
+    own: Option<SessionId>,
+    undo: bool,
+    recap: Option<String>,
+) -> Result<ClientMsg> {
+    let (session, hint) = match target {
+        Some(t) => (resolve(sessions, t)?, false),
+        None => (own.context("give a session, or run this inside a roboport session")?, true),
+    };
+    Ok(ClientMsg::MarkDone { session, done: !undo, hint, recap })
 }
 
 async fn attach(c: Connection, config: Config, id: SessionId) -> Result<()> {
@@ -420,7 +450,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!(
                     "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  {}",
                     s.id,
-                    status_word(s.status),
+                    status_word(&s),
                     s.project.as_deref().unwrap_or("-"),
                     name,
                     s.parent.map_or("-".to_string(), |p| p.to_string()),
@@ -454,6 +484,17 @@ async fn run(cli: Cli) -> Result<()> {
             if let Some(e) = error {
                 bail!("{e}");
             }
+        }
+        Some(Cmd::Done { target, undo, recap }) => {
+            let mut c = connect().await?;
+            let sessions = match &target {
+                Some(_) => list(&mut c).await?,
+                None => Vec::new(),
+            };
+            let msg = done_message(&sessions, target.as_deref(), own_session(), undo, recap)?;
+            c.send(&msg).await?;
+            c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
+            println!("{}", if undo { "done mark removed" } else { "marked done" });
         }
         Some(Cmd::Kill { target, with_helpers }) => {
             let mut c = connect().await?;
@@ -711,6 +752,38 @@ mod tests {
         assert!(out.contains("roboport fetch"));
         // The escape from the text is gone; the only escapes are our own color codes
         assert!(!out.contains("\x1b[2J"));
+    }
+
+    fn info(id: u64, name: &str) -> SessionInfo {
+        SessionInfo { id, name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn done_with_a_target_is_a_user_mark() {
+        let list = [info(1, "api"), info(2, "web")];
+        let m = done_message(&list, Some("web"), Some(1), false, None).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: true, hint: false, recap: None });
+        let m = done_message(&list, Some("2"), None, true, None).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: false, hint: false, recap: None });
+        assert!(done_message(&list, Some("nope"), None, false, None).is_err());
+    }
+
+    #[test]
+    fn done_with_no_target_is_a_hint_of_the_own_session() {
+        let m = done_message(&[], None, Some(7), false, Some("tests pass".into())).unwrap();
+        assert_eq!(m, ClientMsg::MarkDone { session: 7, done: true, hint: true, recap: Some("tests pass".into()) });
+        let e = done_message(&[], None, None, false, None).unwrap_err().to_string();
+        assert!(e.contains("inside a roboport session"), "{e}");
+    }
+
+    #[test]
+    fn done_shows_as_a_status_only_when_idle() {
+        let mut s = info(1, "a");
+        assert_eq!(status_word(&s), "idle");
+        s.done = Some(DoneBy::User);
+        assert_eq!(status_word(&s), "done");
+        s.status = AgentStatus::Working;
+        assert_eq!(status_word(&s), "working");
     }
 
     const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";

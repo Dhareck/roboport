@@ -35,7 +35,7 @@ fn filter_sessions(sessions: &[SessionInfo], prefix: &str) -> Vec<(String, Strin
     let p = prefix.to_lowercase();
     let mut out = Vec::new();
     for s in sessions {
-        let help = crate::status_word(s.status).to_owned();
+        let help = crate::status_word(s).to_owned();
         let id = s.id.to_string();
         if s.name.to_lowercase().starts_with(&p) {
             out.push((s.name.clone(), help.clone()));
