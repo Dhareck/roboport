@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use tokio::process::Command;
@@ -20,6 +21,8 @@ pub struct RepoSetup {
     pub branch: String,
     /// HTTPS URL of the origin remote
     pub origin: Option<String>,
+    /// Commit where the VM branch starts. Set by `prepare`; the host knows it, the VM cannot change it
+    pub base: Arc<OnceLock<String>>,
 }
 
 /// HTTPS URL of the origin remote of a host repo
@@ -119,6 +122,11 @@ pub async fn prepare(r: &RepoSetup, work: &Path) -> Result<Prepared> {
         if !ok {
             bail!("git bundle failed in {}", root.display());
         }
+        // The commit of HEAD inside the bundle is the commit that the VM branch starts from
+        let heads = git(root, &["bundle", "list-heads", bundle.to_str().context("non UTF-8 path")?, "HEAD"]).await?.1;
+        if let Some(id) = String::from_utf8_lossy(&heads).split_whitespace().next() {
+            let _ = r.base.set(id.to_string());
+        }
         let data = std::fs::read(&bundle)?;
         let _ = std::fs::remove_file(&bundle);
         bundle_size = data.len();
@@ -138,6 +146,9 @@ pub async fn prepare(r: &RepoSetup, work: &Path) -> Result<Prepared> {
         }
     } else {
         script += &format!("git init -q {d}\ncd {d}\n", d = sq(&dir));
+        if let Some(id) = git_str(root, &["hash-object", "-t", "tree", "/dev/null"]).await {
+            let _ = r.base.set(id);
+        }
     }
     if let Some(url) = &r.origin {
         script += &format!("git remote add origin {}\n", sq(url));
@@ -194,6 +205,63 @@ pub async fn fetch_back(vm: &VmHandle, r: &RepoSetup) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("roboport-repo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sh(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn setup(root: &Path) -> RepoSetup {
+        RepoSetup {
+            host_root: root.to_path_buf(),
+            dir_name: "r".into(),
+            branch: "roboport/x-1-abcd".into(),
+            origin: None,
+            base: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_records_the_base_commit() {
+        let root = tmp("base");
+        sh(&root, &["init", "-q"]);
+        std::fs::write(root.join("a"), "a").unwrap();
+        sh(&root, &["add", "a"]);
+        sh(&root, &["commit", "-qm", "one"]);
+        let head = sh(&root, &["rev-parse", "HEAD"]);
+        let r = setup(&root);
+        let work = tmp("base-work");
+        prepare(&r, &work).await.unwrap();
+        assert_eq!(r.base.get(), Some(&head));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[tokio::test]
+    async fn empty_repo_has_the_empty_tree_as_base() {
+        let root = tmp("empty");
+        sh(&root, &["init", "-q"]);
+        let r = setup(&root);
+        let work = tmp("empty-work");
+        prepare(&r, &work).await.unwrap();
+        assert_eq!(r.base.get(), Some(&sh(&root, &["hash-object", "-t", "tree", "/dev/null"])));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&work);
+    }
 
     #[test]
     fn slugs_and_urls() {
