@@ -173,6 +173,29 @@ roboport never copies a file with "credential" or "secret" in its name, `.claude
 roboport writes a small `.claude.json` in the VM, so `claude` skips the first-start questions and trusts the repo folder.
 Only your theme comes from your own `.claude.json`.
 
+## Settings for each project
+A `[project.NAME]` table in your config gives one project its own DevVM settings.
+NAME is the folder name of the git repository root.
+The settings are the network presets, domains and ports, the secrets, the setup script, `cpus` and `memory_mb`.
+
+```toml
+[project.web.network]
+presets = ["agent", "github", "registries"]
+
+[project.docs.network]
+presets = ["agent"]
+```
+
+With this config, a session in `~/dev/web` can reach the package registries, and a session in `~/dev/docs` cannot.
+Neither session needs a flag.
+The composer shows the settings that apply.
+See [the config reference](config.md#projectname) for the matching rule and the order of settings.
+
+A project with its own `setup` gets its own VM image.
+roboport builds that image on the first start in the project.
+roboport keeps each image that a VM used in the last 24 hours, so a project image stays while you use it.
+Only your own config sets project settings; a file in the repository never does.
+
 ## Network
 The VM can reach only the domains on the allowlist.
 

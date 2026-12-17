@@ -768,7 +768,7 @@ fn draw_composer(f: &mut Frame, app: &mut App, full: Rect) {
     };
     let w = (full.width * 7 / 10).clamp(40, 100).min(full.width);
     let prompt_h = 6u16;
-    let h = (prompt_h + 2 + 4 + 3 + 2).min(full.height);
+    let h = (prompt_h + 2 + 4 + 3 + 3).min(full.height);
     let r = centered(full, w, h);
     let mut new_hits = Vec::new();
     f.render_widget(Clear, r);
@@ -818,14 +818,20 @@ fn draw_composer(f: &mut Frame, app: &mut App, full: Rect) {
         Isolation::Naked => "naked",
         Isolation::DevVm => "devvm",
     };
-    let rows = vec![
+    let mut rows = vec![
         Line::from(vec![label("Harness", Field::Harness), choice(&c.harnesses[c.harness], c.field == Field::Harness)]),
         Line::from(vec![label("Isolation", Field::Isolation), choice(iso, c.field == Field::Isolation)]),
         Line::from(vec![Span::styled(format!("{:<11}", "Runner"), Style::new().fg(th().dim)), Span::raw("  local")]),
         Line::from(vec![label("Directory", Field::Dir), Span::raw("  "), Span::raw(c.dir.text.as_str())]),
         Line::from(vec![label("Name", Field::Name), Span::raw("  "), Span::raw(c.name.text.as_str())]),
     ];
-    f.render_widget(Paragraph::new(rows), Rect::new(inner.x, y, inner.width, 5));
+    if let Some((name, summary)) = c.project_settings() {
+        rows.push(Line::from(vec![
+            Span::styled(format!("{:<11}", "Project"), Style::new().fg(th().dim)),
+            Span::raw(format!("  {name}: {summary}")),
+        ]));
+    }
+    f.render_widget(Paragraph::new(rows), Rect::new(inner.x, y, inner.width, 6));
     for (i, field) in [(0, Field::Harness), (1, Field::Isolation), (3, Field::Dir), (4, Field::Name)] {
         new_hits.push((Rect::new(inner.x, y + i, inner.width, 1), Hit::ComposerField(field)));
     }

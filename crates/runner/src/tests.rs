@@ -577,3 +577,21 @@ async fn saved_messages_work_over_the_protocol() {
     assert_eq!(tabs, ["main", "logs"]);
     r.shutdown();
 }
+
+#[tokio::test]
+async fn remote_cannot_use_a_project_with_more_access() {
+    let cfg = Config::parse("[project.wide.network]\npresets = [\"full\"]\n").unwrap();
+    let dir = TmpDir::new("wide");
+    let wide = dir.0.join("wide");
+    std::fs::create_dir_all(&wide).unwrap();
+    let runner = Runner::new(cfg);
+    let req = CreateSession {
+        name: None,
+        cwd: Some(wide),
+        command: CommandSpec::Shell,
+        isolation: Isolation::DevVm,
+        size: Size::new(40, 10),
+    };
+    let e = runner.create_session(Profile::Remote, req).unwrap_err().to_string();
+    assert!(e.contains("project wide") && e.contains("any public domain"), "{e}");
+}

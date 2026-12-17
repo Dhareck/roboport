@@ -54,6 +54,8 @@ flowchart LR
   - Through the [agent API](agent-api.md), the VM can only start, list and stop its own helper sessions
   - The VM can never type into or read another session
 - **Start a naked session**: the runner refuses the request of a VM, also with your approval
+- **Widen its own access in a repository file**: roboport reads the per-project DevVM settings (`[project.NAME]`) only from your own config file, never from a file in the repository
+  - A remote client cannot use a project that has more access than `[devvm]`
 - **Get more access** through a helper: a helper with more domains, ports or secrets than its parent needs your approval in the IDE
 
 ## Agent API

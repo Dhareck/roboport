@@ -175,6 +175,19 @@ pub fn widening(parent: &Access, child: &Access) -> Vec<String> {
     out
 }
 
+/// Access for a new session from a project table. A remote client picks the folder,
+/// so it never gets more than the `[devvm]` access
+pub fn project_access(profile: Profile, base: &Access, project: Access, name: Option<&str>) -> Result<Access, String> {
+    if profile == Profile::Owner {
+        return Ok(project);
+    }
+    let wider = widening(base, &project);
+    if wider.is_empty() {
+        return Ok(project);
+    }
+    Err(format!("project {} has more access than remote clients may use: {}", name.unwrap_or("?"), wider.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +278,16 @@ mod tests {
         {
             assert!(!valid_domain_pattern(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn remote_never_gets_wider_project_access() {
+        let base = access(&["agent", "github"], &[], &[443, 80], &[("TOKEN", "claude")], true);
+        let wide = access(&["agent", "registries"], &[], &[443], &[("TOKEN", "claude")], true);
+        let narrow = access(&["agent"], &[], &[443], &[], false);
+        assert_eq!(project_access(Profile::Owner, &base, wide.clone(), Some("web")), Ok(wide.clone()));
+        let e = project_access(Profile::Remote, &base, wide, Some("web")).unwrap_err();
+        assert!(e.contains("project web") && e.contains("domain pypi.org"), "{e}");
+        assert_eq!(project_access(Profile::Remote, &base, narrow.clone(), Some("docs")), Ok(narrow));
     }
 }

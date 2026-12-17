@@ -150,7 +150,7 @@ pub fn plan_child(config: &Config, parent: &Access, c: AgentCreate) -> Result<Ch
         Some(list) => {
             let mut map = BTreeMap::new();
             for var in list {
-                let Some(name) = config.devvm.secret_env.get(&var) else {
+                let Some(name) = parent.secret_env.get(&var).or_else(|| config.devvm.secret_env.get(&var)) else {
                     return Err(bad(format!("no secret is set up for {:?}", one_line(&var, 64))));
                 };
                 map.insert(var, name.clone());
@@ -291,6 +291,19 @@ mod tests {
         assert!(err(AgentCreate { secrets: Some(vec!["HOME".into()]), ..create() }));
         let many = NetworkReq { presets: vec![], allow: vec!["a.com".into(); 33], ports: vec![] };
         assert!(err(AgentCreate { network: Some(many), ..create() }));
+    }
+
+    #[test]
+    fn helper_can_keep_a_project_secret() {
+        let mut p = parent();
+        p.secret_env.insert("PROJECT_KEY".into(), "proj".into());
+        let c = AgentCreate { secrets: Some(vec!["PROJECT_KEY".into()]), ..create() };
+        let plan = plan_child(&Config::default(), &p, c).unwrap();
+        assert!(plan.wider.is_empty());
+        assert_eq!(plan.access.secret_env["PROJECT_KEY"], "proj");
+        // The default parent has no such secret and the config does not name it
+        let c = AgentCreate { secrets: Some(vec!["PROJECT_KEY".into()]), ..create() };
+        assert!(plan_child(&Config::default(), &parent(), c).is_err());
     }
 
     #[test]

@@ -13,6 +13,75 @@ pub struct Config {
     pub runner: Runner,
     pub harness: BTreeMap<String, Harness>,
     pub devvm: DevVm,
+    /// DevVM settings per project, from `[project.NAME]`; only this file can set them
+    pub project: BTreeMap<String, ProjectSettings>,
+}
+
+/// DevVM settings of one project. A setting that is not set keeps the `[devvm]` value
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectSettings {
+    pub network: ProjectNetwork,
+    /// Replaces `devvm.secret_env` as a whole
+    pub secret_env: Option<BTreeMap<String, String>>,
+    pub setup: Option<String>,
+    pub cpus: Option<u8>,
+    pub memory_mb: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectNetwork {
+    pub presets: Option<Vec<String>>,
+    pub allow: Option<Vec<String>>,
+    pub ports: Option<Vec<u16>>,
+}
+
+impl ProjectSettings {
+    /// Short text for the composer: the settings that this table changes
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(p) = &self.network.presets {
+            parts.push(format!("presets {}", if p.is_empty() { "none".into() } else { p.join(",") }));
+        }
+        if let Some(a) = &self.network.allow {
+            parts.push(format!("{} extra domains", a.len()));
+        }
+        if let Some(p) = &self.network.ports {
+            parts.push(format!("ports {}", p.iter().map(u16::to_string).collect::<Vec<_>>().join(",")));
+        }
+        if let Some(s) = &self.secret_env {
+            parts.push(format!("{} secrets", s.len()));
+        }
+        if self.setup.is_some() {
+            parts.push("own setup".into());
+        }
+        if let Some(c) = self.cpus {
+            parts.push(format!("{c} cpus"));
+        }
+        if let Some(m) = self.memory_mb {
+            parts.push(format!("{m} MiB"));
+        }
+        if parts.is_empty() { "no changes".into() } else { parts.join("; ") }
+    }
+
+    fn check(&self, name: &str) -> Result<()> {
+        let net = &self.network;
+        for p in net.presets.iter().flatten() {
+            if !crate::policy::PRESETS.contains(&p.as_str()) {
+                anyhow::bail!("project.{name}: unknown network preset {p:?}");
+            }
+        }
+        for d in net.allow.iter().flatten() {
+            if !crate::policy::valid_domain_pattern(d.trim().trim_end_matches('.')) {
+                anyhow::bail!("project.{name}: invalid domain {d:?}");
+            }
+        }
+        if self.cpus == Some(0) {
+            anyhow::bail!("project.{name}: cpus must be at least 1");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -218,7 +287,13 @@ impl Default for Config {
                 continue_args: vec!["--continue".into()],
             },
         );
-        Self { ui: Ui::default(), runner: Runner::default(), harness, devvm: DevVm::default() }
+        Self {
+            ui: Ui::default(),
+            runner: Runner::default(),
+            harness,
+            devvm: DevVm::default(),
+            project: BTreeMap::new(),
+        }
     }
 }
 
@@ -242,7 +317,39 @@ impl Config {
         for (name, h) in Config::default().harness {
             cfg.harness.entry(name).or_insert(h);
         }
+        for (name, p) in &cfg.project {
+            p.check(name)?;
+        }
         Ok(cfg)
+    }
+
+    /// DevVM settings for a project: `[devvm]`, then the `[project.NAME]` table.
+    /// A project setting replaces the whole `[devvm]` setting with the same name
+    pub fn devvm_for(&self, project: Option<&str>) -> DevVm {
+        let mut d = self.devvm.clone();
+        let Some(p) = project.and_then(|n| self.project.get(n)) else { return d };
+        if let Some(v) = &p.network.presets {
+            d.network.presets = v.clone();
+        }
+        if let Some(v) = &p.network.allow {
+            d.network.allow = v.clone();
+        }
+        if let Some(v) = &p.network.ports {
+            d.network.ports = v.clone();
+        }
+        if let Some(v) = &p.secret_env {
+            d.secret_env = v.clone();
+        }
+        if let Some(v) = &p.setup {
+            d.setup = v.clone();
+        }
+        if let Some(v) = p.cpus {
+            d.cpus = v;
+        }
+        if let Some(v) = p.memory_mb {
+            d.memory_mb = v;
+        }
+        d
     }
 
     pub fn shell(&self) -> String {
@@ -297,5 +404,62 @@ mod tests {
     #[test]
     fn unknown_keys_are_errors() {
         assert!(Config::parse("[ui]\nprefixx = 1").is_err());
+    }
+
+    const TWO_PROJECTS: &str = r#"
+        [devvm.network]
+        presets = ["agent", "github"]
+        [project.web]
+        cpus = 4
+        [project.web.network]
+        presets = ["agent", "github", "registries"]
+        allow = ["*.example.com"]
+        [project.docs]
+        secret_env = {}
+        [project.docs.network]
+        presets = ["agent"]
+        ports = [443]
+    "#;
+
+    #[test]
+    fn project_overrides_only_what_it_sets() {
+        let c = Config::parse(TWO_PROJECTS).unwrap();
+        let web = c.devvm_for(Some("web"));
+        assert_eq!(web.cpus, 4);
+        assert_eq!(web.memory_mb, 2048);
+        assert_eq!(web.network.presets, ["agent", "github", "registries"]);
+        assert_eq!(web.network.allow, ["*.example.com"]);
+        assert_eq!(web.network.ports, [443, 80]);
+        assert_eq!(web.secret_env, c.devvm.secret_env);
+    }
+
+    #[test]
+    fn two_projects_get_different_allowlists() {
+        let c = Config::parse(TWO_PROJECTS).unwrap();
+        let (web, docs, other) = (c.devvm_for(Some("web")), c.devvm_for(Some("docs")), c.devvm_for(Some("other")));
+        assert_ne!(web.network, docs.network);
+        assert_eq!(docs.network.presets, ["agent"]);
+        assert_eq!(docs.network.ports, [443]);
+        assert!(docs.secret_env.is_empty());
+        assert_eq!(other, c.devvm);
+        assert_eq!(c.devvm_for(None), c.devvm);
+    }
+
+    #[test]
+    fn project_name_must_match_exactly() {
+        let c = Config::parse(TWO_PROJECTS).unwrap();
+        assert_eq!(c.devvm_for(Some("Web")), c.devvm);
+        assert_eq!(c.devvm_for(Some("web-app")), c.devvm);
+    }
+
+    #[test]
+    fn project_unknown_keys_are_errors() {
+        assert!(Config::parse("[project.a]\ncpu = 4").is_err());
+        assert!(Config::parse("[project.a.network]\npreset = []").is_err());
+        let e = Config::parse("[project.a]\ncpus = 0").unwrap_err().to_string();
+        assert!(e.contains("project.a"), "{e}");
+        let e = Config::parse("[project.a.network]\npresets = [\"all\"]").unwrap_err().to_string();
+        assert!(e.contains("unknown network preset"), "{e}");
+        assert!(Config::parse("[project.a.network]\nallow = [\"localhost\"]").is_err());
     }
 }
