@@ -1,0 +1,2 @@
+- Do not edit README.md
+- Make sure docs are updated
