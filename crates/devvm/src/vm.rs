@@ -25,6 +25,9 @@ pub const GUEST_HOME: &str = "/home/agent";
 /// Proc ids of runner-internal commands; pane ids stay below this
 const HIDDEN: u64 = 1 << 63;
 const CHUNK: usize = 4 * 1024 * 1024;
+/// Most bytes of the output of one internal command, and of one file read. A guest can send more than it says
+const MAX_RUN_OUTPUT: usize = 4 * 1024 * 1024;
+const MAX_READ: usize = 512 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum VmEvent {
@@ -370,8 +373,14 @@ async fn run(
                 let ev = match msg {
                     GuestToHost::Ready { .. } => continue,
                     GuestToHost::Output { id, data } if id & HIDDEN != 0 => {
-                        if let Some((_, out)) = pending.lock().unwrap().runs.get_mut(&id) {
+                        let mut p = pending.lock().unwrap();
+                        if let Some((_, out)) = p.runs.get_mut(&id) {
                             out.extend_from_slice(&data);
+                            if out.len() > MAX_RUN_OUTPUT
+                                && let Some((reply, _)) = p.runs.remove(&id)
+                            {
+                                let _ = reply.send(Err(anyhow!("the VM sent too much output")));
+                            }
                         }
                         continue;
                     }
@@ -387,13 +396,17 @@ async fn run(
                             if let Some((reply, _)) = p.reads.remove(&id) {
                                 let _ = reply.send(Err(anyhow!(err)));
                             }
-                        } else if last {
-                            if let Some((reply, mut buf)) = p.reads.remove(&id) {
-                                buf.extend_from_slice(&data);
-                                let _ = reply.send(Ok(buf));
-                            }
                         } else if let Some((_, buf)) = p.reads.get_mut(&id) {
-                            buf.extend_from_slice(&data);
+                            if buf.len() + data.len() > MAX_READ {
+                                if let Some((reply, _)) = p.reads.remove(&id) {
+                                    let _ = reply.send(Err(anyhow!("the file in the VM is too large")));
+                                }
+                            } else {
+                                buf.extend_from_slice(&data);
+                                if last && let Some((reply, buf)) = p.reads.remove(&id) {
+                                    let _ = reply.send(Ok(buf));
+                                }
+                            }
                         }
                         continue;
                     }

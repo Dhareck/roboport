@@ -431,7 +431,7 @@ impl Runner {
         env.push(("ROBOPORT".into(), "1".into()));
         env.push(("ROBOPORT_SESSION".into(), session.to_string()));
         env.push(("ROBOPORT_PANE".into(), id.to_string()));
-        let size = Size::new(size.cols.max(2), size.rows.max(1));
+        let size = Size::new(size.cols.max(2), size.rows.max(1)).clamped();
         let (backend, reader) = match vm {
             Some(vm) => {
                 vm.exec(id, argv, env, vm.workdir.clone(), size);
@@ -850,6 +850,11 @@ impl Runner {
 
     fn pane(&self, id: PaneId) -> Option<Arc<Pane>> {
         self.state().panes.get(&id).cloned()
+    }
+
+    /// A pane of this session only: a VM must not name the pane of another session
+    fn session_pane(&self, sid: SessionId, id: PaneId) -> Option<Arc<Pane>> {
+        self.pane(id).filter(|p| p.session == sid)
     }
 
     // ---- queries ----
@@ -1769,7 +1774,7 @@ impl Runner {
                     return Some(AgentReply::Denied("not a session that you started".into()));
                 }
                 drop(st);
-                match self.kill_session(Profile::Owner, id, false) {
+                match self.kill_session(Profile::Owner, id, true) {
                     Ok(()) => AgentReply::Ok(AgentOk::Killed),
                     Err(e) => AgentReply::Error(format!("{e:#}")),
                 }
@@ -2000,7 +2005,7 @@ fn desktop_notify(title: &str, body: &str) {
         return;
     }
     let _ = std::process::Command::new("notify-send")
-        .args(["-a", "roboport", title, body])
+        .args(["-a", "roboport", "--", title, body])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2033,18 +2038,18 @@ async fn route_vm_events(runner: std::sync::Weak<Runner>, sid: SessionId, mut rx
             VmEvent::Log(_) => {}
             VmEvent::Ready => ready = true,
             VmEvent::Output { id, data } => {
-                if let Some(p) = r.pane(id) {
+                if let Some(p) = r.session_pane(sid, id) {
                     r.feed(&p, &data);
                 }
             }
             VmEvent::Exited { id, code } => {
-                if let Some(p) = r.pane(id) {
+                if let Some(p) = r.session_pane(sid, id) {
                     tokio::task::spawn_blocking(move || r.finish_pane(&p, code));
                 }
             }
             VmEvent::Error { id, msg } => {
                 tracing::warn!(session = sid, "guest: {msg}");
-                if let Some(p) = id.and_then(|id| r.pane(id)) {
+                if let Some(p) = id.and_then(|id| r.session_pane(sid, id)) {
                     r.feed(&p, &vm_note(&msg));
                 }
             }
