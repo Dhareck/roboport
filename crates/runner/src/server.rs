@@ -121,6 +121,7 @@ where
 
 impl Drop for Conn {
     fn drop(&mut self) {
+        self.runner.detach(self.id);
         if self.subscribed {
             self.runner.ide_connected(false);
         }
@@ -180,7 +181,10 @@ impl Conn {
                 self.view = Some(view);
                 self.dirty = true;
             }
-            ClientMsg::Detach => self.view = None,
+            ClientMsg::Detach => {
+                self.view = None;
+                r.detach(self.id);
+            }
             ClientMsg::Resize { viewport } => {
                 if let Some(v) = &mut self.view {
                     v.viewport = viewport;

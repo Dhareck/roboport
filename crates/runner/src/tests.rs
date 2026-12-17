@@ -6,7 +6,7 @@ use roboport_core::config::Config;
 use roboport_proto::*;
 
 use crate::conn::Connection;
-use crate::state::Runner;
+use crate::state::{Runner, View};
 
 async fn connect(runner: &std::sync::Arc<Runner>, profile: Profile) -> Connection {
     let (client, server) = tokio::io::duplex(1 << 20);
@@ -937,5 +937,113 @@ async fn only_the_owner_uses_the_archive_over_the_protocol() {
     assert_eq!(owner.request(&ClientMsg::ShowArchive(1), pick).await.unwrap().len(), 1);
     assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.unwrap().is_empty());
     assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.is_err());
+    r.shutdown();
+}
+
+// ---- archive timer ----
+
+fn timer_config() -> Config {
+    let mut c = Config::default();
+    c.runner.archive_after = 1;
+    c
+}
+
+async fn tick_for(r: &std::sync::Arc<Runner>, secs: f64) {
+    let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
+    while tokio::time::Instant::now() < end {
+        r.archive_tick();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_the_user_marked_is_archived_after_the_time() {
+    let dir = TmpDir::new("timer");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    // Not marked: nothing happens
+    tick_for(&r, 1.3).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    until("archived", || {
+        r.archive_tick();
+        r.list(Profile::Owner).is_empty()
+    })
+    .await;
+    tick_for(&r, 0.3).await;
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list.len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_hint_of_the_agent_never_starts_the_timer() {
+    let dir = TmpDir::new("timer-hint");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, true, Some("done")).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_session_on_screen_is_not_archived_until_the_client_leaves() {
+    let dir = TmpDir::new("timer-view");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    let view = View { conn: 77, session: sid, viewport: Size::new(40, 10), seen: Default::default() };
+    r.attach(Profile::Owner, &view).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.detach(77);
+    until("archived", || {
+        r.archive_tick();
+        r.list(Profile::Owner).is_empty()
+    })
+    .await;
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_session_with_helpers_is_not_archived_and_shows_a_warning() {
+    let dir = TmpDir::new("timer-helper");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.create_helper_for_test(sid, "sleep 30").unwrap();
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tick_for(&r, 2.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 2);
+    let info = r.session_info(Profile::Owner, sid).unwrap();
+    assert_eq!(info.archive_hold.as_deref(), Some("has helper sessions"));
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_new_input_stops_the_archive() {
+    let dir = TmpDir::new("timer-input");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    let sid = sh_session(&r, "cat");
+    let pane = first_pane(&r, sid);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    r.input(Profile::Owner, pane, key('x')).unwrap();
+    tick_for(&r, 1.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn the_timer_is_off_with_zero() {
+    let dir = TmpDir::new("timer-off");
+    let mut c = Config::default();
+    c.runner.archive_after = 0;
+    let r = Runner::with_store(c, dir.0.clone());
+    let sid = plain_session(&r);
+    r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    tick_for(&r, 1.5).await;
+    assert_eq!(r.list(Profile::Owner).len(), 1);
     r.shutdown();
 }

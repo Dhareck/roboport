@@ -23,6 +23,7 @@ use roboport_term::{PaneTerm, TermEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
+use crate::archive::{self, Facts, Step};
 use crate::done::{self, DoneMark, Marked};
 use crate::review::{self, BranchState, ReviewState};
 use crate::saved::{self, Saved, SavedSession};
@@ -164,6 +165,10 @@ struct Session {
     review: ReviewState,
     /// The session is finished; see `done.rs`
     done: Option<DoneMark>,
+    /// An archive job runs for this session
+    archiving: bool,
+    /// No new archive job before this time
+    archive_next: Option<Instant>,
 }
 
 /// A request for more access that waits for the user
@@ -235,6 +240,8 @@ pub struct Runner {
     vm_label: String,
     /// The saved session list and the offer of the last runner
     saved: Saved,
+    /// Which session each connection shows. Lock order: after `state`
+    viewers: Mutex<HashMap<u64, SessionId>>,
 }
 
 /// argv, extra env, is a shell
@@ -305,6 +312,7 @@ impl Runner {
             ides: AtomicU64::new(0),
             vm_label: vm_label(),
             saved: Saved::open(dir),
+            viewers: Mutex::new(HashMap::new()),
         })
     }
 
@@ -901,6 +909,12 @@ impl Runner {
             unfetched: s.review.unfetched,
             branch: s.branch.clone(),
             dirty: s.review.dirty,
+            archive_hold: archive::cached_hold(
+                &self.facts(st, s, false),
+                s.review.unfetched,
+                s.review.dirty,
+                s.review.vm_stopped,
+            ),
             done: s.done.as_ref().map(|d| d.by),
             done_recap: s.done.as_ref().and_then(|d| d.recap.clone()),
         }
@@ -1049,6 +1063,8 @@ impl Runner {
                 branch,
                 review: ReviewState::default(),
                 done: None,
+                archiving: false,
+                archive_next: None,
             },
         );
         drop(st);
@@ -1588,7 +1604,6 @@ impl Runner {
 
     /// Keeps a record of the session, then stops it. This does not check any rule: the caller must
     /// have checked that the session is done and that nothing is lost. A failed write stops nothing
-    #[allow(dead_code)] // the archive timer calls this
     pub(crate) fn archive_now(&self, sid: SessionId) -> Result<u64> {
         let (saved, recap) = {
             let st = self.state();
@@ -1602,6 +1617,97 @@ impl Runner {
             return Err(e);
         }
         Ok(id)
+    }
+
+    // ---- archive timer ----
+
+    /// What the archive rules need to know about a session. `attached` is read only when asked
+    fn facts(&self, st: &State, s: &Session, with_attached: bool) -> Facts {
+        let attached =
+            with_attached && self.viewers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|v| *v == s.id);
+        let mut status = AgentStatus::Idle;
+        let mut any = false;
+        for id in s.tabs.iter().flat_map(|t| layout::panes(&t.layout)) {
+            if let Some(pane) = st.panes.get(&id) {
+                let ps = pane.lock().term.status();
+                status = if any { status.max(ps) } else { ps };
+                any = true;
+            }
+        }
+        Facts {
+            confirmed_done_at: s.done.as_ref().filter(|d| d.by.confirmed()).map(|d| d.at),
+            attached,
+            status,
+            helpers: st.sessions.values().filter(|c| c.parent == Some(s.id)).count(),
+            is_helper: s.parent.is_some(),
+            devvm: s.isolation == Isolation::DevVm,
+            has_repo: s.vm.as_ref().is_some_and(|v| v.repo.is_some()),
+        }
+    }
+
+    fn step_now(&self, sid: SessionId) -> Step {
+        let st = self.state();
+        match st.sessions.get(&sid) {
+            Some(s) => archive::decide(&self.facts(&st, s, true), now(), self.config.runner.archive_after),
+            None => Step::Wait,
+        }
+    }
+
+    /// The daemon calls this every second. It starts at most one archive job, and a session that was not
+    /// safe is asked again after a minute only
+    pub fn archive_tick(self: &Arc<Self>) {
+        let after = self.config.runner.archive_after;
+        if after == 0 {
+            return;
+        }
+        let due = {
+            let mut st = self.state();
+            let t = Instant::now();
+            let found = st.sessions.values().find_map(|s| {
+                if s.archiving || s.archive_next.is_some_and(|n| n > t) {
+                    return None;
+                }
+                match archive::decide(&self.facts(&st, s, true), now(), after) {
+                    Step::Wait => None,
+                    step => Some((s.id, step)),
+                }
+            });
+            if let Some((sid, _)) = found {
+                st.sessions.get_mut(&sid).unwrap().archiving = true;
+            }
+            found
+        };
+        if let Some((sid, step)) = due {
+            let r = Arc::clone(self);
+            tokio::spawn(async move {
+                let res = r.archive_job(sid, step).await;
+                if let Err(e) = &res {
+                    tracing::info!(session = sid, "not archived: {e}");
+                }
+                if let Some(s) = r.state().sessions.get_mut(&sid) {
+                    s.archiving = false;
+                    s.archive_next = res.is_err().then(|| Instant::now() + archive::RETRY_AFTER);
+                }
+            });
+        }
+    }
+
+    async fn archive_job(self: &Arc<Self>, sid: SessionId, step: Step) -> Result<()> {
+        if step == Step::CheckBranch {
+            let res = self.check_branch(Profile::Owner, sid).await;
+            let (u, d) = (res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
+            // The warning in the sidebar comes from these numbers
+            self.store_unfetched(sid, u, d);
+            archive::judge(res.ok()).map_err(anyhow::Error::msg)?;
+        }
+        // Nothing may have changed while the VM answered
+        if self.step_now(sid) == Step::Wait {
+            bail!("the session changed");
+        }
+        let r = Arc::clone(self);
+        let id = tokio::task::spawn_blocking(move || r.archive_now(sid)).await??;
+        tracing::info!(session = sid, record = id, "archived a done session");
+        Ok(())
     }
 
     pub fn dismiss_saved(&self, profile: Profile) -> Result<()> {
@@ -1805,8 +1911,14 @@ impl Runner {
         s.size_owner = Some(view.conn);
         s.viewport = view.viewport;
         drop(st);
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).insert(view.conn, view.session);
         self.bump();
         Ok(())
+    }
+
+    /// A connection no longer shows a session
+    pub fn detach(&self, conn: u64) {
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     }
 
     /// Changed lines of the visible panes. None when the session is gone

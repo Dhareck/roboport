@@ -228,6 +228,8 @@ pub struct Runner {
     pub keep_exited: bool,
     /// Allow OSC 52 clipboard writes from naked sessions
     pub clipboard_write: bool,
+    /// Seconds after which roboport stops a session that you marked as done, and keeps a record. 0: never
+    pub archive_after: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -273,7 +275,7 @@ impl Default for Ui {
 
 impl Default for Runner {
     fn default() -> Self {
-        Self { shell: None, scrollback: 10_000, keep_exited: true, clipboard_write: true }
+        Self { shell: None, scrollback: 10_000, keep_exited: true, clipboard_write: true, archive_after: 86_400 }
     }
 }
 
@@ -405,6 +407,12 @@ mod tests {
         assert!(c.harness.contains_key("claude"));
         assert_eq!(c.harness["qwen"].env["FOO"], "1");
         assert!(c.harness["qwen"].prompt_arg);
+    }
+
+    #[test]
+    fn archive_after_is_one_day_by_default() {
+        assert_eq!(Config::default().runner.archive_after, 86_400);
+        assert_eq!(Config::parse("[runner]\narchive_after = 0").unwrap().runner.archive_after, 0);
     }
 
     #[test]

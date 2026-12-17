@@ -334,7 +334,10 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 let folded =
                     if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
                 let lead = branch.width() as u16;
-                let name_w = area.width.saturating_sub(4 + lead + (vm.len() + folded.len()) as u16) as usize;
+                // A warning mark shows when roboport would not archive this done session
+                let warn = if s.archive_hold.is_some() { " !" } else { "" };
+                let name_w =
+                    area.width.saturating_sub(4 + lead + (vm.len() + folded.len() + warn.len()) as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
                 // A bar at the left edge marks the session on screen
                 let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
@@ -344,6 +347,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     Span::styled(name, style),
                     Span::styled(vm.to_string(), Style::new().fg(th().dim)),
                     Span::styled(folded, Style::new().fg(th().dim)),
+                    Span::styled(warn, Style::new().fg(th().attention).add_modifier(Modifier::BOLD)),
                     Span::raw(" "),
                     status_glyph(app, s.status, exit, s.done.is_some()),
                 ])

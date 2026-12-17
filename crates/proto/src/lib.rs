@@ -304,6 +304,8 @@ pub struct SessionInfo {
     pub done_recap: Option<String>,
     /// DevVM with a repo: files in the VM with changes that are not committed. None means unknown (never 0)
     pub dirty: Option<u32>,
+    /// A session that is done and would not be archived, with the reason (for the sidebar)
+    pub archive_hold: Option<String>,
 }
 
 impl SessionInfo {

@@ -328,13 +328,16 @@ impl App {
             && (s.done.is_some() || now().saturating_sub(s.last_activity) > self.config.ui.collapse_idle_after)
     }
 
-    /// Text for the footer when the sidebar row of a session is selected: the recap of the agent
+    /// Text for the footer when the sidebar row of a session is selected: why roboport would not archive it, or the recap of the agent
     pub fn selected_note(&self) -> Option<String> {
         if self.focus != Focus::Sidebar {
             return None;
         }
         let Some(Item::Session(id)) = self.items().get(self.selected).cloned() else { return None };
         let s = self.sessions.get(&id)?;
+        if let Some(why) = &s.archive_hold {
+            return Some(format!("not archived: {why}"));
+        }
         s.done_recap.as_ref().filter(|_| s.done.is_some()).map(|r| format!("done: {r}"))
     }
 
@@ -2449,6 +2452,27 @@ mod tests {
         assert_eq!(app.selected_note().as_deref(), Some("done: tests pass"));
         app.focus = Focus::Panes;
         assert_eq!(app.selected_note(), None);
+    }
+
+    #[test]
+    fn a_warning_mark_and_note_show_for_a_done_session_that_would_not_be_archived() {
+        let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User));
+        s.archive_hold = Some("3 commits not fetched".into());
+        s.done_recap = Some("tests pass".into());
+        let (mut app, _rx) = done_app(vec![s, mk_done(2, None, AgentStatus::Idle, Some(DoneBy::User))]);
+        app.expanded.insert("p".into());
+        app.focus = Focus::Sidebar;
+        app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+        // The warning wins over the recap
+        assert_eq!(app.selected_note().as_deref(), Some("not archived: 3 commits not fetched"));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let rows: Vec<String> =
+            (0..30).map(|y| (0..30).map(|x| buf[(x, y)].symbol().to_owned()).collect::<String>()).collect();
+        let row = |name: &str| rows.iter().find(|r| r.contains(name)).cloned().unwrap_or_default();
+        assert!(row("s1").contains("s1 !"), "{rows:?}");
+        assert!(!row("s2").contains('!'), "{rows:?}");
     }
 
     #[test]
