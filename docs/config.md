@@ -192,6 +192,79 @@ OPENAI_API_KEY = "openai"
 
 If you did not set the secret, the VM starts without the variable, and the pane shows a note.
 
+## [project.NAME]
+A project table sets DevVM settings for one project.
+It lets two projects have different network allowlists, secrets, setup scripts and VM sizes, with no flags.
+
+```toml
+[project.web]
+cpus = 4
+memory_mb = 4096
+setup = "apk add --no-cache bash curl git nodejs npm"
+
+[project.web.network]
+presets = ["agent", "github", "registries"]
+allow = ["*.example.com"]
+
+[project.docs.network]
+presets = ["agent"]
+ports = [443]
+
+[project.docs]
+secret_env = {}
+```
+
+### Which table applies
+- NAME is the folder name of the git repository root of the session folder
+  - Example: the session folder is `~/dev/web/src`, the repo root is `~/dev/web`, so NAME is `web`
+- If the session folder is not in a git repository, NAME is the name of the session folder itself
+- The match is exact and case-sensitive
+- Two repositories with the same folder name use the same table
+- If no table has the name, the session uses the `[devvm]` settings only
+- A name with a dot or a space needs quotes: `[project."my.app"]`
+
+### Settings
+| Setting | Meaning |
+|---|---|
+| `network.presets` | replaces `devvm.network.presets` |
+| `network.allow` | replaces `devvm.network.allow` |
+| `network.ports` | replaces `devvm.network.ports` |
+| `secret_env` | replaces all of `devvm.secret_env`; `{}` gives the VM no secrets |
+| `setup` | replaces `devvm.setup`; the project gets its own VM image |
+| `cpus` | replaces `devvm.cpus` |
+| `memory_mb` | replaces `devvm.memory_mb` |
+
+- A setting that you do not write keeps the `[devvm]` value
+- A setting replaces the whole `[devvm]` value; it does not add to it
+  - To keep the default domains and add one, write all presets and the domain in the project table
+- An unknown key, an unknown preset, an invalid domain or `cpus = 0` is an error, and the runner does not start
+
+### Order of settings
+Each setting comes from the first place in this list that sets it:
+
+1. An explicit choice for one session: a flag or a composer choice
+2. The `[project.NAME]` table
+3. The `[devvm]` table
+4. The built-in default
+
+```mermaid
+flowchart LR
+    d["built-in default"] --> g["[devvm]"] --> p["[project.NAME]"] --> f["flag or composer choice"]
+```
+
+DevVM sessions have no flag for network or secrets today, so the project table is the most specific source for them.
+Helper sessions that a DevVM agent starts use the access of their parent as the default, and need approval for more.
+
+### Security
+- roboport reads project tables only from `~/.config/roboport/config.toml`
+- A file in a repository can never set them, so a repository cannot widen its own access
+- A remote client can use a project only if the project has no more access than `[devvm]` gives
+  - Otherwise the runner refuses to create the session, and says which access is too wide
+  - A project with less access always works
+
+The composer shows the project table that applies when Isolation is `devvm`.
+The config is read at the start, so run `roboport runner stop` after a change.
+
 ## Files and folders that roboport uses
 | Path | Contents |
 |---|---|
