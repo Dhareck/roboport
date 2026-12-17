@@ -552,7 +552,7 @@ impl Runner {
                     self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
                 }
                 // Only the focused pane may copy: a pane in the background or in another tab cannot change the clipboard
-                TermEvent::ClipboardStore(text) if self.is_active_pane(&pane) => {
+                TermEvent::ClipboardStore(text) if self.is_active_pane(pane) => {
                     self.emit(RunnerEvent::Clipboard { session: pane.session, text })
                 }
                 TermEvent::ClipboardStore(_) => {}
@@ -1998,7 +1998,7 @@ impl Runner {
             seen.search = search;
             // A frame has a size limit, and a screen full of long links can pass it
             for lines in split_lines(lines) {
-                out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset, search: search.clone() });
+                out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset, search });
             }
         }
         // Forget panes that are no longer visible so they redraw fully when shown again

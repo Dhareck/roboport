@@ -677,6 +677,7 @@ impl App {
             }
             Event::Paste(_) if !self.approvals.is_empty() => Effect::None,
             Event::Paste(text) => {
+                let text = cap_paste(text);
                 if let Some(ov) = &mut self.overlay {
                     match ov {
                         Overlay::Composer(c) => {
@@ -789,8 +790,8 @@ impl App {
             && k.modifiers == CM::CONTROL
             && self.session().is_some_and(|s| s.isolation == Isolation::DevVm)
             && let Some(p) = self.active_pane()
-            && self.paste_host_clipboard(p)
         {
+            self.paste_host_clipboard(p, to_proto(&k));
             return Effect::None;
         }
         if let (Some(p), Some(key)) = (self.active_pane(), to_proto(&k)) {
@@ -1284,18 +1285,22 @@ impl App {
         self.focus = Focus::Panes;
     }
 
-    fn paste_host_clipboard(&mut self, pane: PaneId) -> bool {
-        match crate::clipboard::read() {
-            Some(crate::clipboard::Clip::Text(text)) => {
-                self.send(ClientMsg::Input { pane, event: InputEvent::Paste(text) });
-                true
+    /// Reads the host clipboard on its own thread: the tools can take seconds, and the IDE must keep
+    /// drawing. An empty clipboard sends the key itself
+    fn paste_host_clipboard(&mut self, pane: PaneId, key: Option<roboport_proto::KeyEvent>) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let msg = match crate::clipboard::read() {
+                Some(crate::clipboard::Clip::Text(text)) => {
+                    Some(ClientMsg::Input { pane, event: InputEvent::Paste(cap_paste(text)) })
+                }
+                Some(crate::clipboard::Clip::Png(png)) => Some(ClientMsg::PasteImage { pane, png }),
+                None => key.map(|k| ClientMsg::Input { pane, event: InputEvent::Key(k) }),
+            };
+            if let Some(m) = msg {
+                let _ = tx.send(m);
             }
-            Some(crate::clipboard::Clip::Png(png)) => {
-                self.send(ClientMsg::PasteImage { pane, png });
-                true
-            }
-            None => false,
-        }
+        });
     }
 
     fn link_at(&self, pane: PaneId, col: u16, row: u16) -> Option<String> {
@@ -1696,6 +1701,20 @@ pub fn approval_rows(a: &ApprovalInfo, width: u16) -> u16 {
         .iter()
         .map(|(_, t)| unicode_width::UnicodeWidthStr::width(t.as_str()).max(1).div_ceil(w) as u16)
         .sum()
+}
+
+/// The runner closes a connection that sends a frame over 16 MiB, so a huge paste is cut
+const MAX_PASTE: usize = 1024 * 1024;
+
+fn cap_paste(mut text: String) -> String {
+    if text.len() > MAX_PASTE {
+        let mut end = MAX_PASTE;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
 }
 
 #[cfg(test)]

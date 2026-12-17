@@ -305,7 +305,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         area
     };
     let tree = app.tree_items();
-    let items: Vec<Item> = tree.iter().map(|(it, _)| it.clone()).collect();
+    let items: Vec<&Item> = tree.iter().map(|(it, _)| it).collect();
     let sidebar_focused = app.focus == Focus::Sidebar;
     // Keep the selection visible
     let skip = app.selected.saturating_sub(area.height.saturating_sub(1) as usize);

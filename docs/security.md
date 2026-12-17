@@ -110,6 +110,8 @@ A program can send control sequences to the terminal, so roboport does not pass 
 - A terminal emulator in the runner reads all output, and the IDE draws the result again
 - Window titles and notification texts lose their control characters, and have a length limit
 - Clipboard reads (OSC 52) get no answer
+- Clipboard writes (OSC 52) work only from the focused pane, up to 1 MiB
+- Escape strings that are too long are cut, and an oversize screen goes in several updates
 - A pane can draw only in its own area
 
 A program can draw a false roboport dialog in its own pane.
