@@ -3,7 +3,8 @@
 use std::path::Path;
 
 use roboport_core::config::{Config, ProjectFolder};
-use roboport_proto::{CommandSpec, Isolation, SavedInfo, SessionId, SessionInfo};
+use roboport_proto::text::{DiffLine, clean_text, diff_line_kind};
+use roboport_proto::{CommandSpec, Isolation, Review, SavedInfo, SessionId, SessionInfo};
 
 use crate::textbuf::TextBuf;
 
@@ -207,6 +208,66 @@ pub enum Overlay {
     Help,
     /// Actions for one session, opened with a right click at the given cell
     Menu(Menu),
+    /// Diff of a DevVM branch, with the choice to fetch
+    Review(Box<ReviewView>),
+}
+
+pub struct ReviewView {
+    pub session: SessionId,
+    pub review: Review,
+    /// Text lines; the kind gives the color, None is a plain line
+    pub lines: Vec<(String, Option<DiffLine>)>,
+    pub scroll: usize,
+}
+
+impl ReviewView {
+    pub fn new(session: SessionId, review: Review) -> Self {
+        // The runner cleaned the text; clean again, and draw tabs as spaces
+        let tidy = |t: &str| clean_text(t.as_bytes()).text.replace('\t', "    ");
+        let mut lines: Vec<(String, Option<DiffLine>)> = Vec::new();
+        for l in tidy(&review.stat).lines() {
+            lines.push((l.to_owned(), None));
+        }
+        if !lines.is_empty() {
+            lines.push((String::new(), None));
+        }
+        for l in tidy(&review.diff).lines() {
+            lines.push((l.to_owned(), Some(diff_line_kind(l))));
+        }
+        if review.truncated {
+            lines.push(("[diff cut at 512 KiB; run git diff in your repo after the fetch to see all]".into(), None));
+        }
+        if lines.is_empty() {
+            lines.push(("no commits on the branch yet".into(), None));
+        }
+        Self { session, review, lines, scroll: 0 }
+    }
+
+    /// Moves the view; stays inside the text
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max = self.lines.len().saturating_sub(1) as isize;
+        self.scroll = (self.scroll as isize + delta).clamp(0, max) as usize;
+    }
+
+    /// The facts line above the text
+    pub fn summary(&self) -> String {
+        let r = &self.review;
+        let unfetched = r.unfetched.map_or("?".to_string(), |n| n.to_string());
+        let mut s = format!("{} commits, {unfetched} not fetched", r.commits);
+        if r.dirty > 0 {
+            s += &format!(", {} files not committed (not fetched)", r.dirty);
+        }
+        if r.rewritten {
+            s += ", history rewritten";
+        }
+        if r.removed > 0 {
+            s += &format!(", {} characters removed", r.removed);
+        }
+        if r.truncated {
+            s += ", diff cut";
+        }
+        s
+    }
 }
 
 pub struct Menu {
