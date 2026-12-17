@@ -27,6 +27,12 @@ enum Cmd {
     Ls,
     /// Stop a session that this session started
     Kill { id: SessionId },
+    /// Tell roboport that this session is finished. It only collapses the session in the IDE
+    Done {
+        /// A short text for the user, shown in a notification
+        #[arg(long)]
+        recap: Option<String>,
+    },
 }
 
 #[derive(clap::Args, Default)]
@@ -179,6 +185,7 @@ fn print_ok(ok: AgentOk) {
             }
         }
         AgentOk::Killed => println!("stopped"),
+        AgentOk::Done => println!("marked done"),
     }
 }
 
@@ -187,6 +194,7 @@ fn run(cli: Cli) -> Result<AgentReply, String> {
         Cmd::Whoami => AgentRequest::Whoami,
         Cmd::Ls => AgentRequest::ListChildren,
         Cmd::Kill { id } => AgentRequest::KillChild(id),
+        Cmd::Done { recap } => AgentRequest::Done { recap },
         Cmd::New(a) => {
             let base = if a.changes_network() && !a.net_reset {
                 match ask(&AgentRequest::Whoami)? {
@@ -240,6 +248,16 @@ mod tests {
             Cmd::New(a) => a,
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn done_takes_an_optional_recap() {
+        let req = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().cmd {
+            Cmd::Done { recap } => recap,
+            _ => unreachable!(),
+        };
+        assert_eq!(req(&["roboport-agent", "done"]), None);
+        assert_eq!(req(&["roboport-agent", "done", "--recap", "tests pass"]).as_deref(), Some("tests pass"));
     }
 
     #[test]

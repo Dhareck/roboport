@@ -18,8 +18,13 @@ use crate::vt::{AlacrittyVt, Vt, VtEvent, VtOptions};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TermEvent {
     PtyWrite(Vec<u8>),
-    Notify { title: String, body: String },
+    Notify {
+        title: String,
+        body: String,
+    },
     ClipboardStore(String),
+    /// A hook or the agent says that the work is done; this is a hint
+    Done,
 }
 
 const MAX_TITLE: usize = 200;
@@ -78,6 +83,7 @@ impl PaneTerm {
         for ev in osc {
             match ev {
                 OscEvent::Progress(s) => self.status.on_progress(s),
+                OscEvent::Wait(kind) if kind == "done" => out.push(TermEvent::Done),
                 OscEvent::Wait(kind) => self.status.on_wait(&kind),
                 OscEvent::Notify { title, body } => {
                     self.status.on_attention();
@@ -173,5 +179,22 @@ impl PaneTerm {
 
     pub fn on_exit(&mut self) {
         self.status.on_exit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn done_hook_gives_an_event_and_no_status_change() {
+        let mut t = PaneTerm::new(Size::new(20, 5), VtOptions { scrollback: 10, clipboard_write: false });
+        let ev = t.feed(b"\x1b]7701;roboport;done\x07");
+        assert_eq!(ev, [TermEvent::Done]);
+        assert_eq!(t.status(), AgentStatus::Idle);
+        // Other kinds still reach the tracker
+        let ev = t.feed(b"\x1b]7701;roboport;permission\x07");
+        assert!(ev.is_empty());
+        assert_eq!(t.status(), AgentStatus::Permission);
     }
 }

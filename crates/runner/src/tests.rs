@@ -735,3 +735,16 @@ async fn a_new_tab_clears_the_mark() {
     assert_eq!(done_of(&runner, sid), None);
     runner.shutdown();
 }
+
+#[tokio::test]
+async fn done_hook_in_a_pane_gives_an_agent_hint_that_the_user_can_confirm() {
+    let runner = Runner::new(Config::default());
+    let sid = sh_session(&runner, "sleep 0.4; printf '\\033]7701;roboport;done\\007'; sleep 30");
+    until("done hint", || done_of(&runner, sid).is_some()).await;
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::Agent));
+    // The hint stops nothing
+    assert_ne!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Exited);
+    runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
+    assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
+    runner.shutdown();
+}

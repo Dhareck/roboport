@@ -522,6 +522,7 @@ impl Runner {
                     self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
                 }
                 TermEvent::ClipboardStore(text) => self.emit(RunnerEvent::Clipboard { session: pane.session, text }),
+                TermEvent::Done => self.set_done(pane.session, DoneBy::Agent, None),
                 TermEvent::PtyWrite(_) => {}
             }
         }
@@ -1528,6 +1529,11 @@ impl Runner {
                     Ok(()) => AgentReply::Ok(AgentOk::Killed),
                     Err(e) => AgentReply::Error(format!("{e:#}")),
                 }
+            }
+            AgentRequest::Done { recap } => {
+                drop(st);
+                self.set_done(sid, DoneBy::Agent, recap.as_deref());
+                AgentReply::Ok(AgentOk::Done)
             }
             AgentRequest::CreateSession(c) => {
                 drop(st);

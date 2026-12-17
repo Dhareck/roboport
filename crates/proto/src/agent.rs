@@ -41,6 +41,10 @@ pub enum AgentRequest {
     ListChildren,
     /// Stop a session that this session started
     KillChild(SessionId),
+    /// This session is finished. A hint only: nothing stops and nothing is deleted
+    Done {
+        recap: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +70,7 @@ pub enum AgentOk {
     Created(SessionId),
     Children(Vec<ChildInfo>),
     Killed,
+    Done,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +141,9 @@ mod tests {
         });
         let mut data = to_payload(&req);
         assert_eq!(from_payload::<AgentRequest>(&data).unwrap(), req);
+        let done = AgentRequest::Done { recap: Some("all tests pass".into()) };
+        assert_eq!(from_payload::<AgentRequest>(&to_payload(&done)).unwrap(), done);
+        assert_eq!(from_payload::<AgentOk>(&to_payload(&AgentOk::Done)).unwrap(), AgentOk::Done);
         data.push(0);
         assert!(matches!(from_payload::<AgentRequest>(&data), Err(DecodeError::Trailing)));
         assert!(from_payload::<AgentRequest>(&[200, 1, 2]).is_err());
