@@ -264,6 +264,8 @@ pub struct SessionInfo {
     pub done: Option<DoneBy>,
     /// Text that the agent gave with its done mark
     pub done_recap: Option<String>,
+    /// DevVM with a repo: files in the VM with changes that are not committed. None means unknown (never 0)
+    pub dirty: Option<u32>,
 }
 
 impl SessionInfo {

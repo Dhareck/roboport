@@ -616,6 +616,9 @@ async fn review_needs_a_devvm_session() {
     assert!(e.contains("no such session"), "{e}");
     // No VM means no count, never 0
     assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().unfetched, None);
+    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().dirty, None);
+    let e = runner.check_branch(Profile::Owner, sid).await.unwrap_err().to_string();
+    assert!(e.contains("not a DevVM session"), "{e}");
     runner.shutdown();
 }
 

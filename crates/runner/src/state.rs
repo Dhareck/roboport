@@ -24,7 +24,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 use crate::agent::{self, Bucket, ChildPlan};
 use crate::done::{self, DoneMark, Marked};
-use crate::review::{self, ReviewState};
+use crate::review::{self, BranchState, ReviewState};
 use crate::saved::{Saved, SavedSession};
 
 #[derive(Debug, Clone)]
@@ -675,8 +675,14 @@ impl Runner {
         let tip = repo::fetch_back(&vm, r).await?;
         // The VM branch can have a new commit since the bundle; ask the VM what is left
         self.set_stale(sid);
-        let _ = self.refresh_one(sid).await;
-        Ok(format!("{} in {}: {tip}", r.branch, r.host_root.display()))
+        let left = self.refresh_one(sid).await.ok().flatten();
+        let status = self.session_info(Profile::Owner, sid).map(|i| i.status);
+        let done = status.is_some_and(|s| review::fetch_marks_done(left, s));
+        if done {
+            self.set_done(sid, DoneBy::Fetch, None);
+        }
+        let note = if done { " (marked done)" } else { "" };
+        Ok(format!("{} in {}: {tip}{note}", r.branch, r.host_root.display()))
     }
 
     /// The VM is gone: the count is unknown from now on
@@ -684,6 +690,7 @@ impl Runner {
         if let Some(s) = self.state().sessions.get_mut(&sid) {
             s.review.vm_stopped = true;
             s.review.unfetched = None;
+            s.review.dirty = None;
         }
         self.emit(RunnerEvent::Session(sid));
     }
@@ -707,12 +714,13 @@ impl Runner {
     }
 
     /// Stores the result of a query. The count is unknown after an error
-    fn store_unfetched(&self, sid: SessionId, count: Option<u32>) {
+    fn store_unfetched(&self, sid: SessionId, count: Option<u32>, dirty: Option<u32>) {
         let changed = {
             let mut st = self.state();
             let Some(s) = st.sessions.get_mut(&sid) else { return };
-            let changed = s.review.unfetched != count;
+            let changed = s.review.unfetched != count || s.review.dirty != dirty;
             s.review.unfetched = count;
+            s.review.dirty = dirty;
             s.review.checked = Some(Instant::now());
             s.review.stale = false;
             s.review.in_flight = false;
@@ -750,31 +758,39 @@ impl Runner {
             Ok::<_, anyhow::Error>(review::build_review(&r.branch, &base, host_tip.as_deref(), &raw))
         }
         .await;
-        self.store_unfetched(sid, res.as_ref().ok().and_then(|r| r.unfetched));
+        self.store_unfetched(sid, res.as_ref().ok().and_then(|r| r.unfetched), res.as_ref().ok().map(|r| r.dirty));
         res
     }
 
     /// Fresh count of commits that are not in the host repo yet. Never the cached value.
-    /// Only `Ok(0)` means that nothing is lost; an error means unknown.
-    /// A later archive step must also look at `dirty`, which this call does not return
+    /// Only `Ok(0)` means that no commit is lost; an error means unknown.
+    /// Files that are not committed are not in the count: use `check_branch` for them
     pub async fn check_unfetched(&self, profile: Profile, sid: SessionId) -> Result<u32> {
+        Ok(self.check_branch(profile, sid).await?.unfetched)
+    }
+
+    /// Fresh state of the session branch in the VM: commits not fetched, and files not committed
+    pub async fn check_branch(&self, profile: Profile, sid: SessionId) -> Result<BranchState> {
         let vm = self.repo_vm(profile, sid)?;
         let r = vm.repo.as_ref().context("this session has no repo")?;
         let host_tip = repo::host_tip(r).await;
         let raw = tokio::time::timeout(review::QUERY_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), false))
             .await
             .context("the VM took too long")??;
-        Ok(roboport_devvm::repo::unfetched(&raw.meta, host_tip.as_deref()))
+        Ok(BranchState {
+            unfetched: roboport_devvm::repo::unfetched(&raw.meta, host_tip.as_deref()),
+            dirty: raw.meta.dirty,
+        })
     }
 
-    /// Updates the cached count of one session
-    async fn refresh_one(&self, sid: SessionId) -> Result<()> {
+    /// Updates the cached count of one session. None when another query runs for it
+    async fn refresh_one(&self, sid: SessionId) -> Result<Option<BranchState>> {
         if !self.claim_review(sid) {
-            return Ok(());
+            return Ok(None);
         }
-        let res = self.check_unfetched(Profile::Owner, sid).await;
-        self.store_unfetched(sid, res.as_ref().ok().copied());
-        res.map(|_| ())
+        let res = self.check_branch(Profile::Owner, sid).await;
+        self.store_unfetched(sid, res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
+        res.map(Some)
     }
 
     /// The daemon calls this every second. It starts at most one query, and only for a session that
@@ -862,6 +878,7 @@ impl Runner {
             parent: s.parent,
             unfetched: s.review.unfetched,
             branch: s.branch.clone(),
+            dirty: s.review.dirty,
             done: s.done.as_ref().map(|d| d.by),
             done_recap: s.done.as_ref().and_then(|d| d.recap.clone()),
         }

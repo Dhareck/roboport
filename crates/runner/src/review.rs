@@ -19,6 +19,8 @@ pub const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 pub struct ReviewState {
     /// None means unknown. Never 0 unless the runner checked it
     pub unfetched: Option<u32>,
+    /// Files with changes that are not committed; None means unknown
+    pub dirty: Option<u32>,
     pub checked: Option<std::time::Instant>,
     /// Something happened that can change the count (agent turn ended, fetch)
     pub stale: bool,
@@ -57,6 +59,28 @@ pub fn needs_refresh(
         Some(t) if stale => t >= REFRESH_MIN,
         Some(t) => t >= REFRESH_EVERY,
     }
+}
+
+/// What the VM says about the work of the session branch, from a fresh query
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BranchState {
+    /// Commits that the host repo does not have
+    pub unfetched: u32,
+    /// Files with changes that are not committed
+    pub dirty: u32,
+}
+
+impl BranchState {
+    /// Nothing is lost if the session ends now
+    pub fn clean(self) -> bool {
+        self.unfetched == 0 && self.dirty == 0
+    }
+}
+
+/// A fetch that took everything marks the session as done, but only when the agent does not work.
+/// `branch` is None when the query failed: unknown is never clean
+pub fn fetch_marks_done(branch: Option<BranchState>, status: roboport_proto::AgentStatus) -> bool {
+    branch.is_some_and(BranchState::clean) && status == roboport_proto::AgentStatus::Idle
 }
 
 fn short(id: &str) -> String {
@@ -106,6 +130,18 @@ mod tests {
             (r.base.as_str(), r.tip.as_str(), r.unfetched, r.rewritten),
             ("0123456789", "abcdef0123", Some(2), false)
         );
+    }
+
+    #[test]
+    fn a_fetch_marks_done_only_for_a_clean_branch_and_an_idle_agent() {
+        use roboport_proto::AgentStatus::*;
+        let b = |unfetched, dirty| Some(BranchState { unfetched, dirty });
+        assert!(fetch_marks_done(b(0, 0), Idle));
+        assert!(!fetch_marks_done(None, Idle), "unknown is not clean");
+        assert!(!fetch_marks_done(b(1, 0), Idle), "the agent made a new commit");
+        assert!(!fetch_marks_done(b(0, 2), Idle), "files that are not committed");
+        assert!(!fetch_marks_done(b(0, 0), Working));
+        assert!(!fetch_marks_done(b(0, 0), Question));
     }
 
     #[test]
