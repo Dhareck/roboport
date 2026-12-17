@@ -1986,7 +1986,10 @@ impl Runner {
             seen.cursor = cursor;
             seen.offset = offset;
             seen.search = search;
-            out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset, search });
+            // A frame has a size limit, and a screen full of long links can pass it
+            for lines in split_lines(lines) {
+                out.push(PaneUpdate { pane: id, size, lines, cursor, display_offset: offset, search: search.clone() });
+            }
         }
         // Forget panes that are no longer visible so they redraw fully when shown again
         let visible: Vec<PaneId> =
@@ -1997,6 +2000,28 @@ impl Runner {
         }
         Some(out)
     }
+}
+
+/// Bytes that a screen update of one line can take, about
+fn line_weight(cells: &[roboport_proto::Cell]) -> usize {
+    cells.iter().map(|c| 16 + c.link.as_ref().map_or(0, String::len) + c.extra.as_ref().map_or(0, String::len)).sum()
+}
+
+/// Cuts the changed lines into groups that fit in one frame. Each group is a full update
+fn split_lines(lines: Vec<(u16, Vec<roboport_proto::Cell>)>) -> Vec<Vec<(u16, Vec<roboport_proto::Cell>)>> {
+    const BUDGET: usize = 2 * 1024 * 1024;
+    let mut groups = vec![Vec::new()];
+    let mut weight = 0;
+    for line in lines {
+        let w = line_weight(&line.1);
+        if weight + w > BUDGET && weight > 0 {
+            groups.push(Vec::new());
+            weight = 0;
+        }
+        weight += w;
+        groups.last_mut().expect("one group").push(line);
+    }
+    groups
 }
 
 fn desktop_notify(title: &str, body: &str) {
@@ -2068,5 +2093,22 @@ async fn route_vm_events(runner: std::sync::Weak<Runner>, sid: SessionId, mut rx
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    #[test]
+    fn heavy_screens_go_in_several_updates() {
+        let cell = |n: usize| roboport_proto::Cell { link: Some("x".repeat(n)), ..Default::default() };
+        let heavy = |row| (row, (0..1000).map(|_| cell(500)).collect::<Vec<_>>());
+        // 40 lines of about 0.5 MB: 20 MB in all, and no group over the budget
+        let groups = split_lines((0..40).map(heavy).collect());
+        assert!(groups.len() > 1);
+        assert!(groups.iter().all(|g| g.iter().map(|l| line_weight(&l.1)).sum::<usize>() <= 2 * 1024 * 1024 + 600_000));
+        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 40);
+        assert_eq!(split_lines(Vec::new()).len(), 1);
     }
 }

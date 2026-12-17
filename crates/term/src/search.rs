@@ -50,10 +50,14 @@ struct Ch {
     end: usize,
 }
 
+/// A search stops here; more matches cost memory and no one reads them
+pub const MAX_MATCHES: usize = 10_000;
+pub const MAX_QUERY: usize = 256;
+
 /// All non-overlapping matches, in order from the oldest line
 pub fn find(grid: &Grid<TermCell>, query: &str) -> Vec<Match> {
     let ic = ignores_case(query);
-    let needle: Vec<char> = query.chars().map(|c| fold(c, ic)).collect();
+    let needle: Vec<char> = query.chars().take(MAX_QUERY).map(|c| fold(c, ic)).collect();
     if needle.is_empty() {
         return Vec::new();
     }
@@ -86,6 +90,9 @@ pub fn find(grid: &Grid<TermCell>, query: &str) -> Vec<Match> {
         if !wrapped || line == bottom {
             find_in(&hay, &needle, &mut out);
             hay.clear();
+            if out.len() >= MAX_MATCHES {
+                break;
+            }
         }
     }
     out
@@ -94,7 +101,7 @@ pub fn find(grid: &Grid<TermCell>, query: &str) -> Vec<Match> {
 fn find_in(hay: &[Ch], needle: &[char], out: &mut Vec<Match>) {
     let n = needle.len();
     let mut i = 0;
-    while i + n <= hay.len() {
+    while i + n <= hay.len() && out.len() < MAX_MATCHES {
         if hay[i..i + n].iter().zip(needle).all(|(h, c)| h.c == *c) {
             let mut segs: Vec<Seg> = Vec::new();
             for h in &hay[i..i + n] {

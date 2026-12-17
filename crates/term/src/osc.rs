@@ -2,6 +2,10 @@
 //! notifications (OSC 9, 99, 777), progress (OSC 9;4) and the roboport status hook (OSC 7701)
 
 const MAX_OSC: usize = 8192;
+/// Longest OSC string that the emulator may see. The emulator keeps the whole string in memory,
+/// so the scanner cuts a longer one with CAN. Only OSC 52 (copy to clipboard) may be long
+const MAX_OSC_VT: usize = 4096;
+const MAX_OSC_52: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
@@ -28,17 +32,22 @@ enum State {
 pub struct OscScanner {
     state: State,
     buf: Vec<u8>,
+    /// Bytes of the OSC string so far, also the ones that `buf` does not keep
+    len: usize,
 }
 
 impl OscScanner {
-    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscEvent>) {
+    /// Reads `bytes` and returns the positions where the emulator must see CAN, because a
+    /// string is too long
+    pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscEvent>) -> Vec<usize> {
+        let mut cuts = Vec::new();
         let mut i = 0;
         while i < bytes.len() {
             // Most output holds no escape at all: skip to the next one
             if matches!(self.state, State::Ground) {
                 match bytes[i..].iter().position(|&b| b == 0x1b) {
                     Some(n) => i += n,
-                    None => return,
+                    None => return cuts,
                 }
             }
             let b = bytes[i];
@@ -54,6 +63,7 @@ impl OscScanner {
                 State::Esc => match b {
                     b']' => {
                         self.buf.clear();
+                        self.len = 0;
                         State::Osc
                     }
                     0x1b => State::Esc,
@@ -68,10 +78,18 @@ impl OscScanner {
                     // CAN and SUB abort the sequence
                     0x18 | 0x1a => State::Ground,
                     _ => {
+                        self.len += 1;
                         if self.buf.len() < MAX_OSC {
                             self.buf.push(b);
                         }
-                        State::Osc
+                        let limit = if self.buf.starts_with(b"52;") { MAX_OSC_52 } else { MAX_OSC_VT };
+                        if self.len > limit {
+                            cuts.push(i - 1);
+                            self.buf.clear();
+                            State::Ground
+                        } else {
+                            State::Osc
+                        }
                     }
                 },
                 State::OscEsc => {
@@ -80,6 +98,7 @@ impl OscScanner {
                         State::Ground
                     } else if b == b']' {
                         self.buf.clear();
+                        self.len = 0;
                         State::Osc
                     } else {
                         State::Ground
@@ -87,6 +106,7 @@ impl OscScanner {
                 }
             };
         }
+        cuts
     }
 
     fn finish(&mut self, out: &mut Vec<OscEvent>) {

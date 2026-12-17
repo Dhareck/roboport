@@ -1,6 +1,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -17,8 +18,13 @@ pub struct Pty {
     pub master: Box<dyn MasterPty + Send>,
     /// Input for the program; a thread writes it, so a full PTY never blocks the caller
     input: mpsc::Sender<Vec<u8>>,
+    /// Bytes that wait for the writer thread
+    queued: Arc<AtomicUsize>,
     pub child: Box<dyn Child + Send + Sync>,
 }
+
+/// Input that may wait for a program that does not read
+const MAX_QUEUED: usize = 4 * 1024 * 1024;
 
 /// Env vars from an outer multiplexer that would confuse programs in the pane
 const STRIP_ENV: &[&str] = &["TMUX", "TMUX_PANE", "ZELLIJ", "ZELLIJ_SESSION_NAME", "STY"];
@@ -44,22 +50,31 @@ pub fn spawn(spec: SpawnSpec) -> Result<(Pty, Box<dyn Read + Send>)> {
     let reader = pair.master.try_clone_reader().context("pty reader")?;
     let mut writer = pair.master.take_writer().context("pty writer")?;
     let (input, rx) = mpsc::channel::<Vec<u8>>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let thread_queued = Arc::clone(&queued);
     std::thread::Builder::new()
         .name("pty-writer".into())
         .spawn(move || {
             for bytes in rx {
-                if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
+                let n = bytes.len();
+                let failed = writer.write_all(&bytes).and_then(|_| writer.flush()).is_err();
+                thread_queued.fetch_sub(n, Ordering::Relaxed);
+                if failed {
                     break;
                 }
             }
         })
         .context("spawn pty writer")?;
-    Ok((Pty { master: pair.master, input, child }, reader))
+    Ok((Pty { master: pair.master, input, queued, child }, reader))
 }
 
 impl Pty {
     /// Queues bytes for the program. Does not block
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
+        if self.queued.load(Ordering::Relaxed) > MAX_QUEUED {
+            anyhow::bail!("the pane program does not read its input");
+        }
+        self.queued.fetch_add(bytes.len(), Ordering::Relaxed);
         self.input.send(bytes.to_vec()).ok().context("the pane program has closed its input")
     }
 
