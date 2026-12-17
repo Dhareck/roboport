@@ -429,7 +429,7 @@ impl Drop for TmpDir {
 
 /// The file that a runner leaves with one live session
 fn save_live(dir: &TmpDir, s: crate::saved::SavedSession) {
-    let file = crate::saved::SavedFile { live: vec![s], offer: Vec::new() };
+    let file = crate::saved::SavedFile { live: vec![s], ..Default::default() };
     crate::saved::write(&dir.0.join("sessions.json"), &file).unwrap();
 }
 
@@ -834,4 +834,108 @@ async fn a_bad_conversation_id_is_refused_before_a_process_starts() {
     let cmd = CommandSpec::ResumeId { name: "h".into(), id: CONVERSATION.into() };
     let e = Runner::new(none).create_session(Profile::Owner, session_req("n", cmd)).unwrap_err().to_string();
     assert!(e.contains("cannot resume one conversation"), "{e}");
+}
+
+// ---- archive ----
+
+fn archive_req(runner: &std::sync::Arc<Runner>, name: &str, cmd: CommandSpec) -> SessionId {
+    runner.create_session(Profile::Owner, session_req(name, cmd)).unwrap()
+}
+
+#[tokio::test]
+async fn an_archived_session_is_stopped_kept_and_restored_with_its_conversation() {
+    let dir = TmpDir::new("archive");
+    let r = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = archive_req(&r, "api", CommandSpec::Harness { name: "h".into(), prompt: None });
+    assert!(screen_has(&r, sid, "ARGS:").await);
+    r.mark_done(Profile::Owner, sid, true, true, Some("tests pass")).unwrap();
+    let id = r.archive_now(sid).unwrap();
+    assert!(r.list(Profile::Owner).is_empty(), "the session stopped");
+
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].id, list[0].name.as_str(), list[0].mark().as_str()), (id, "api", "resumes conversation"));
+    assert!(list[0].last_screen.is_empty());
+    let shown = r.archive_show(Profile::Owner, id).unwrap();
+    assert!(shown.last_screen.iter().any(|l| l == "ARGS:"), "{:?}", shown.last_screen);
+    assert_eq!(shown.done_recap.as_deref(), Some("tests pass"));
+
+    let new = r.archive_restore(Profile::Owner, id).unwrap();
+    assert!(screen_has(&r, new, &format!("ARGS:--resume {CONVERSATION}")).await);
+    assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    assert!(r.archive_restore(Profile::Owner, id).is_err());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_failed_archive_write_stops_nothing() {
+    let dir = TmpDir::new("archive-nowrite");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let blocker = dir.0.join("file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let r = Runner::with_store(Config::default(), blocker.join("sub"));
+    let sid = plain_session(&r);
+    assert!(r.archive_now(sid).is_err());
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_devvm_record_shows_the_branch_and_cannot_restart() {
+    let dir = TmpDir::new("archive-vm");
+    let rec = crate::saved::ArchiveRecord {
+        id: 4,
+        session: crate::saved::SavedSession {
+            name: "vm1".into(),
+            named: true,
+            cwd: "/".into(),
+            harness: Some("claude".into()),
+            tabs: vec!["1".into()],
+            devvm: true,
+            branch: Some("roboport/vm1-1-abcd".into()),
+            claude_session: None,
+        },
+        archived_at: 1,
+        done_recap: None,
+        last_screen: vec!["bye".into()],
+    };
+    crate::saved::write(
+        &dir.0.join("sessions.json"),
+        &crate::saved::SavedFile { archive: vec![rec], ..Default::default() },
+    )
+    .unwrap();
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let list = r.archive_list(Profile::Owner).unwrap();
+    assert_eq!(list[0].mark(), "lost (DevVM), branch roboport/vm1-1-abcd");
+    let e = r.archive_restore(Profile::Owner, 4).unwrap_err().to_string();
+    assert!(e.contains("roboport/vm1-1-abcd") && e.contains("VM disk is deleted"), "{e}");
+    // The record stays after a failed restore
+    assert_eq!(r.archive_list(Profile::Owner).unwrap().len(), 1);
+    assert!(r.list(Profile::Owner).is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn only_the_owner_uses_the_archive_over_the_protocol() {
+    let dir = TmpDir::new("archive-proto");
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let sid = plain_session(&r);
+    r.archive_now(sid).unwrap();
+    let mut remote = connect(&r, Profile::Remote).await;
+    for msg in
+        [ClientMsg::ListArchive, ClientMsg::ShowArchive(1), ClientMsg::RestoreArchive(1), ClientMsg::RemoveArchive(1)]
+    {
+        let e = remote.request(&msg, |_| None::<()>).await.unwrap_err();
+        assert!(e.to_string().contains("only the owner"), "{e}");
+    }
+    let mut owner = connect(&r, Profile::Owner).await;
+    let pick = |m: ServerMsg| match m {
+        ServerMsg::Archive(l) => Some(l),
+        _ => None,
+    };
+    assert_eq!(owner.request(&ClientMsg::ListArchive, pick).await.unwrap().len(), 1);
+    assert_eq!(owner.request(&ClientMsg::ShowArchive(1), pick).await.unwrap().len(), 1);
+    assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.unwrap().is_empty());
+    assert!(owner.request(&ClientMsg::RemoveArchive(1), pick).await.is_err());
+    r.shutdown();
 }

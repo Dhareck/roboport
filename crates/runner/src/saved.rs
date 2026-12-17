@@ -7,11 +7,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use roboport_core::config::Config;
-use roboport_proto::SavedInfo;
+use roboport_proto::{ArchiveInfo, SavedInfo};
 use serde::{Deserialize, Serialize};
 
 /// The offer keeps the newest entries only, so a list that nobody answers cannot grow without end
 pub const MAX_OFFER: usize = 20;
+/// The archive keeps the newest records only
+pub const MAX_ARCHIVE: usize = 200;
+/// Limits of the last screen in a record
+pub const MAX_SCREEN_ROWS: usize = 100;
+pub const MAX_SCREEN_COLS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedSession {
@@ -48,6 +53,49 @@ impl SavedSession {
     }
 }
 
+/// A session that roboport stopped after it was done
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveRecord {
+    /// Stays the same for the life of the record; `archive restore` takes it
+    pub id: u64,
+    pub session: SavedSession,
+    /// Unix seconds
+    pub archived_at: u64,
+    pub done_recap: Option<String>,
+    /// Text rows, so the user can see where the session stopped. A VM could write this text,
+    /// so the runner cleans it before it comes here
+    pub last_screen: Vec<String>,
+}
+
+impl ArchiveRecord {
+    pub fn info(&self, config: &Config, with_screen: bool) -> ArchiveInfo {
+        let h = self.session.harness.as_ref().and_then(|h| config.harness.get(h));
+        ArchiveInfo {
+            id: self.id,
+            name: self.session.name.clone(),
+            cwd: self.session.cwd.clone(),
+            harness: self.session.harness.clone(),
+            devvm: self.session.devvm,
+            branch: self.session.branch.clone(),
+            archived_at: self.archived_at,
+            conversation: self.session.claude_session.is_some() && h.is_some_and(|h| !h.resume_args.is_empty()),
+            resumes: h.is_some_and(|h| !h.continue_args.is_empty()),
+            done_recap: self.done_recap.clone(),
+            last_screen: if with_screen { self.last_screen.clone() } else { Vec::new() },
+        }
+    }
+}
+
+/// Cuts the screen to the limits: the last rows, no blank rows at the end, short lines
+pub fn trim_screen(rows: Vec<String>) -> Vec<String> {
+    let end = rows.iter().rposition(|r| !r.trim().is_empty()).map_or(0, |i| i + 1);
+    let start = end.saturating_sub(MAX_SCREEN_ROWS);
+    rows[start..end]
+        .iter()
+        .map(|r| roboport_proto::text::clean_text(r.as_bytes()).text.chars().take(MAX_SCREEN_COLS).collect())
+        .collect()
+}
+
 /// Both lists are in one file, so each change of the two lists is one atomic write
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedFile {
@@ -55,6 +103,9 @@ pub struct SavedFile {
     pub live: Vec<SavedSession>,
     /// The sessions of earlier runners that the user can start again
     pub offer: Vec<SavedSession>,
+    /// Sessions that roboport stopped after they were done
+    #[serde(default)]
+    pub archive: Vec<ArchiveRecord>,
 }
 
 struct Inner {
@@ -62,6 +113,7 @@ struct Inner {
     offer: Vec<(u64, SavedSession)>,
     /// The live list in the file
     live: Vec<SavedSession>,
+    archive: Vec<ArchiveRecord>,
     /// Set at shutdown, so the empty list of a stopped runner is never saved
     frozen: bool,
 }
@@ -83,6 +135,7 @@ impl Saved {
         let inner = Inner {
             offer: offer.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect(),
             live: Vec::new(),
+            archive: file.archive,
             frozen: false,
         };
         let saved = Self { path, inner: Mutex::new(inner) };
@@ -96,10 +149,18 @@ impl Saved {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn try_write(&self, inner: &Inner) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let file = SavedFile {
+            live: inner.live.clone(),
+            offer: inner.offer.iter().map(|(_, s)| s.clone()).collect(),
+            archive: inner.archive.clone(),
+        };
+        write(path, &file)
+    }
+
     fn write(&self, inner: &Inner) {
-        let Some(path) = &self.path else { return };
-        let file = SavedFile { live: inner.live.clone(), offer: inner.offer.iter().map(|(_, s)| s.clone()).collect() };
-        if let Err(e) = write(path, &file) {
+        if let Err(e) = self.try_write(inner) {
             tracing::warn!("cannot save the session list: {e}");
         }
     }
@@ -158,6 +219,75 @@ impl Saved {
         }
         self.write(&inner);
         failed
+    }
+
+    /// Adds a record and writes the file. An error means that nothing was kept: the caller must not stop the session
+    pub fn add_archive(
+        &self,
+        session: SavedSession,
+        done_recap: Option<String>,
+        last_screen: Vec<String>,
+        now: u64,
+    ) -> std::io::Result<u64> {
+        let mut inner = self.lock();
+        let id = inner.archive.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        inner.archive.push(ArchiveRecord { id, session, archived_at: now, done_recap, last_screen });
+        let extra = inner.archive.len().saturating_sub(MAX_ARCHIVE);
+        let dropped: Vec<ArchiveRecord> = inner.archive.drain(..extra).collect();
+        if let Err(e) = self.try_write(&inner) {
+            inner.archive.retain(|r| r.id != id);
+            // Put the records that the cap removed back
+            for (i, r) in dropped.into_iter().enumerate() {
+                inner.archive.insert(i, r);
+            }
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// The records, newest last; the screens only when `with_screen`
+    pub fn archive_list(&self, config: &Config, with_screen: bool) -> Vec<ArchiveInfo> {
+        self.lock().archive.iter().map(|r| r.info(config, with_screen)).collect()
+    }
+
+    pub fn archive_get(&self, id: u64) -> Option<ArchiveRecord> {
+        self.lock().archive.iter().find(|r| r.id == id).cloned()
+    }
+
+    /// Starts the session of a record. The record goes only after `start` succeeded, and the live list
+    /// is saved in the same write, so the file never shows a session in both places or in neither
+    pub fn restore_archive<T>(
+        &self,
+        id: u64,
+        start: impl FnOnce(&ArchiveRecord) -> anyhow::Result<T>,
+        snapshot: impl FnOnce() -> Vec<SavedSession>,
+    ) -> anyhow::Result<T> {
+        let mut inner = self.lock();
+        let rec = inner
+            .archive
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no archive record {id}"))?;
+        let out = start(&rec)?;
+        inner.archive.retain(|r| r.id != id);
+        if !inner.frozen {
+            inner.live = snapshot();
+        }
+        self.write(&inner);
+        Ok(out)
+    }
+
+    /// True when a record was removed
+    pub fn remove_archive(&self, id: u64) -> bool {
+        let mut inner = self.lock();
+        let before = inner.archive.len();
+        inner.archive.retain(|r| r.id != id);
+        let removed = inner.archive.len() != before;
+        if removed {
+            self.write(&inner);
+        }
+        removed
     }
 
     pub fn dismiss(&self) {
@@ -287,14 +417,104 @@ mod tests {
     #[test]
     fn restore_moves_entries_to_the_live_list_in_one_write() {
         let d = dir("restore");
-        write(&d.join("sessions.json"), &SavedFile { live: Vec::new(), offer: vec![sample("a"), sample("b")] })
+        write(&d.join("sessions.json"), &SavedFile { offer: vec![sample("a"), sample("b")], ..Default::default() })
             .unwrap();
         let saved = Saved::open(Some(d.clone()));
         let failed =
             saved.restore(&[], |s| if s.name == "b" { anyhow::bail!("no") } else { Ok(()) }, || vec![sample("a")]);
         assert_eq!(failed, ["b: no"]);
-        assert_eq!(read(&d.join("sessions.json")), SavedFile { live: vec![sample("a")], offer: vec![sample("b")] });
+        assert_eq!(
+            read(&d.join("sessions.json")),
+            SavedFile { live: vec![sample("a")], offer: vec![sample("b")], ..Default::default() }
+        );
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn add(saved: &Saved, name: &str) -> u64 {
+        saved.add_archive(sample(name), None, vec!["x".into()], 100).unwrap()
+    }
+
+    fn archived(s: &Saved) -> Vec<(u64, String)> {
+        s.archive_list(&Config::default(), false).into_iter().map(|a| (a.id, a.name)).collect()
+    }
+
+    #[test]
+    fn archive_records_keep_their_ids_and_survive_a_restart() {
+        let d = dir("arch");
+        let saved = Saved::open(Some(d.clone()));
+        assert_eq!((add(&saved, "a"), add(&saved, "b"), add(&saved, "c")), (1, 2, 3));
+        assert!(saved.remove_archive(1));
+        assert!(!saved.remove_archive(1));
+        // The ids of the other records stay the same
+        assert_eq!(archived(&saved), [(2, "b".into()), (3, "c".into())]);
+        let again = Saved::open(Some(d.clone()));
+        assert_eq!(archived(&again), [(2, "b".into()), (3, "c".into())]);
+        let mode = fs::metadata(d.join("sessions.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_archive_keeps_the_newest_records_only() {
+        let saved = Saved::open(None);
+        for i in 0..MAX_ARCHIVE + 3 {
+            add(&saved, &i.to_string());
+        }
+        let list = archived(&saved);
+        assert_eq!(list.len(), MAX_ARCHIVE);
+        assert_eq!(list[0].1, "3");
+        assert_eq!(list.last().unwrap().1, (MAX_ARCHIVE + 2).to_string());
+    }
+
+    #[test]
+    fn a_failed_write_keeps_no_record() {
+        let d = dir("nowrite");
+        fs::create_dir_all(&d).unwrap();
+        // The state folder cannot be made: its parent is a file
+        let blocker = d.join("file");
+        fs::write(&blocker, b"x").unwrap();
+        let saved = Saved::open(Some(blocker.join("sub")));
+        assert!(saved.add_archive(sample("a"), None, vec![], 1).is_err());
+        assert!(archived(&saved).is_empty());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_restore_removes_the_record_only_after_the_start_worked() {
+        let d = dir("arch-restore");
+        let saved = Saved::open(Some(d.clone()));
+        let id = add(&saved, "a");
+        let r: anyhow::Result<()> = saved.restore_archive(id, |_| anyhow::bail!("no"), || vec![sample("a")]);
+        assert!(r.unwrap_err().to_string().contains("no"));
+        assert_eq!(archived(&saved).len(), 1);
+        assert!(read(&d.join("sessions.json")).live.is_empty());
+        let n = saved.restore_archive(id, |r| Ok(r.session.name.clone()), || vec![sample("a")]).unwrap();
+        assert_eq!(n, "a");
+        // One write: the record is gone and the session is in the live list
+        let file = read(&d.join("sessions.json"));
+        assert_eq!((file.archive.len(), file.live), (0, vec![sample("a")]));
+        assert!(saved.restore_archive(id, |_| Ok(()), Vec::new).is_err());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_list_has_no_screens_and_the_record_has() {
+        let saved = Saved::open(None);
+        let id = add(&saved, "a");
+        assert!(saved.archive_list(&Config::default(), false)[0].last_screen.is_empty());
+        assert_eq!(saved.archive_get(id).unwrap().info(&Config::default(), true).last_screen, ["x"]);
+    }
+
+    #[test]
+    fn the_screen_is_cut_and_clean() {
+        let mut rows: Vec<String> = (0..150).map(|i| format!("row {i}")).collect();
+        rows.extend(["".into(), "  ".into()]);
+        let out = trim_screen(rows);
+        assert_eq!((out.len(), out[0].as_str(), out.last().unwrap().as_str()), (MAX_SCREEN_ROWS, "row 50", "row 149"));
+        let long = trim_screen(vec!["a\u{1b}]0;x\u{7}".to_owned() + &"b".repeat(500)]);
+        assert_eq!(long[0].chars().count(), MAX_SCREEN_COLS);
+        assert!(long[0].chars().all(|c| !c.is_control()));
+        assert!(trim_screen(vec!["".into()]).is_empty());
     }
 
     #[test]

@@ -95,6 +95,42 @@ impl SavedInfo {
     }
 }
 
+/// A session that roboport stopped after it was done, and kept a record of
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveInfo {
+    pub id: u64,
+    pub name: String,
+    pub cwd: PathBuf,
+    pub harness: Option<String>,
+    pub devvm: bool,
+    pub branch: Option<String>,
+    /// Unix seconds
+    pub archived_at: u64,
+    /// The record has a conversation id, and the harness can resume it
+    pub conversation: bool,
+    /// The harness continues the last conversation in the folder
+    pub resumes: bool,
+    pub done_recap: Option<String>,
+    /// Text rows of the last screen. Empty in a list; the answer to `ShowArchive` has them
+    pub last_screen: Vec<String>,
+}
+
+impl ArchiveInfo {
+    /// What a restore does with the session
+    pub fn mark(&self) -> String {
+        match (self.devvm, self.conversation, self.resumes, &self.harness) {
+            (true, ..) => match &self.branch {
+                Some(b) => format!("lost (DevVM), branch {b}"),
+                None => "lost (DevVM)".into(),
+            },
+            (false, true, ..) => "resumes conversation".into(),
+            (false, false, true, _) => "resumes last in folder".into(),
+            (false, false, false, Some(_)) => "fresh start".into(),
+            (false, false, false, None) => "shell".into(),
+        }
+    }
+}
+
 /// `id` first, then all sessions that it started, and theirs. `pairs` holds (session, parent)
 pub fn with_helpers(id: SessionId, pairs: impl IntoIterator<Item = (SessionId, Option<SessionId>)>) -> Vec<SessionId> {
     let pairs: Vec<_> = pairs.into_iter().collect();
@@ -400,6 +436,14 @@ pub enum ClientMsg {
         hint: bool,
         recap: Option<String>,
     },
+    /// The archive records, without the last screens; owner profile only
+    ListArchive,
+    /// One archive record with its last screen
+    ShowArchive(u64),
+    /// Start an archived session again; the answer is `Created`
+    RestoreArchive(u64),
+    /// Forget an archive record
+    RemoveArchive(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -440,11 +484,40 @@ pub enum ServerMsg {
     Saved(Vec<SavedInfo>),
     /// Answer to Review
     Reviewed(Review),
+    /// Answer to ListArchive, ShowArchive and RemoveArchive
+    Archive(Vec<ArchiveInfo>),
 }
 
 #[cfg(test)]
 mod done_tests {
     use super::*;
+
+    #[test]
+    fn archive_marks() {
+        let mut a = ArchiveInfo {
+            id: 1,
+            name: "a".into(),
+            cwd: "/".into(),
+            harness: Some("claude".into()),
+            devvm: false,
+            branch: None,
+            archived_at: 0,
+            conversation: true,
+            resumes: true,
+            done_recap: None,
+            last_screen: vec![],
+        };
+        assert_eq!(a.mark(), "resumes conversation");
+        a.conversation = false;
+        assert_eq!(a.mark(), "resumes last in folder");
+        a.resumes = false;
+        assert_eq!(a.mark(), "fresh start");
+        a.harness = None;
+        assert_eq!(a.mark(), "shell");
+        a.devvm = true;
+        a.branch = Some("roboport/x-1-ab".into());
+        assert_eq!(a.mark(), "lost (DevVM), branch roboport/x-1-ab");
+    }
 
     #[test]
     fn only_user_and_fetch_marks_are_confirmed() {

@@ -232,6 +232,13 @@ impl Conn {
             ClientMsg::MarkDone { session, done, hint, recap } => {
                 r.mark_done(p, session, done, hint, recap.as_deref())?
             }
+            ClientMsg::ListArchive => self.out.push(ServerMsg::Archive(r.archive_list(p)?)),
+            ClientMsg::ShowArchive(id) => self.out.push(ServerMsg::Archive(vec![r.archive_show(p, id)?])),
+            ClientMsg::RestoreArchive(id) => {
+                let sid = r.archive_restore(p, id)?;
+                self.out.push(ServerMsg::Created(sid));
+            }
+            ClientMsg::RemoveArchive(id) => self.out.push(ServerMsg::Archive(r.archive_remove(p, id)?)),
             ClientMsg::Ping => self.out.push(ServerMsg::Pong),
         }
         Ok(())

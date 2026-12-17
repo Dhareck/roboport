@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use crate::agent::{self, Bucket, ChildPlan};
 use crate::done::{self, DoneMark, Marked};
 use crate::review::{self, BranchState, ReviewState};
-use crate::saved::{Saved, SavedSession};
+use crate::saved::{self, Saved, SavedSession};
 
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
@@ -1458,17 +1458,21 @@ impl Runner {
         st.sessions
             .values()
             .filter(|s| s.parent.is_none() && (s.restartable || s.isolation == Isolation::DevVm))
-            .map(|s| SavedSession {
-                name: s.name.clone(),
-                named: s.named,
-                cwd: s.cwd.clone(),
-                harness: s.harness.clone(),
-                tabs: s.tabs.iter().map(|t| t.name.clone()).collect(),
-                devvm: s.isolation == Isolation::DevVm,
-                branch: s.branch.clone(),
-                claude_session: self.conversation_id(&st, s),
-            })
+            .map(|s| self.saved_of(&st, s))
             .collect()
+    }
+
+    fn saved_of(&self, st: &State, s: &Session) -> SavedSession {
+        SavedSession {
+            name: s.name.clone(),
+            named: s.named,
+            cwd: s.cwd.clone(),
+            harness: s.harness.clone(),
+            tabs: s.tabs.iter().map(|t| t.name.clone()).collect(),
+            devvm: s.isolation == Isolation::DevVm,
+            branch: s.branch.clone(),
+            claude_session: self.conversation_id(st, s),
+        }
     }
 
     /// Writes the session list if it changed; the daemon calls this every second
@@ -1489,7 +1493,7 @@ impl Runner {
         if profile != Profile::Owner {
             bail!("only the owner can restore sessions");
         }
-        let failed = self.saved.restore(ids, |s| self.restore_one(s), || self.snapshot());
+        let failed = self.saved.restore(ids, |s| self.restore_one(s).map(|_| ()), || self.snapshot());
         if !failed.is_empty() {
             bail!("cannot restore {}", failed.join("; "));
         }
@@ -1501,7 +1505,7 @@ impl Runner {
         self.config.harness.get(harness).is_some_and(|h| !h.resume_args.is_empty())
     }
 
-    fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<()> {
+    fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<SessionId> {
         let command = match (&s.harness, &s.claude_session) {
             (Some(name), Some(id)) if self.can_resume_id(name) => {
                 CommandSpec::ResumeId { name: name.clone(), id: id.clone() }
@@ -1530,7 +1534,74 @@ impl Runner {
         session.active_tab = 0;
         drop(st);
         self.emit(RunnerEvent::Session(sid));
+        Ok(sid)
+    }
+
+    // ---- archive ----
+
+    /// The records hold names and folders of naked sessions, so only the owner can use them
+    fn owner_only(profile: Profile, what: &str) -> Result<()> {
+        if profile != Profile::Owner {
+            bail!("only the owner can {what} archived sessions");
+        }
         Ok(())
+    }
+
+    pub fn archive_list(&self, profile: Profile) -> Result<Vec<ArchiveInfo>> {
+        Self::owner_only(profile, "list")?;
+        Ok(self.saved.archive_list(&self.config, false))
+    }
+
+    pub fn archive_show(&self, profile: Profile, id: u64) -> Result<ArchiveInfo> {
+        Self::owner_only(profile, "show")?;
+        let rec = self.saved.archive_get(id).with_context(|| format!("no archive record {id}"))?;
+        Ok(rec.info(&self.config, true))
+    }
+
+    /// Starts the session of a record again. A DevVM record cannot start: its disk is gone
+    pub fn archive_restore(self: &Arc<Self>, profile: Profile, id: u64) -> Result<SessionId> {
+        Self::owner_only(profile, "restore")?;
+        self.saved.restore_archive(
+            id,
+            |rec| {
+                if rec.session.devvm {
+                    match &rec.session.branch {
+                        Some(b) => {
+                            bail!("lost (DevVM): the VM disk is deleted; the branch {b} in your repo has the commits")
+                        }
+                        None => bail!("lost (DevVM): the VM disk is deleted and the session had no branch"),
+                    }
+                }
+                self.restore_one(&rec.session)
+            },
+            || self.snapshot(),
+        )
+    }
+
+    pub fn archive_remove(&self, profile: Profile, id: u64) -> Result<Vec<ArchiveInfo>> {
+        Self::owner_only(profile, "remove")?;
+        if !self.saved.remove_archive(id) {
+            bail!("no archive record {id}");
+        }
+        Ok(self.saved.archive_list(&self.config, false))
+    }
+
+    /// Keeps a record of the session, then stops it. This does not check any rule: the caller must
+    /// have checked that the session is done and that nothing is lost. A failed write stops nothing
+    #[allow(dead_code)] // the archive timer calls this
+    pub(crate) fn archive_now(&self, sid: SessionId) -> Result<u64> {
+        let (saved, recap) = {
+            let st = self.state();
+            let s = st.sessions.get(&sid).context("no such session")?;
+            (self.saved_of(&st, s), s.done.as_ref().and_then(|d| d.recap.clone()))
+        };
+        let screen = saved::trim_screen(self.capture(Profile::Owner, sid).unwrap_or_default());
+        let id = self.saved.add_archive(saved, recap, screen, now()).context("cannot write the archive record")?;
+        if let Err(e) = self.kill_session(Profile::Owner, sid, false) {
+            self.saved.remove_archive(id);
+            return Err(e);
+        }
+        Ok(id)
     }
 
     pub fn dismiss_saved(&self, profile: Profile) -> Result<()> {
