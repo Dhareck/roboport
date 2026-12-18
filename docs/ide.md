@@ -25,7 +25,7 @@ The sidebar:
   - `vm:?` means that roboport does not know the number, for example when the VM is stopped; `?` never means 0
   - `vm` alone means that all commits are fetched, or that the thread has no repo
   - the number refreshes when the agent finishes a turn, after a fetch, and about every minute
-- shows a mark before the name of a helper thread that an agent started
+- shows a mark before the name of a helper thread that an agent started, or that `roboport new` started in a pane of another thread
 - shows ` !` after the name of a done thread that roboport would not archive; select the thread and the footer tells why (see [Done threads and the archive](#done-threads-and-the-archive))
 - names a thread that has no name from you after the title of its first tab:
   - an agent thread shows the topic from the agent title, for example `fix-parser`
@@ -241,7 +241,10 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 | `D` | mark the selected thread as done, or remove the mark |
 | `/` | find a thread by name |
 
-A helper thread that an agent starts with the [agent API](agent-api.md) shows under its parent thread, with tree lines:
+A helper thread shows under its parent thread, with tree lines.
+A thread is a helper thread when:
+- an agent starts it with the [agent API](agent-api.md)
+- you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-new))
 
 ```text
  roboport
