@@ -62,6 +62,8 @@ pub enum Hit {
     ComposerField(Field),
     /// The `+` at the end of the tab bar
     NewTab,
+    /// The `+` at the right end of a project row; it opens the composer for the project
+    ProjectPlus(usize),
     /// A button for the active pane, at the right of the tab bar
     PaneButton(PaneAction),
     /// The free space at the right of the tab bar; the pane buttons show while the pointer is here
