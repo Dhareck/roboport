@@ -328,7 +328,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 Notes:
 - The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
-- When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; if you hold `alt`, the 2 tabs swap places and the other tabs stay (the tab under the pointer shows in reverse colors); a drag past the end of the tab bar moves the tab to the first or last place
+- When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; if you hold `alt`, the 2 tabs swap places and the other tabs stay (both tabs get the same bright color, and `>` and `<` marks point from one tab to the other); a drag past the end of the tab bar moves the tab to the first or last place
 - Closing the last tab or the last pane asks first, because that kills the thread.
 - The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
 - While the approval band shows, the mouse does nothing, so no click can approve a request.

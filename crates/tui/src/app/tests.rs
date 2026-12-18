@@ -448,6 +448,26 @@ fn dragging_a_tab_moves_it_on_release() {
 }
 
 #[test]
+fn the_swap_marks_both_tabs() {
+    let (mut app, _rx) = three_tab_bar();
+    app.drag = Some(Drag::Tab { from: 2, to: 0, swap: true });
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    app.term_size = Size::new(80, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let cells: Vec<String> = (0..80).map(|x| t.backend().buffer()[(x, 0)].symbol().to_owned()).collect();
+    let row = cells.concat();
+    let col = |c: &str| cells.iter().position(|s| s == c).unwrap() as u16;
+    // The left tab points right, the right tab points left, whichever tab you drag
+    assert_eq!((row.matches('>').count(), row.matches('<').count()), (1, 1), "{row}");
+    assert!(row.find('>') < row.find('<'), "{row}");
+    let bg = |x: u16| t.backend().buffer()[(x, 0)].bg;
+    assert_eq!(bg(col(">")), bg(col("<")));
+    // The tab between them keeps its normal look
+    assert_ne!(bg(col(">")), bg((col(">") + col("<")) / 2));
+}
+
+#[test]
 fn dragging_a_tab_with_alt_swaps_it() {
     let (mut app, mut rx) = three_tab_bar();
     let ev = |kind, column| Event::Mouse(CME { kind, column, row: 0, modifiers: CM::ALT });
