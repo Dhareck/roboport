@@ -35,16 +35,22 @@ The sidebar:
 ## Status icons
 - `○` (dim): idle; the agent does not work and does not wait for you
 - spinner: working; the agent shows a spinner in its title, or reports progress
-- `●` (orange): Claude waits for a permission decision
+- `●` (orange): the agent waits for a permission decision
 - `◆` (orange): Claude waits for you to approve a plan
-- `?` (blue): Claude asks you a question
+- `?` (blue): the agent asks you a question
 - `●` (yellow): the agent needs your input for another reason, for example a bell or a notification
 - `◉` (blue, theme color `done`): the thread is marked as done and the agent is idle
 - `✓` (green): the program stopped with exit code 0
 - `✗` (red): the program stopped with an error
 
-The orange and blue icons need the Claude Code hooks of the `claude` harness (see `claude_hooks` in the [configuration](config.md)).
+The orange and blue icons need one of these:
+- the Claude Code hooks of the `claude` harness (see `hooks` in the [configuration](config.md#harnessname))
+- a program that reports its state with the Program Status Protocol (OSC 7501), for example `pi`
+
 Other agents show the yellow icon.
+
+When a program reports its state with OSC 7501, roboport uses only that report, and no longer guesses the state from the title or from the progress.
+The pane answers the OSC 7501 query, so a program knows that roboport reads the reports.
 
 Idle threads that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
 Change the time with `collapse_idle_after` in the [configuration](config.md).
@@ -265,7 +271,7 @@ Open the composer with the prefix key and `c`.
 
 The composer has 5 fields:
 - **Prompt**: the first message for the agent; leave the field empty to start the agent with no prompt
-- **Harness**: the agent program, for example `claude`, or `shell` for a plain shell
+- **Harness**: the agent program, for example `claude` or `pi`, or `shell` for a plain shell
 - **Isolation**: `naked` (on your machine) or `devvm` (in a VM)
 - **Dir**: the working folder; the default is the current folder
 - **Name**: the thread name; the default comes from the first words of the prompt, and later from the agent title
