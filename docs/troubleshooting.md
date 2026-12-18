@@ -3,16 +3,16 @@ Find your problem in the list, then do the steps.
 For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 
 ## General
-### `roboport ls` prints "runner is not running"
-- `roboport ls` does not start the runner
+### `roboport thread ls` prints "runner is not running"
+- `roboport thread ls` does not start the runner
 - Run `roboport` or `roboport new` to start the runner
 
 ### The IDE shows no threads after a restart of the computer or the runner
 - The runner and its threads stop when the computer or the runner stops
 - The runner writes the thread list to `~/.local/state/roboport/threads.json` every second
 - The next time the IDE starts, a popup offers to start the saved threads again; push `r` to restore them
-- Without the IDE, run `roboport saved` and `roboport restore`
-- A DevVM thread cannot start again, because the VM disk is gone; the popup shows the branch of the thread, and `roboport fetch` cannot reach the VM
+- Without the IDE, run `roboport thread saved` and `roboport thread restore`
+- A DevVM thread cannot start again, because the VM disk is gone; the popup shows the branch of the thread, and `roboport thread fetch` cannot reach the VM
 - The offer stays in the same file until you restore or dismiss the threads; it keeps the newest 20 threads
 
 ### The saved threads of an older roboport do not show
@@ -73,7 +73,7 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - The log reason "resolves to a non-public address" means that the domain points to a private or local address
 - roboport always blocks a domain name with a private address, so the VM cannot reach your network
 
-### `roboport fetch` fails
+### `roboport thread fetch` fails
 - The agent must commit its work first; uncommitted changes stay in the VM
 - If your current branch on the host is the thread branch, change to another branch first
 

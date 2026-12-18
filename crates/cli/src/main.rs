@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{ArgValueCompleter, CompleteEnv};
 use roboport_core::config::Config;
 use roboport_proto::*;
@@ -22,40 +22,100 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start a new thread and attach to it
-    New {
-        /// First prompt for the agent
-        prompt: Vec<String>,
-        /// Harness preset from the config
-        #[arg(short = 'H', long, default_value = "claude")]
-        harness: String,
-        /// Start a plain shell instead of an agent
-        #[arg(short, long, conflicts_with = "harness")]
-        shell: bool,
-        /// Run this command instead of a harness (after --)
-        #[arg(last = true)]
-        command: Vec<String>,
-        #[arg(short, long)]
-        name: Option<String>,
-        /// Working directory (default: current directory)
-        #[arg(short = 'C', long)]
-        cwd: Option<PathBuf>,
-        /// Do not attach, print the thread id
-        #[arg(short, long)]
-        detach: bool,
-        /// Run in a DevVM (microVM) instead of directly on this machine
-        #[arg(long)]
-        vm: bool,
-        /// Inside a roboport thread: show the new thread at the top level, not under this thread
-        #[arg(long)]
-        no_parent: bool,
+    /// Start a new thread and attach to it (short for `thread new`)
+    New(NewArgs),
+    /// Attach to a thread (short for `thread attach`)
+    #[command(alias = "a")]
+    Attach(AttachArgs),
+    /// Mark a thread as done (short for `thread done`)
+    Done(DoneArgs),
+    /// Manage threads
+    #[command(alias = "t")]
+    Thread {
+        #[command(subcommand)]
+        cmd: ThreadCmd,
     },
+    /// Open the IDE for the project of this folder, or of the last thread you looked at
+    #[command(alias = "p")]
+    Project {
+        #[command(subcommand)]
+        cmd: Option<ProjectCmd>,
+    },
+    /// Manage the runner daemon
+    Runner {
+        #[command(subcommand)]
+        cmd: RunnerCmd,
+    },
+    /// Print the script that adds tab completion to a shell
+    Completions { shell: complete::Shell },
+    /// Manage secrets for DevVMs (encrypted with systemd-creds)
+    Secret {
+        #[command(subcommand)]
+        cmd: SecretCmd,
+    },
+    /// Manage DevVM images
+    Devvm {
+        #[command(subcommand)]
+        cmd: DevvmCmd,
+    },
+}
+
+#[derive(Args)]
+struct NewArgs {
+    /// First prompt for the agent
+    prompt: Vec<String>,
+    /// Harness preset from the config
+    #[arg(short = 'H', long, default_value = "claude")]
+    harness: String,
+    /// Start a plain shell instead of an agent
+    #[arg(short, long, conflicts_with = "harness")]
+    shell: bool,
+    /// Run this command instead of a harness (after --)
+    #[arg(last = true)]
+    command: Vec<String>,
+    #[arg(short, long)]
+    name: Option<String>,
+    /// Working directory (default: current directory)
+    #[arg(short = 'C', long)]
+    cwd: Option<PathBuf>,
+    /// Do not attach, print the thread id
+    #[arg(short, long)]
+    detach: bool,
+    /// Run in a DevVM (microVM) instead of directly on this machine
+    #[arg(long)]
+    vm: bool,
+    /// Inside a roboport thread: show the new thread at the top level, not under this thread
+    #[arg(long)]
+    no_parent: bool,
+}
+
+#[derive(Args)]
+struct AttachArgs {
+    /// Default: the most recently active thread
+    #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
+    target: Option<String>,
+}
+
+#[derive(Args)]
+struct DoneArgs {
+    /// Default: the thread that this shell runs in
+    #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
+    target: Option<String>,
+    /// Remove the done mark
+    #[arg(long)]
+    undo: bool,
+    /// A short text for the user; an agent can say what it did
+    #[arg(long)]
+    recap: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum ThreadCmd {
+    /// Start a new thread and attach to it
+    New(NewArgs),
     /// Attach to a thread (default: the most recently active one)
     #[command(alias = "a")]
-    Attach {
-        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
-        target: Option<String>,
-    },
+    Attach(AttachArgs),
     /// List threads
     #[command(alias = "list")]
     Ls,
@@ -64,16 +124,7 @@ enum Cmd {
     /// Start the saved threads again; DevVM threads cannot start again
     Restore,
     /// Mark a thread as done, so it goes into the "N more..." line (without a target: this thread)
-    Done {
-        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
-        target: Option<String>,
-        /// Remove the done mark
-        #[arg(long)]
-        undo: bool,
-        /// A short text for the user; an agent can say what it did
-        #[arg(long)]
-        recap: Option<String>,
-    },
+    Done(DoneArgs),
     /// Kill a thread and its processes
     Kill {
         #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
@@ -112,23 +163,20 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ArchiveCmd,
     },
-    /// Manage the runner daemon
-    Runner {
-        #[command(subcommand)]
-        cmd: RunnerCmd,
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Open the IDE with only the threads of one project
+    #[command(alias = "a")]
+    Attach {
+        /// Default: the project of this folder, else the project of the last thread you looked at
+        #[arg(add = ArgValueCompleter::new(complete::project_name_candidates))]
+        name: Option<String>,
     },
-    /// Print the script that adds tab completion to a shell
-    Completions { shell: complete::Shell },
-    /// Manage secrets for DevVMs (encrypted with systemd-creds)
-    Secret {
-        #[command(subcommand)]
-        cmd: SecretCmd,
-    },
-    /// Manage DevVM images
-    Devvm {
-        #[command(subcommand)]
-        cmd: DevvmCmd,
-    },
+    /// List the projects that have threads
+    #[command(alias = "list")]
+    Ls,
 }
 
 #[derive(Subcommand)]
@@ -390,7 +438,8 @@ async fn attach(c: Connection, config: Config, id: ThreadId) -> Result<()> {
         bail!("this shell runs inside thread {id}, it cannot attach to itself");
     }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let outcome = roboport_tui::run(c, Options { config, cwd, attach: Some(id), open_composer: false }).await?;
+    let opts = Options { config, cwd, attach: Some(id), open_composer: false, project: None };
+    let outcome = roboport_tui::run(c, opts).await?;
     match outcome {
         Outcome::Detached => eprintln!("[detached from thread {id}]"),
         Outcome::ThreadEnded => eprintln!("[thread {id} ended]"),
@@ -401,16 +450,107 @@ async fn attach(c: Connection, config: Config, id: ThreadId) -> Result<()> {
 
 async fn run(cli: Cli) -> Result<()> {
     let config = Config::load()?;
-    match cli.cmd {
+    let cmd = match cli.cmd {
         None => {
             if !std::io::stdout().is_terminal() {
                 bail!("the IDE needs a terminal");
             }
             let c = connect_ide().await?;
             let cwd = std::env::current_dir().unwrap_or_default();
-            roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
+            roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false, project: None }).await?;
+            return Ok(());
         }
-        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach, vm, no_parent }) => {
+        Some(Cmd::New(a)) => ThreadCmd::New(a),
+        Some(Cmd::Attach(a)) => ThreadCmd::Attach(a),
+        Some(Cmd::Done(a)) => ThreadCmd::Done(a),
+        Some(Cmd::Thread { cmd }) => cmd,
+        Some(Cmd::Project { cmd: None }) => return project_attach(config, None).await,
+        Some(Cmd::Project { cmd: Some(ProjectCmd::Attach { name }) }) => return project_attach(config, name).await,
+        Some(Cmd::Project { cmd: Some(ProjectCmd::Ls) }) => return project_ls().await,
+        Some(Cmd::Completions { shell }) => return complete::registration(shell, &mut std::io::stdout()),
+        Some(Cmd::Secret { cmd }) => return secret(cmd),
+        Some(Cmd::Devvm { cmd: DevvmCmd::Build { project } }) => {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let (name, devvm) = build_settings(&config, project.as_deref(), &cwd)?;
+            if let Some(n) = &name {
+                eprintln!("settings of project {n}");
+            }
+            let disk = roboport_devvm::image::ensure_rootfs(&devvm, &|l| eprintln!("{l}")).await?;
+            println!("{}", disk.display());
+            return Ok(());
+        }
+        Some(Cmd::Runner { cmd }) => return runner(cmd).await,
+    };
+    thread(config, cmd).await
+}
+
+/// The project for `roboport project`: the name, else the project of the folder, else the last project
+/// of the IDE if it still has threads
+fn pick_project(
+    threads: &[ThreadInfo],
+    name: Option<&str>,
+    here: Option<String>,
+    last: Option<String>,
+) -> Result<String> {
+    let has_threads = |p: &str| threads.iter().any(|s| s.project_key() == p);
+    match name {
+        Some(n) if has_threads(n) || here.as_deref() == Some(n) => Ok(n.to_owned()),
+        Some(n) => bail!("no project '{n}'; see roboport project ls"),
+        None => {
+            here.or(last.filter(|p| has_threads(p))).context("no project here; give a name, see roboport project ls")
+        }
+    }
+}
+
+async fn project_attach(config: Config, name: Option<String>) -> Result<()> {
+    let mut c = connect_ide().await?;
+    let threads = list(&mut c).await?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let here = roboport_core::project::project_name(&cwd);
+    let last = roboport_core::ui_state::UiState::load().last_project;
+    let project = pick_project(&threads, name.as_deref(), here, last)?;
+    if !std::io::stdout().is_terminal() {
+        bail!("the IDE needs a terminal");
+    }
+    roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false, project: Some(project) }).await?;
+    Ok(())
+}
+
+/// Rows for `roboport project ls`: name, threads, waiting threads, idle time of the newest activity
+fn project_rows(threads: &[ThreadInfo]) -> Vec<(String, usize, usize, u64)> {
+    let mut map: std::collections::BTreeMap<&str, (usize, usize, u64)> = Default::default();
+    for s in threads {
+        let e = map.entry(s.project_key()).or_default();
+        e.0 += 1;
+        e.1 += usize::from(s.status.is_waiting());
+        e.2 = e.2.max(s.last_activity);
+    }
+    map.into_iter().map(|(p, (n, w, t))| (p.to_owned(), n, w, t)).collect()
+}
+
+async fn project_ls() -> Result<()> {
+    let Some(stream) = conn::try_connect_local().await else {
+        println!("runner is not running");
+        return Ok(());
+    };
+    let (rd, wr) = stream.into_split();
+    let mut c = Connection::from_stream(rd, wr, "cli").await?;
+    let rows = project_rows(&list(&mut c).await?);
+    if rows.is_empty() {
+        println!("no projects");
+        return Ok(());
+    }
+    let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(7).max(7);
+    println!("{:<w$}  {:>7}  {:>7}  {:>5}", "PROJECT", "THREADS", "WAITING", "IDLE");
+    for (p, n, waiting, t) in rows {
+        println!("{p:<w$}  {n:>7}  {waiting:>7}  {:>5}", age(t));
+    }
+    Ok(())
+}
+
+async fn thread(config: Config, cmd: ThreadCmd) -> Result<()> {
+    match cmd {
+        ThreadCmd::New(NewArgs { prompt, harness, shell, command, name, cwd, detach, vm, no_parent }) => {
             let command = if !command.is_empty() {
                 CommandSpec::Argv(command)
             } else if shell {
@@ -439,7 +579,7 @@ async fn run(cli: Cli) -> Result<()> {
                 attach(c, config, id).await?;
             }
         }
-        Some(Cmd::Attach { target }) => {
+        ThreadCmd::Attach(AttachArgs { target }) => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = match target {
@@ -455,7 +595,7 @@ async fn run(cli: Cli) -> Result<()> {
             };
             attach(c, config, id).await?;
         }
-        Some(Cmd::Ls) => {
+        ThreadCmd::Ls => {
             let Some(stream) = conn::try_connect_local().await else {
                 println!("runner is not running");
                 return Ok(());
@@ -489,7 +629,7 @@ async fn run(cli: Cli) -> Result<()> {
                 );
             }
         }
-        Some(Cmd::Saved) => {
+        ThreadCmd::Saved => {
             let mut c = connect().await?;
             let (list, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
             if list.is_empty() {
@@ -499,7 +639,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("{:>4}  {:<24}  {:<24}  {}", s.id, s.name, s.mark(), s.cwd.display());
             }
         }
-        Some(Cmd::Restore) => {
+        ThreadCmd::Restore => {
             let mut c = connect().await?;
             let (before, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
             let (after, error) = saved_request(&mut c, &ClientMsg::RestoreSaved { ids: Vec::new() }).await?;
@@ -515,7 +655,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bail!("{e}");
             }
         }
-        Some(Cmd::Done { target, undo, recap }) => {
+        ThreadCmd::Done(DoneArgs { target, undo, recap }) => {
             let mut c = connect().await?;
             let threads = match &target {
                 Some(_) => list(&mut c).await?,
@@ -526,7 +666,7 @@ async fn run(cli: Cli) -> Result<()> {
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
             println!("{}", if undo { "done mark removed" } else { "marked done" });
         }
-        Some(Cmd::Archive { cmd }) => {
+        ThreadCmd::Archive { cmd } => {
             let mut c = connect().await?;
             let pick = |m: ServerMsg| match m {
                 ServerMsg::Archive(l) => Some(l),
@@ -553,7 +693,7 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Some(Cmd::Kill { target, with_helpers }) => {
+        ThreadCmd::Kill { target, with_helpers } => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = resolve(&threads, &target)?;
@@ -570,7 +710,7 @@ async fn run(cli: Cli) -> Result<()> {
                 n => println!("killed thread {id} and {} helper threads ({n} in all)", n - 1),
             }
         }
-        Some(Cmd::Fetch { target }) => {
+        ThreadCmd::Fetch { target } => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = resolve(&threads, &target)?;
@@ -582,7 +722,7 @@ async fn run(cli: Cli) -> Result<()> {
                 .await?;
             println!("fetched {msg}");
         }
-        Some(Cmd::Diff { target }) => {
+        ThreadCmd::Diff { target } => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = resolve(&threads, &target)?;
@@ -595,7 +735,7 @@ async fn run(cli: Cli) -> Result<()> {
             let tty = std::io::stdout().is_terminal();
             print!("{}", render_review(&review, tty, &target));
         }
-        Some(Cmd::Capture { target }) => {
+        ThreadCmd::Capture { target } => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = match target {
@@ -613,7 +753,7 @@ async fn run(cli: Cli) -> Result<()> {
                 println!("{l}");
             }
         }
-        Some(Cmd::Send { target, text, keys }) => {
+        ThreadCmd::Send { target, text, keys } => {
             let mut c = connect().await?;
             let threads = list(&mut c).await?;
             let id = resolve(&threads, &target)?;
@@ -632,69 +772,62 @@ async fn run(cli: Cli) -> Result<()> {
             }
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
         }
-        Some(Cmd::Completions { shell }) => complete::registration(shell, &mut std::io::stdout())?,
-        Some(Cmd::Secret { cmd }) => match cmd {
-            SecretCmd::Set { name } => {
-                roboport_core::secrets::check_name(&name)?;
-                let value = read_secret(&format!("value for '{name}': "))?;
-                if roboport_core::secrets::set(&name, &value)? {
-                    println!("stored '{name}' (encrypted with systemd-creds, TPM2 + host key)");
-                } else {
-                    println!("stored '{name}' in a plain 0600 file: systemd-creds is not available");
-                }
+    }
+    Ok(())
+}
+
+fn secret(cmd: SecretCmd) -> Result<()> {
+    match cmd {
+        SecretCmd::Set { name } => {
+            roboport_core::secrets::check_name(&name)?;
+            let value = read_secret(&format!("value for '{name}': "))?;
+            if roboport_core::secrets::set(&name, &value)? {
+                println!("stored '{name}' (encrypted with systemd-creds, TPM2 + host key)");
+            } else {
+                println!("stored '{name}' in a plain 0600 file: systemd-creds is not available");
             }
-            SecretCmd::Ls => {
-                for (name, enc) in roboport_core::secrets::list()? {
-                    println!("{name}{}", if enc { "" } else { "  (plain file)" });
-                }
-            }
-            SecretCmd::Rm { name } => {
-                if !roboport_core::secrets::remove(&name)? {
-                    bail!("no secret '{name}'");
-                }
-                println!("removed '{name}'");
-            }
-        },
-        Some(Cmd::Devvm { cmd: DevvmCmd::Build { project } }) => {
-            let config = Config::load()?;
-            let cwd = std::env::current_dir().unwrap_or_default();
-            let (name, devvm) = build_settings(&config, project.as_deref(), &cwd)?;
-            if let Some(n) = &name {
-                eprintln!("settings of project {n}");
-            }
-            let disk = roboport_devvm::image::ensure_rootfs(&devvm, &|l| eprintln!("{l}")).await?;
-            println!("{}", disk.display());
         }
-        Some(Cmd::Runner { cmd }) => match cmd {
-            RunnerCmd::Start => unreachable!("handled before the async runtime"),
-            RunnerCmd::Stop => {
-                if stop_runner().await? {
-                    println!("runner stopped");
-                } else {
-                    println!("runner is not running");
-                }
+        SecretCmd::Ls => {
+            for (name, enc) in roboport_core::secrets::list()? {
+                println!("{name}{}", if enc { "" } else { "  (plain file)" });
             }
-            RunnerCmd::Status => match conn::try_connect_local().await {
-                Some(stream) => {
-                    let (rd, wr) = stream.into_split();
-                    let mut c = Connection::from_stream(rd, wr, "cli").await?;
-                    let n = list(&mut c).await?.len();
-                    println!(
-                        "runner is running: {} threads, socket {}",
-                        n,
-                        roboport_core::paths::socket_path().display()
-                    );
-                }
-                None => println!("runner is not running"),
-            },
-            RunnerCmd::Stdio { profile } => {
-                let p = profile.map(|p| match p {
-                    ProfileArg::Owner => Profile::Owner,
-                    ProfileArg::Remote => Profile::Remote,
-                });
-                conn::stdio_bridge(&exe()?, p).await?;
+        }
+        SecretCmd::Rm { name } => {
+            if !roboport_core::secrets::remove(&name)? {
+                bail!("no secret '{name}'");
             }
+            println!("removed '{name}'");
+        }
+    }
+    Ok(())
+}
+
+async fn runner(cmd: RunnerCmd) -> Result<()> {
+    match cmd {
+        RunnerCmd::Start => unreachable!("handled before the async runtime"),
+        RunnerCmd::Stop => {
+            if stop_runner().await? {
+                println!("runner stopped");
+            } else {
+                println!("runner is not running");
+            }
+        }
+        RunnerCmd::Status => match conn::try_connect_local().await {
+            Some(stream) => {
+                let (rd, wr) = stream.into_split();
+                let mut c = Connection::from_stream(rd, wr, "cli").await?;
+                let n = list(&mut c).await?.len();
+                println!("runner is running: {} threads, socket {}", n, roboport_core::paths::socket_path().display());
+            }
+            None => println!("runner is not running"),
         },
+        RunnerCmd::Stdio { profile } => {
+            let p = profile.map(|p| match p {
+                ProfileArg::Owner => Profile::Owner,
+                ProfileArg::Remote => Profile::Remote,
+            });
+            conn::stdio_bridge(&exe()?, p).await?;
+        }
     }
     Ok(())
 }
@@ -731,7 +864,7 @@ fn main() -> Result<()> {
     rt.block_on(run(cli))
 }
 
-/// Text for `roboport diff`. Color and the hint only when `tty`. The runner cleaned the text;
+/// Text for `roboport thread diff`. Color and the hint only when `tty`. The runner cleaned the text;
 /// escape characters are removed again here, so a bug in the runner cannot reach the terminal
 fn render_archive(list: &[ArchiveInfo]) -> String {
     if list.is_empty() {
@@ -799,7 +932,7 @@ fn render_review(r: &Review, tty: bool, target: &str) -> String {
         out += &format!("[diff cut at {} KiB; run git diff in your repo after the fetch to see all]\n", 512);
     }
     if tty {
-        out += &format!("\nTo copy the branch into your repo: roboport fetch {target:?}\n");
+        out += &format!("\nTo copy the branch into your repo: roboport thread fetch {target:?}\n");
     }
     out
 }
@@ -827,7 +960,7 @@ mod tests {
     #[test]
     fn diff_to_a_pipe_is_plain() {
         let out = render_review(&sample(), false, "x");
-        assert!(!out.contains('\x1b') && !out.contains("roboport fetch"), "{out}");
+        assert!(!out.contains('\x1b') && !out.contains("roboport thread fetch"), "{out}");
         assert!(out.contains("2 commits, ? not fetched") && out.contains("+evil") && out.contains("[diff cut"));
     }
 
@@ -835,7 +968,7 @@ mod tests {
     fn diff_to_a_terminal_has_color_and_a_hint() {
         let out = render_review(&sample(), true, "x");
         assert!(out.contains("\x1b[32m+new") && out.contains("\x1b[31m-old"));
-        assert!(out.contains("roboport fetch"));
+        assert!(out.contains("roboport thread fetch"));
         // The escape from the text is gone; the only escapes are our own color codes
         assert!(!out.contains("\x1b[2J"));
     }
@@ -895,6 +1028,71 @@ mod tests {
         assert_eq!(status_word(&s), "done");
         s.status = AgentStatus::Working;
         assert_eq!(status_word(&s), "working");
+    }
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("roboport").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn thread_commands_live_in_the_thread_group() {
+        for args in [&["thread", "ls"][..], &["t", "list"], &["t", "kill", "api"], &["t", "archive", "ls"]] {
+            assert!(matches!(parse(args), Ok(Cli { cmd: Some(Cmd::Thread { .. }) })), "{args:?}");
+        }
+        assert!(matches!(parse(&["t", "a", "api"]), Ok(Cli { cmd: Some(Cmd::Thread { cmd: ThreadCmd::Attach(_) }) })));
+        for old in ["ls", "kill", "capture", "send", "fetch", "diff", "saved", "restore", "archive"] {
+            assert!(parse(&[old]).is_err(), "{old} is still a top-level command");
+        }
+    }
+
+    #[test]
+    fn new_attach_and_done_are_top_level_shortcuts() {
+        assert!(matches!(parse(&["new", "-d", "fix it"]), Ok(Cli { cmd: Some(Cmd::New(_)) })));
+        assert!(matches!(parse(&["a", "api"]), Ok(Cli { cmd: Some(Cmd::Attach(_)) })));
+        let Ok(Cli { cmd: Some(Cmd::Done(d)) }) = parse(&["done", "--recap", "tests pass"]) else { panic!() };
+        assert_eq!(d.recap.as_deref(), Some("tests pass"));
+    }
+
+    fn in_project(id: u64, project: Option<&str>, last_activity: u64) -> ThreadInfo {
+        ThreadInfo { project: project.map(Into::into), last_activity, ..info(id, "t") }
+    }
+
+    #[test]
+    fn project_comes_from_the_name_the_folder_or_the_last_view() {
+        let list = [in_project(1, Some("web"), 0), in_project(2, None, 0)];
+        let pick = |n: Option<&str>, here: Option<&str>, last: Option<&str>| {
+            pick_project(&list, n, here.map(Into::into), last.map(Into::into))
+        };
+        assert_eq!(pick(Some("web"), None, None).unwrap(), "web");
+        assert_eq!(pick(Some("~"), None, None).unwrap(), "~");
+        // A folder project with no threads yet is fine: the view can start the first thread
+        assert_eq!(pick(Some("api"), Some("api"), None).unwrap(), "api");
+        assert!(pick(Some("api"), None, None).unwrap_err().to_string().contains("roboport project ls"));
+        assert_eq!(pick(None, Some("api"), Some("web")).unwrap(), "api");
+        assert_eq!(pick(None, None, Some("web")).unwrap(), "web");
+        // A last project with no threads left gives the error
+        let e = pick(None, None, Some("gone")).unwrap_err().to_string();
+        assert!(e.contains("no project here"), "{e}");
+    }
+
+    #[test]
+    fn project_rows_count_threads_by_project() {
+        let mut w = in_project(2, Some("web"), 50);
+        w.status = AgentStatus::Question;
+        let rows = project_rows(&[in_project(1, Some("web"), 10), w, in_project(3, None, 5)]);
+        assert_eq!(rows, [("web".to_string(), 2, 1, 50), ("~".to_string(), 1, 0, 5)]);
+    }
+
+    #[test]
+    fn project_command_and_aliases() {
+        assert!(matches!(parse(&["project"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: None }) })));
+        assert!(matches!(parse(&["p"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: None }) })));
+        assert!(matches!(parse(&["p", "ls"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: Some(ProjectCmd::Ls) }) })));
+        let Ok(Cli { cmd: Some(Cmd::Project { cmd: Some(ProjectCmd::Attach { name }) }) }) = parse(&["p", "a", "web"])
+        else {
+            panic!()
+        };
+        assert_eq!(name.as_deref(), Some("web"));
     }
 
     const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";

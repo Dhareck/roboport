@@ -68,6 +68,16 @@ fn running_threads() -> Vec<ThreadInfo> {
         .unwrap_or_default()
 }
 
+/// Names of the projects that have threads, with the thread count as help. Empty when no runner runs
+pub fn project_name_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_string_lossy();
+    crate::project_rows(&running_threads())
+        .into_iter()
+        .filter(|(p, ..)| p.starts_with(prefix.as_ref()))
+        .map(|(p, n, ..)| CompletionCandidate::new(p).help(Some(format!("{n} threads").into())))
+        .collect()
+}
+
 /// Ids of the archive records, with the name and the mark as help. Empty when no runner runs
 pub fn archive_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {

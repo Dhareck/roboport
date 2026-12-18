@@ -36,7 +36,7 @@ impl App {
 
     /// Title and text of the notification for a new recap of an agent; None when there is nothing new
     pub fn done_notice(&self, id: ThreadId, old: Option<&ThreadInfo>) -> Option<(String, String)> {
-        let s = self.threads.get(&id)?;
+        let s = self.any_thread(id)?;
         let new = s.done_recap.as_deref().filter(|_| s.done == Some(DoneBy::Agent))?;
         if old.and_then(|o| o.done_recap.as_deref()) == Some(new) {
             return None;
@@ -88,16 +88,18 @@ impl App {
         let kids = self.children();
         let mut groups: BTreeMap<String, Vec<&ThreadInfo>> = BTreeMap::new();
         for s in self.threads.values().filter(|s| self.is_root(s)) {
-            groups.entry(s.project.clone().unwrap_or_else(|| "~".into())).or_default().push(s);
+            groups.entry(s.project_key().to_owned()).or_default().push(s);
+        }
+        // The project view always shows its project row, as the header
+        if let Some(p) = &self.scope {
+            groups.entry(p.clone()).or_default();
         }
         let mut out = Vec::new();
         for (project, list) in groups {
             out.push((Item::Project(project.clone()), String::new()));
             if self.folded_projects.contains(&project) {
                 // A folded project shows only the attached thread when it is in this project
-                let shown = self.attached.filter(|a| {
-                    self.threads.get(a).is_some_and(|s| s.project.clone().unwrap_or_else(|| "~".into()) == project)
-                });
+                let shown = self.attached.filter(|a| self.threads.get(a).is_some_and(|s| s.project_key() == project));
                 if let Some(a) = shown {
                     out.push((Item::Thread(a), "└ ".into()));
                 }
@@ -121,7 +123,7 @@ impl App {
 
     /// Rows a folded project hides: all its threads, minus the attached one when it shows
     pub fn hidden_in_project(&self, p: &str) -> usize {
-        let in_project = |s: &ThreadInfo| s.project.clone().unwrap_or_else(|| "~".into()) == p;
+        let in_project = |s: &ThreadInfo| s.project_key() == p;
         let n = self.threads.values().filter(|s| in_project(s)).count();
         let shown = self.attached.is_some_and(|a| self.threads.get(&a).is_some_and(in_project));
         n.saturating_sub(usize::from(shown))
@@ -177,6 +179,10 @@ impl App {
 
     /// Fold or unfold a project; unfolding returns to the normal quiet view
     pub(super) fn toggle_project(&mut self, p: &str) {
+        // The header of the project view does not fold
+        if self.scope.is_some() {
+            return;
+        }
         if self.folded_projects.remove(p) {
             return;
         }

@@ -211,8 +211,8 @@ Use a separate runner, so tests do not touch your own threads:
 export ROBOPORT_RUNTIME_DIR=/tmp/rp-test/rt XDG_STATE_HOME=/tmp/rp-test/state
 mkdir -p /tmp/rp-test/rt && chmod 700 /tmp/rp-test/rt
 roboport new -s -d -n t1
-roboport send t1 "echo hello" -k enter
-roboport capture t1
+roboport thread send t1 "echo hello" -k enter
+roboport thread capture t1
 roboport runner stop
 ```
 

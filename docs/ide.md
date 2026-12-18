@@ -2,6 +2,7 @@
 The IDE is the full-screen view of roboport; the command `roboport` with no arguments opens the IDE.
 The IDE shows all threads in a sidebar, and the active thread in panes on the right.
 After you close the IDE, all threads continue to run in the runner.
+`roboport project` opens the IDE for 1 project only (see [Project view](#project-view)).
 
 ![A recording of the IDE: the start screen, the composer that starts a thread, the agent working in a pane, a split pane and the help popup](img/ide.gif)
 
@@ -159,7 +160,7 @@ roboport hides a done thread in the "N more..." line, and later it can stop the 
 |---|---|
 | you | push the prefix key and `D`, or `d` in the sidebar, or `roboport done NAME` |
 | the agent | `roboport-agent done` in a DevVM, or `roboport done` on the host (see [Agent API](agent-api.md#tell-roboport-that-the-work-is-done)) |
-| roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
+| roboport | after `roboport thread fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
 
 - The done key on a done thread removes the mark; on a thread that the agent marked, it confirms the mark
 - A mark of the agent is a hint only: it hides the thread, but it never starts the archive timer
@@ -182,11 +183,11 @@ roboport never archives:
 - a DevVM thread when roboport cannot read the VM
 
 In these DevVM cases the sidebar shows ` !` after the name, and the footer shows the reason, for example `not archived: 3 commits not fetched`.
-Run `roboport fetch` to take the work; the fetch marks the thread as done again, and the timer starts then.
+Run `roboport thread fetch` to take the work; the fetch marks the thread as done again, and the timer starts then.
 
 Stopping a thread ends all its tabs and all programs in them, for example a dev server in a shell tab.
 
-Use the archive with the command line: `roboport archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-archive)).
+Use the archive with the command line: `roboport thread archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
 The IDE has no archive list.
 
 The right-click menu of a sidebar thread can archive a thread now and then (`a`), without a done mark.
@@ -261,7 +262,7 @@ The other keys are the keys of the right-click menu of the selected row, so the 
 A helper thread shows under its parent thread, with tree lines.
 A thread is a helper thread when:
 - an agent starts it with the [agent API](agent-api.md)
-- you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-new))
+- you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-thread-new))
 
 ```text
  roboport
@@ -356,7 +357,7 @@ Notes:
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
 - When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; if you hold `alt`, the 2 tabs swap places and the other tabs stay (both tabs get the same bright color, and `>` and `<` marks point from one tab to the other); a drag past the end of the tab bar moves the tab to the first or last place
 - Closing the last tab or the last pane asks first, because that kills the thread.
-- The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
+- The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)), with the last project for the [project view](#project-view).
 - While the approval band shows, the mouse does nothing, so no click can approve a request.
 - With `mouse` off, the IDE does not capture the mouse, and the terminal does the selection.
 
@@ -450,7 +451,7 @@ A program can show images with the kitty graphics protocol, for example `kitten 
 - The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
 - If a program gives only the width (`c`) or only the height (`r`), roboport tells your terminal only that size, so the image keeps its exact aspect
 - A pane keeps up to 64 MiB of image data; the oldest images go first
-- Text copy and `roboport capture` show an image as blank cells
+- Text copy and `roboport thread capture` show an image as blank cells
 
 ## Clipboard
 Copy and paste work in naked threads and in DevVM threads.
@@ -472,6 +473,51 @@ roboport reads the clipboard only after you push `ctrl+v`, so the VM never reads
 A program in a DevVM can put a harmful command into your clipboard.
 Read the text before you paste text that an agent copied.
 To block copies from DevVMs, set `clipboard_write = false` in the `[devvm]` table of the [configuration](config.md#devvm).
+
+## Project view
+`roboport project` opens the IDE for 1 project only.
+Use it when you work on 1 repository and do not want to see the threads of other repositories.
+
+```bash
+roboport project              # the project of the current folder
+roboport project attach api   # the project "api"
+roboport p                    # short form
+```
+
+roboport finds the project in the order that follows:
+1. The name that you give, for example `api`
+2. The git repository of the current folder; this works also when the project has no threads yet
+3. The project of the thread that the IDE showed last, if that project still has threads
+
+If roboport finds no project, the command stops with an error. Run `roboport project ls` to see the names.
+A project name is the name of the git repository folder, or `~` for threads outside a git repository.
+
+The project view is the same IDE, with these changes:
+- The sidebar, the thread finder and the next and previous thread keys show only the threads of the project
+- The first sidebar row shows the project name, with no fold arrow; the row does not fold and has no menu
+- The terminal title starts with `roboport: NAME`
+- The composer starts threads only in a folder of the project; for a folder of another project it shows `folder is in project X, not NAME`
+- The project list in the Dir field of the composer shows only the folders of the project
+- The popup for saved threads does not show; use the full IDE or `roboport thread restore`
+- The [approval band](#approvals) shows the requests of all projects, so an agent of another project never waits with no prompt
+- Desktop notifications come for all projects, because the runner sends none while an IDE is open
+  - A click on a notification of another project shows only `thread X is in project Y` in the footer
+
+```mermaid
+flowchart TD
+    cmd["roboport project [NAME]"] --> name{"NAME given?"}
+    name -- yes --> known{"NAME has threads, or is the project of this folder?"}
+    known -- yes --> view["project view of NAME"]
+    known -- no --> err["error: see roboport project ls"]
+    name -- no --> repo{"current folder in a git repository?"}
+    repo -- yes --> viewr["project view of that repository"]
+    repo -- no --> last{"last project of the IDE still has threads?"}
+    last -- yes --> viewl["project view of that project"]
+    last -- no --> err
+```
+
+The IDE keeps the last project in `ui.toml` in the state folder, with the sidebar state.
+The full IDE and the project view both change it.
 
 ## Full-screen attach
 `roboport attach` shows one thread full screen, with no sidebar.

@@ -122,7 +122,14 @@ pub struct App {
     pub prefix: KeySpec,
     pub cwd: PathBuf,
     pub tx: UnboundedSender<ClientMsg>,
+    /// The threads that the IDE shows: all, or the threads of `scope`
     pub threads: BTreeMap<ThreadId, ThreadInfo>,
+    /// Project view: the project that the IDE shows
+    pub scope: Option<String>,
+    /// Project view: threads of other projects, kept only for notifications
+    pub others: BTreeMap<ThreadId, ThreadInfo>,
+    /// Project of the thread shown last, kept in the UI state
+    pub last_project: Option<String>,
     pub attached: Option<ThreadId>,
     /// Thread to attach once it appears (after create)
     pub pending_attach: Option<ThreadId>,
@@ -201,6 +208,9 @@ impl App {
             cwd,
             tx,
             threads: BTreeMap::new(),
+            scope: None,
+            others: BTreeMap::new(),
+            last_project: None,
             attached: None,
             pending_attach: None,
             screens: HashMap::new(),
@@ -250,6 +260,9 @@ impl App {
     pub fn title(&self) -> String {
         let waiting = self.threads.values().filter(|s| s.status.is_waiting()).count();
         let mut t = String::from("roboport");
+        if let Some(p) = &self.scope {
+            t.push_str(&format!(": {p}"));
+        }
         if waiting > 0 {
             t.push_str(&format!(" ({waiting} waiting)"));
         }
@@ -331,6 +344,7 @@ impl App {
         }
         self.attached = Some(id);
         self.screens.clear();
+        self.remember_project(id);
         // Viewport depends on the tab bar, which depends on the thread
         let full = Rect::new(0, 0, self.term_size.cols, self.term_size.rows);
         let p = self.areas(full).panes;
@@ -372,7 +386,9 @@ impl App {
                 self.sync_viewport();
             }
             ServerMsg::Threads(list) => {
-                self.threads = list.into_iter().map(|s| (s.id, s)).collect();
+                let (shown, others): (Vec<_>, Vec<_>) = list.into_iter().partition(|s| self.in_scope(s));
+                self.threads = shown.into_iter().map(|s| (s.id, s)).collect();
+                self.others = others.into_iter().map(|s| (s.id, s)).collect();
                 if self.attached.is_none_or(|a| !self.threads.contains_key(&a))
                     && self.mode == Mode::Ide
                     && let Some(s) = self.most_recent()
@@ -380,6 +396,14 @@ impl App {
                     let id = s.id;
                     self.attach(id);
                 }
+            }
+            ServerMsg::ThreadUpdated(info) if !self.in_scope(&info) => {
+                let id = info.id;
+                let old = self.others.insert(id, info);
+                if self.others[&id].status.is_waiting() && old.as_ref().is_none_or(|o| !o.status.is_waiting()) {
+                    self.notify(id);
+                }
+                self.notify_done(id, old.as_ref());
             }
             ServerMsg::ThreadUpdated(info) => {
                 let id = info.id;
@@ -402,6 +426,7 @@ impl App {
             }
             ServerMsg::ThreadRemoved(id) => {
                 self.threads.remove(&id);
+                self.others.remove(&id);
                 // A new runner can give this id to another thread
                 self.folded.remove(&id);
                 if self.attached == Some(id) {
@@ -468,6 +493,28 @@ impl App {
         }
     }
 
+    /// Project view: true for a thread of the shown project. The full IDE shows all threads
+    pub fn in_scope(&self, s: &ThreadInfo) -> bool {
+        self.scope.as_deref().is_none_or(|p| s.project_key() == p)
+    }
+
+    /// A thread that the IDE shows, or a thread of another project in the project view
+    pub fn any_thread(&self, id: ThreadId) -> Option<&ThreadInfo> {
+        self.threads.get(&id).or_else(|| self.others.get(&id))
+    }
+
+    /// The IDE showed a thread: keep its project for `roboport project`
+    fn remember_project(&mut self, id: ThreadId) {
+        if self.mode != Mode::Ide {
+            return;
+        }
+        let Some(p) = self.threads.get(&id).map(|s| s.project_key().to_owned()) else { return };
+        if self.last_project.as_deref() != Some(&p) {
+            self.last_project = Some(p);
+            self.save_ui_state();
+        }
+    }
+
     fn most_recent(&self) -> Option<&ThreadInfo> {
         self.threads.values().filter(|s| Some(s.id) != self.own_thread).max_by_key(|s| s.last_activity)
     }
@@ -476,7 +523,7 @@ impl App {
         if !self.config.ui.notifications {
             return;
         }
-        let Some(s) = self.threads.get(&id) else {
+        let Some(s) = self.any_thread(id).cloned() else {
             return;
         };
         let reason = match s.status {
@@ -501,6 +548,11 @@ impl App {
 
     /// The user clicked a notification, show its thread
     pub fn on_notify_click(&mut self, id: ThreadId) {
+        if let Some(s) = self.others.get(&id) {
+            let text = format!("thread {} is in project {}", s.name, s.project_key());
+            self.say(text);
+            return;
+        }
         if self.mode == Mode::Ide && self.threads.contains_key(&id) {
             self.attach(id);
             self.dirty = true;
@@ -523,6 +575,7 @@ impl App {
         let state = roboport_core::ui_state::UiState {
             sidebar_width: Some(self.sidebar_width),
             sidebar_visible: Some(self.sidebar_visible),
+            last_project: self.last_project.clone(),
         };
         if let Err(e) = state.save() {
             self.say(format!("cannot save the sidebar state: {e}"));
@@ -539,6 +592,7 @@ impl App {
         if let (Some(v), Mode::Ide) = (st.sidebar_visible, self.mode) {
             self.sidebar_visible = v;
         }
+        self.last_project = st.last_project;
         self.persist = true;
     }
 

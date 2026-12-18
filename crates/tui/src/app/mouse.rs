@@ -173,6 +173,10 @@ impl App {
     pub(super) fn menu_for(&self, idx: usize, at: (u16, u16)) -> Option<Menu> {
         let item = self.items().get(idx).cloned()?;
         if let Item::Project(p) = item {
+            // The header of the project view has no menu
+            if self.scope.is_some() {
+                return None;
+            }
             // A project row offers only fold or unfold
             let label = if self.folded_projects.contains(&p) { "unfold" } else { "fold" };
             return Some(Menu {

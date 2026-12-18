@@ -1233,3 +1233,92 @@ fn f_folds_a_project_from_the_sidebar() {
     app.on_event(key(CK::Char('x')));
     assert!(app.overlay.is_none());
 }
+
+fn scoped_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    app.scope = Some("web".into());
+    let mk = |id, project: Option<&str>| ThreadInfo {
+        id,
+        name: format!("s{id}"),
+        project: project.map(Into::into),
+        status: AgentStatus::Working,
+        last_activity: now() + id,
+        ..Default::default()
+    };
+    app.on_server(ServerMsg::Threads(vec![mk(1, Some("web")), mk(2, Some("api")), mk(3, None)]));
+    (app, rx)
+}
+
+#[test]
+fn project_view_shows_only_its_project() {
+    let (mut app, _rx) = scoped_app();
+    assert_eq!(app.threads.keys().copied().collect::<Vec<_>>(), [1]);
+    assert_eq!(app.others.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    // The most recent thread is 3, but it is in another project
+    assert_eq!(app.attached, Some(1));
+    assert_eq!(app.items(), [Item::Project("web".into()), Item::Thread(1)]);
+    assert_eq!(app.ordered_threads(), [1]);
+    assert!(app.title().starts_with("roboport: web"));
+    // An update of another project does not show in the view
+    app.on_server(ServerMsg::ThreadUpdated(ThreadInfo { id: 4, project: Some("api".into()), ..Default::default() }));
+    assert!(!app.threads.contains_key(&4) && app.others.contains_key(&4));
+    app.on_server(ServerMsg::ThreadRemoved(2));
+    assert!(!app.others.contains_key(&2));
+}
+
+#[test]
+fn project_view_header_stays_and_does_not_fold() {
+    let (mut app, _rx) = scoped_app();
+    app.on_server(ServerMsg::ThreadRemoved(1));
+    assert_eq!(app.items(), [Item::Project("web".into())]);
+    app.toggle_project("web");
+    assert!(app.folded_projects.is_empty());
+    assert!(app.menu_for(0, (0, 0)).is_none());
+}
+
+#[test]
+fn project_view_notification_click_of_another_project_only_says_where() {
+    let (mut app, _rx) = scoped_app();
+    app.on_notify_click(2);
+    assert_eq!(app.attached, Some(1));
+    assert_eq!(app.message.as_ref().map(|m| m.0.as_str()), Some("thread s2 is in project api"));
+}
+
+#[test]
+fn project_view_composer_refuses_another_project() {
+    let root = std::env::temp_dir().join(format!("roboport-tui-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for d in ["web/.git", "web/src", "api/.git"] {
+        std::fs::create_dir_all(root.join(d)).unwrap();
+    }
+    let (mut app, mut rx) = scoped_app();
+    sent(&mut rx);
+    let mut c = Composer::new(&app.config, &root.join("api")).with_scope(app.scope.clone());
+    assert!(!app.submit_composer(&mut c));
+    let e = c.error.clone().unwrap();
+    assert_eq!(e, "folder is in project api, not web");
+    c.dir.set("");
+    assert!(!app.submit_composer(&mut c));
+    c.dir.set(&root.join("web/src").to_string_lossy());
+    assert!(app.submit_composer(&mut c));
+    assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::CreateThread(_))));
+    // The full IDE takes any folder
+    app.scope = None;
+    let mut c = Composer::new(&app.config, &root.join("api")).with_scope(None);
+    assert!(app.submit_composer(&mut c));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn ide_remembers_the_project_it_showed() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.threads.insert(1, ThreadInfo { id: 1, project: Some("web".into()), ..Default::default() });
+    app.threads.insert(2, ThreadInfo { id: 2, ..Default::default() });
+    app.attach(1);
+    assert_eq!(app.last_project.as_deref(), Some("web"));
+    app.attach(2);
+    assert_eq!(app.last_project.as_deref(), Some("~"));
+}

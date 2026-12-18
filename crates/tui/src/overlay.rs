@@ -34,9 +34,16 @@ pub struct Composer {
     /// The user typed in the Dir field, so the project list shows
     pub dir_query: bool,
     pub dir_sel: usize,
+    /// Project view: the new thread must be in this project
+    pub scope: Option<String>,
 }
 
 pub const SHELL: &str = "shell";
+
+/// The project group of a folder, as the runner gives it to a thread there
+pub fn project_of_dir(dir: &Path) -> String {
+    roboport_core::project::project_name(dir).unwrap_or_else(|| roboport_proto::NO_PROJECT.into())
+}
 
 impl Composer {
     pub fn new(config: &Config, cwd: &Path) -> Self {
@@ -56,7 +63,29 @@ impl Composer {
             settings: config.project.clone(),
             dir_query: false,
             dir_sel: 0,
+            scope: None,
         }
+    }
+
+    /// Project view: offer only the project folders of this project
+    pub fn with_scope(mut self, scope: Option<String>) -> Self {
+        if let Some(p) = &scope {
+            self.projects.retain(|f| project_of_dir(&f.path) == *p);
+        }
+        self.scope = scope;
+        self
+    }
+
+    /// Project view: the error when the Dir folder is not in the project of the view
+    pub fn scope_error(&self) -> Option<String> {
+        let p = self.scope.as_deref()?;
+        let text = self.dir.text.trim();
+        if text.is_empty() {
+            return Some(format!("give a folder in project {p}"));
+        }
+        let dir = roboport_core::config::expand_home(text);
+        let q = project_of_dir(&dir);
+        (q != p).then(|| format!("folder is in project {q}, not {p}"))
     }
 
     /// The project settings that apply to a DevVM thread in the Dir folder: (name, summary)

@@ -8,7 +8,7 @@ The picture shows the main parts:
 ```mermaid
 flowchart LR
     ide["IDE (roboport)"] --> runner
-    cli["CLI (roboport new, ls, ...)"] --> runner
+    cli["CLI (roboport new, thread ls, ...)"] --> runner
     runner["runner (background)"] --> naked["naked threads<br/>on your machine"]
     runner --> vm["DevVM threads<br/>each in its own VM"]
 ```

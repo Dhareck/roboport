@@ -56,7 +56,7 @@ All threads are still there, with their screens.
 You can also use one thread without the IDE:
 
 ```bash
-roboport ls
+roboport thread ls
 roboport attach 3
 ```
 
@@ -99,12 +99,12 @@ roboport new --vm "fix the failing test"
 After the agent commits its work, copy its branch into your repo:
 
 ```bash
-roboport fetch "fix the failing test"
+roboport thread fetch "fix the failing test"
 git log roboport/fix-the-failing-test-1-a3f9
 ```
 
 The branch name ends with the thread id and 4 random hex digits, so a new thread never replaces the branch of an earlier one.
-`roboport fetch` prints the name.
+`roboport thread fetch` prints the name.
 
 The work with a DevVM thread follows a loop:
 
@@ -112,7 +112,7 @@ The work with a DevVM thread follows a loop:
 flowchart LR
     start["roboport new --vm"] --> work["the agent works"]
     work --> commit["the agent commits"]
-    commit --> fetch["roboport fetch"]
+    commit --> fetch["roboport thread fetch"]
     fetch --> review["you read the branch"]
     review -- "more work" --> work
     review -- "good" --> merge["git merge"]
