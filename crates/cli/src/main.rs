@@ -46,6 +46,9 @@ enum Cmd {
         /// Run in a DevVM (microVM) instead of directly on this machine
         #[arg(long)]
         vm: bool,
+        /// Inside a roboport thread: show the new thread at the top level, not under this thread
+        #[arg(long)]
+        no_parent: bool,
     },
     /// Attach to a thread (default: the most recently active one)
     #[command(alias = "a")]
@@ -407,7 +410,7 @@ async fn run(cli: Cli) -> Result<()> {
             let cwd = std::env::current_dir().unwrap_or_default();
             roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
         }
-        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach, vm }) => {
+        Some(Cmd::New { prompt, harness, shell, command, name, cwd, detach, vm, no_parent }) => {
             let command = if !command.is_empty() {
                 CommandSpec::Argv(command)
             } else if shell {
@@ -422,7 +425,8 @@ async fn run(cli: Cli) -> Result<()> {
             };
             let mut c = connect().await?;
             let isolation = if vm { Isolation::DevVm } else { Isolation::Naked };
-            let req = CreateThread { name, cwd, command, isolation, size: roboport_tui::term_size() };
+            let parent = if no_parent { None } else { own_thread() };
+            let req = CreateThread { name, cwd, command, isolation, size: roboport_tui::term_size(), parent };
             let id = c
                 .request(&ClientMsg::CreateThread(req), |m| match m {
                     ServerMsg::Created(id) => Some(id),

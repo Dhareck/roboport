@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 pub type ThreadId = u64;
 pub type TabId = u64;
@@ -162,6 +162,8 @@ pub struct CreateThread {
     pub command: CommandSpec,
     pub isolation: Isolation,
     pub size: Size,
+    /// The thread to show this one under in the sidebar. Only for the tree: it gives no access
+    pub parent: Option<ThreadId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,7 +300,7 @@ pub struct ThreadInfo {
     pub last_activity: u64,
     pub tabs: Vec<TabInfo>,
     pub active_tab: usize,
-    /// The thread that started this one with the agent API
+    /// The thread that started this one, with the agent API or with `roboport new` in one of its panes
     pub parent: Option<ThreadId>,
     /// DevVM with a repo: commits on the VM branch that the host branch does not have yet.
     /// None means unknown (never 0)
