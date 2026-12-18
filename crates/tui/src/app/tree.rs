@@ -123,7 +123,7 @@ impl App {
     pub fn hidden_in_project(&self, p: &str) -> usize {
         let in_project = |s: &ThreadInfo| s.project.clone().unwrap_or_else(|| "~".into()) == p;
         let n = self.threads.values().filter(|s| in_project(s)).count();
-        let shown = self.attached.is_some_and(|a| self.threads.get(&a).is_some_and(|s| in_project(s)));
+        let shown = self.attached.is_some_and(|a| self.threads.get(&a).is_some_and(in_project));
         n.saturating_sub(usize::from(shown))
     }
 
@@ -168,9 +168,7 @@ impl App {
     pub(super) fn toggle_fold(&mut self) {
         match self.items().get(self.selected).cloned() {
             Some(Item::Project(p)) => self.toggle_project(&p),
-            Some(Item::Thread(id))
-                if self.descendants(id) > 0 && !self.folded.remove(&id) =>
-            {
+            Some(Item::Thread(id)) if self.descendants(id) > 0 && !self.folded.remove(&id) => {
                 self.folded.insert(id);
             }
             _ => {}

@@ -649,7 +649,104 @@ fn project_plus_shows_on_hover_and_opens_the_composer() {
     app.overlay = None;
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
     assert!(app.overlay.is_none());
-    assert!(app.expanded.contains("web"));
+    assert!(app.folded_projects.contains("web"));
+}
+
+#[test]
+fn folding_a_project_hides_its_thread_rows() {
+    let (mut app, _rx) = done_app(vec![
+        mk_done(1, None, AgentStatus::Working, None),
+        mk_done(2, Some(1), AgentStatus::Working, None),
+        mk_done(3, None, AgentStatus::Idle, Some(DoneBy::User)),
+        mk_done(4, None, AgentStatus::Idle, Some(DoneBy::User)),
+    ]);
+    // Without folding: busy threads show, quiet threads rest in the "more" row
+    assert_eq!(shown(&app), ["s1", "s2", "more2"]);
+    app.folded_projects.insert("p".into());
+    // Folding hides every thread row and the "more" row
+    assert!(shown(&app).is_empty());
+    // The count of hidden rows counts helpers too
+    assert_eq!(app.hidden_in_project("p"), 4);
+}
+
+#[test]
+fn a_folded_project_shows_only_the_attached_thread_of_it() {
+    let mut other = mk_done(2, None, AgentStatus::Working, None);
+    other.project = Some("q".into());
+    let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Working, None), other]);
+    app.folded_projects.insert("p".into());
+    // With no thread of the project attached, it shows no thread row
+    assert_eq!(app.items(), vec![Item::Project("p".into()), Item::Project("q".into()), Item::Thread(2)]);
+    assert_eq!(app.hidden_in_project("p"), 1);
+    // The attached thread of the folded project shows under it, alone
+    app.attached = Some(1);
+    assert_eq!(
+        app.items(),
+        vec![Item::Project("p".into()), Item::Thread(1), Item::Project("q".into()), Item::Thread(2)]
+    );
+    let tree = app.tree_items();
+    let prefix = tree.iter().find(|(it, _)| *it == Item::Thread(1)).map(|(_, p)| p.clone());
+    assert_eq!(prefix.as_deref(), Some("└ "));
+    assert_eq!(app.hidden_in_project("p"), 0);
+    // Opening a thread of another project hides it again
+    app.attached = Some(2);
+    assert_eq!(app.items(), vec![Item::Project("p".into()), Item::Project("q".into()), Item::Thread(2)]);
+    assert_eq!(app.hidden_in_project("p"), 1);
+}
+
+#[test]
+fn selection_can_land_on_project_rows_and_tab_folds() {
+    let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Working, None)]);
+    app.focus = Focus::Sidebar;
+    assert_eq!(app.items(), vec![Item::Project("p".into()), Item::Thread(1)]);
+    // j and k move over the project row too
+    app.move_selection(1);
+    assert_eq!(app.items()[app.selected], Item::Thread(1));
+    app.move_selection(-1);
+    assert_eq!(app.items()[app.selected], Item::Project("p".into()));
+    // tab on a project row folds it, space unfolds it again
+    app.on_event(key(CK::Tab));
+    assert!(app.folded_projects.contains("p"));
+    app.on_event(key(CK::Char(' ')));
+    assert!(app.folded_projects.is_empty());
+}
+
+#[test]
+fn the_project_menu_folds_and_unfolds() {
+    let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Working, None)]);
+    // The project row is the first row
+    app.hits.push((Rect::new(0, 0, 20, 1), Hit::Sidebar(0)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 0));
+    let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
+    assert_eq!(menu.target, MenuTarget::Project("p".into()));
+    assert_eq!(menu.items.len(), 1);
+    assert_eq!(menu.items[0].label, "fold");
+    assert_eq!(menu.items[0].key, 'f');
+    app.on_event(key(CK::Char('f')));
+    assert!(app.folded_projects.contains("p"));
+    assert!(app.overlay.is_none());
+    // Reopen the menu on the folded project: the entry says unfold
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 0));
+    let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
+    assert_eq!(menu.items[0].label, "unfold");
+    app.on_event(key(CK::Enter));
+    assert!(app.folded_projects.is_empty());
+}
+
+#[test]
+fn folding_a_project_clears_the_expanded_state() {
+    let (mut app, _rx) = done_app(vec![
+        mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
+        mk_done(2, None, AgentStatus::Idle, Some(DoneBy::User)),
+    ]);
+    app.expanded.insert("p".into());
+    assert_eq!(shown(&app), ["s1", "s2"]);
+    app.toggle_project("p");
+    assert!(app.folded_projects.contains("p") && !app.expanded.contains("p"));
+    app.toggle_project("p");
+    assert!(app.folded_projects.is_empty());
+    // Unfolding returns to the quiet view: the done threads rest again
+    assert_eq!(shown(&app), ["more2"]);
 }
 
 #[test]
