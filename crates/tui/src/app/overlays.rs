@@ -124,7 +124,9 @@ impl App {
                         if c.field == Field::Dir && !roboport_core::config::expand_home(c.dir.text.trim()).is_dir() {
                             c.accept_dir();
                         }
-                        self.submit_composer(&c);
+                        if !self.submit_composer(&mut c) {
+                            self.overlay = Some(Overlay::Composer(c));
+                        }
                         return Effect::None;
                     }
                     CK::Tab | CK::Down if !(c.field == Field::Prompt && k.code == CK::Down) => c.move_field(1),
@@ -175,7 +177,12 @@ impl App {
         }
     }
 
-    pub(super) fn submit_composer(&mut self, c: &Composer) {
+    /// Sends the request for a new thread. False when the composer must stay open with an error
+    pub(super) fn submit_composer(&mut self, c: &mut Composer) -> bool {
+        if let Some(e) = c.scope_error() {
+            c.error = Some(e);
+            return false;
+        }
         let dir = c.dir.text.trim();
         let cwd = if dir.is_empty() { None } else { Some(roboport_core::config::expand_home(dir)) };
         let name = c.name.text.trim();
@@ -188,6 +195,7 @@ impl App {
             parent: None,
         }));
         self.focus = Focus::Panes;
+        true
     }
 
     pub(super) fn on_overlay_mouse(&mut self, m: CME) {

@@ -323,7 +323,15 @@ impl ThreadInfo {
     pub fn active_tab(&self) -> Option<&TabInfo> {
         self.tabs.get(self.active_tab)
     }
+
+    /// The project group of the thread: the git repo name, or `~` outside a repo
+    pub fn project_key(&self) -> &str {
+        self.project.as_deref().unwrap_or(NO_PROJECT)
+    }
 }
+
+/// The project group of threads outside a git repo
+pub const NO_PROJECT: &str = "~";
 
 /// Default colors of the client's real terminal, used to answer color queries from panes
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

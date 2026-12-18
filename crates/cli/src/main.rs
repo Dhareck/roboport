@@ -35,6 +35,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ThreadCmd,
     },
+    /// Open the IDE for the project of this folder, or of the last thread you looked at
+    #[command(alias = "p")]
+    Project {
+        #[command(subcommand)]
+        cmd: Option<ProjectCmd>,
+    },
     /// Manage the runner daemon
     Runner {
         #[command(subcommand)]
@@ -157,6 +163,20 @@ enum ThreadCmd {
         #[command(subcommand)]
         cmd: ArchiveCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Open the IDE with only the threads of one project
+    #[command(alias = "a")]
+    Attach {
+        /// Default: the project of this folder, else the project of the last thread you looked at
+        #[arg(add = ArgValueCompleter::new(complete::project_name_candidates))]
+        name: Option<String>,
+    },
+    /// List the projects that have threads
+    #[command(alias = "list")]
+    Ls,
 }
 
 #[derive(Subcommand)]
@@ -418,7 +438,8 @@ async fn attach(c: Connection, config: Config, id: ThreadId) -> Result<()> {
         bail!("this shell runs inside thread {id}, it cannot attach to itself");
     }
     let cwd = std::env::current_dir().unwrap_or_default();
-    let outcome = roboport_tui::run(c, Options { config, cwd, attach: Some(id), open_composer: false }).await?;
+    let opts = Options { config, cwd, attach: Some(id), open_composer: false, project: None };
+    let outcome = roboport_tui::run(c, opts).await?;
     match outcome {
         Outcome::Detached => eprintln!("[detached from thread {id}]"),
         Outcome::ThreadEnded => eprintln!("[thread {id} ended]"),
@@ -436,13 +457,16 @@ async fn run(cli: Cli) -> Result<()> {
             }
             let c = connect_ide().await?;
             let cwd = std::env::current_dir().unwrap_or_default();
-            roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false }).await?;
+            roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false, project: None }).await?;
             return Ok(());
         }
         Some(Cmd::New(a)) => ThreadCmd::New(a),
         Some(Cmd::Attach(a)) => ThreadCmd::Attach(a),
         Some(Cmd::Done(a)) => ThreadCmd::Done(a),
         Some(Cmd::Thread { cmd }) => cmd,
+        Some(Cmd::Project { cmd: None }) => return project_attach(config, None).await,
+        Some(Cmd::Project { cmd: Some(ProjectCmd::Attach { name }) }) => return project_attach(config, name).await,
+        Some(Cmd::Project { cmd: Some(ProjectCmd::Ls) }) => return project_ls().await,
         Some(Cmd::Completions { shell }) => return complete::registration(shell, &mut std::io::stdout()),
         Some(Cmd::Secret { cmd }) => return secret(cmd),
         Some(Cmd::Devvm { cmd: DevvmCmd::Build { project } }) => {
@@ -458,6 +482,70 @@ async fn run(cli: Cli) -> Result<()> {
         Some(Cmd::Runner { cmd }) => return runner(cmd).await,
     };
     thread(config, cmd).await
+}
+
+/// The project for `roboport project`: the name, else the project of the folder, else the last project
+/// of the IDE if it still has threads
+fn pick_project(
+    threads: &[ThreadInfo],
+    name: Option<&str>,
+    here: Option<String>,
+    last: Option<String>,
+) -> Result<String> {
+    let has_threads = |p: &str| threads.iter().any(|s| s.project_key() == p);
+    match name {
+        Some(n) if has_threads(n) || here.as_deref() == Some(n) => Ok(n.to_owned()),
+        Some(n) => bail!("no project '{n}'; see roboport project ls"),
+        None => {
+            here.or(last.filter(|p| has_threads(p))).context("no project here; give a name, see roboport project ls")
+        }
+    }
+}
+
+async fn project_attach(config: Config, name: Option<String>) -> Result<()> {
+    let mut c = connect_ide().await?;
+    let threads = list(&mut c).await?;
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let here = roboport_core::project::project_name(&cwd);
+    let last = roboport_core::ui_state::UiState::load().last_project;
+    let project = pick_project(&threads, name.as_deref(), here, last)?;
+    if !std::io::stdout().is_terminal() {
+        bail!("the IDE needs a terminal");
+    }
+    roboport_tui::run(c, Options { config, cwd, attach: None, open_composer: false, project: Some(project) }).await?;
+    Ok(())
+}
+
+/// Rows for `roboport project ls`: name, threads, waiting threads, idle time of the newest activity
+fn project_rows(threads: &[ThreadInfo]) -> Vec<(String, usize, usize, u64)> {
+    let mut map: std::collections::BTreeMap<&str, (usize, usize, u64)> = Default::default();
+    for s in threads {
+        let e = map.entry(s.project_key()).or_default();
+        e.0 += 1;
+        e.1 += usize::from(s.status.is_waiting());
+        e.2 = e.2.max(s.last_activity);
+    }
+    map.into_iter().map(|(p, (n, w, t))| (p.to_owned(), n, w, t)).collect()
+}
+
+async fn project_ls() -> Result<()> {
+    let Some(stream) = conn::try_connect_local().await else {
+        println!("runner is not running");
+        return Ok(());
+    };
+    let (rd, wr) = stream.into_split();
+    let mut c = Connection::from_stream(rd, wr, "cli").await?;
+    let rows = project_rows(&list(&mut c).await?);
+    if rows.is_empty() {
+        println!("no projects");
+        return Ok(());
+    }
+    let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(7).max(7);
+    println!("{:<w$}  {:>7}  {:>7}  {:>5}", "PROJECT", "THREADS", "WAITING", "IDLE");
+    for (p, n, waiting, t) in rows {
+        println!("{p:<w$}  {n:>7}  {waiting:>7}  {:>5}", age(t));
+    }
+    Ok(())
 }
 
 async fn thread(config: Config, cmd: ThreadCmd) -> Result<()> {
@@ -963,6 +1051,48 @@ mod tests {
         assert!(matches!(parse(&["a", "api"]), Ok(Cli { cmd: Some(Cmd::Attach(_)) })));
         let Ok(Cli { cmd: Some(Cmd::Done(d)) }) = parse(&["done", "--recap", "tests pass"]) else { panic!() };
         assert_eq!(d.recap.as_deref(), Some("tests pass"));
+    }
+
+    fn in_project(id: u64, project: Option<&str>, last_activity: u64) -> ThreadInfo {
+        ThreadInfo { project: project.map(Into::into), last_activity, ..info(id, "t") }
+    }
+
+    #[test]
+    fn project_comes_from_the_name_the_folder_or_the_last_view() {
+        let list = [in_project(1, Some("web"), 0), in_project(2, None, 0)];
+        let pick = |n: Option<&str>, here: Option<&str>, last: Option<&str>| {
+            pick_project(&list, n, here.map(Into::into), last.map(Into::into))
+        };
+        assert_eq!(pick(Some("web"), None, None).unwrap(), "web");
+        assert_eq!(pick(Some("~"), None, None).unwrap(), "~");
+        // A folder project with no threads yet is fine: the view can start the first thread
+        assert_eq!(pick(Some("api"), Some("api"), None).unwrap(), "api");
+        assert!(pick(Some("api"), None, None).unwrap_err().to_string().contains("roboport project ls"));
+        assert_eq!(pick(None, Some("api"), Some("web")).unwrap(), "api");
+        assert_eq!(pick(None, None, Some("web")).unwrap(), "web");
+        // A last project with no threads left gives the error
+        let e = pick(None, None, Some("gone")).unwrap_err().to_string();
+        assert!(e.contains("no project here"), "{e}");
+    }
+
+    #[test]
+    fn project_rows_count_threads_by_project() {
+        let mut w = in_project(2, Some("web"), 50);
+        w.status = AgentStatus::Question;
+        let rows = project_rows(&[in_project(1, Some("web"), 10), w, in_project(3, None, 5)]);
+        assert_eq!(rows, [("web".to_string(), 2, 1, 50), ("~".to_string(), 1, 0, 5)]);
+    }
+
+    #[test]
+    fn project_command_and_aliases() {
+        assert!(matches!(parse(&["project"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: None }) })));
+        assert!(matches!(parse(&["p"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: None }) })));
+        assert!(matches!(parse(&["p", "ls"]), Ok(Cli { cmd: Some(Cmd::Project { cmd: Some(ProjectCmd::Ls) }) })));
+        let Ok(Cli { cmd: Some(Cmd::Project { cmd: Some(ProjectCmd::Attach { name }) }) }) = parse(&["p", "a", "web"])
+        else {
+            panic!()
+        };
+        assert_eq!(name.as_deref(), Some("web"));
     }
 
     const CONFIG: &str = "[devvm]\ncpus = 2\n[project.web]\ncpus = 6\nsetup = \"apt-get install -y make\"\n";

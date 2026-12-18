@@ -44,6 +44,8 @@ pub struct Options {
     /// Attach mode: only this thread, no sidebar
     pub attach: Option<ThreadId>,
     pub open_composer: bool,
+    /// Project view: the IDE shows only the threads of this project
+    pub project: Option<String>,
 }
 
 pub enum Outcome {
@@ -215,6 +217,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     let mode = if opts.attach.is_some() { Mode::Attach } else { Mode::Ide };
     theme::init(&opts.config.ui.theme, &opts.config.ui.colors)?;
     let mut app = App::new(mode, opts.config.clone(), opts.cwd.clone(), cli_tx)?;
+    app.scope = opts.project.clone().filter(|_| mode == Mode::Ide);
     if mode == Mode::Ide {
         app.load_ui_state();
     }
@@ -234,7 +237,10 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
         Some(id) => app.attach(id),
         None => {
             app.send(ClientMsg::Subscribe);
-            app.send(ClientMsg::ListSaved);
+            // The saved threads can be in any project, so only the full IDE offers them
+            if app.scope.is_none() {
+                app.send(ClientMsg::ListSaved);
+            }
         }
     }
     if opts.open_composer {

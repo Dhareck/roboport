@@ -294,7 +294,7 @@ impl App {
         let dir = self
             .threads
             .values()
-            .filter(|s| s.project.clone().unwrap_or_else(|| "~".into()) == project)
+            .filter(|s| s.project_key() == project)
             .max_by_key(|s| s.last_activity)
             .map(|s| s.cwd.clone())
             .unwrap_or_else(|| self.cwd.clone());
@@ -302,7 +302,8 @@ impl App {
     }
 
     fn composer_at(&mut self, dir: PathBuf) {
-        self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));
+        let c = Composer::new(&self.config, &dir).with_scope(self.scope.clone());
+        self.overlay = Some(Overlay::Composer(Box::new(c)));
     }
 
     /// The which-key entries: (key, label)

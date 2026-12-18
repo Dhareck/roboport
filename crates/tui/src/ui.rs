@@ -320,7 +320,12 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                 // The plus at the right corner shows while the pointer is on the row
                 let plus = app.hover == Some(Hit::Sidebar(idx)) || app.hover == Some(Hit::ProjectPlus(idx));
                 let folded = app.folded_projects.contains(p);
-                let arrow = if folded { "▸" } else { "▾" };
+                // The header of the project view has no fold arrow
+                let arrow = match (app.scope.is_some(), folded) {
+                    (true, _) => " ",
+                    (false, true) => "▸",
+                    (false, false) => "▾",
+                };
                 // A folded project shows the number of thread rows it hides
                 let hidden = if folded { app.hidden_in_project(p) } else { 0 };
                 let plus_n = if hidden > 0 { format!(" +{hidden}") } else { String::new() };
