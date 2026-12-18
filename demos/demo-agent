@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# The sample harness of the roboport demo (demos/ide.tape).
+# This is not a real agent: it prints a scripted session with pauses,
+# so the demo GIF needs no API key and no harness install.
+# The runner gives the first prompt as the last argument.
+
+set -u
+prompt="${1:-explore the repo}"
+
+BOLD=$'\e[1m'
+DIM=$'\e[2m'
+RED=$'\e[31m'
+GREEN=$'\e[32m'
+YELLOW=$'\e[33m'
+BLUE=$'\e[34m'
+CYAN=$'\e[36m'
+RESET=$'\e[0m'
+
+# Print one line, then wait a moment, like an agent that thinks
+say() {
+	printf '%s\n' "$1"
+	sleep "${2:-0.35}"
+}
+
+printf '%s\n' "${BOLD}${CYAN} ✦ demo-agent${RESET} ${DIM}(sample harness, a scripted session)${RESET}"
+sleep 0.6
+printf '%s\n' "${YELLOW} ❯ ${prompt}${RESET}"
+sleep 0.8
+
+say "${DIM} ● Read(src/main.rs)${RESET}" 0.7
+say "   ${DIM}└ 42 lines, one axum router, no routes yet${RESET}" 0.9
+
+say "${DIM} ● Thinking${RESET}" 0.4
+say "   The app has no routes. I will add a /hello route" 0.5
+say "   that returns a greeting, plus a test for it." 0.9
+
+say "${DIM} ● Edit(src/main.rs)${RESET}" 0.7
+say "   ${RED}- // TODO: add routes${RESET}" 0.3
+say "   ${GREEN}+ async fn hello() -> String {${RESET}" 0.25
+say "   ${GREEN}+     \"hello, world\".to_string()${RESET}" 0.25
+say "   ${GREEN}+ }${RESET}" 0.25
+say "   ${GREEN}+ // GET /hello -> greeting${RESET}" 0.25
+say "   ${GREEN}+ .route(\"/hello\", get(hello))${RESET}" 0.6
+
+say "${DIM} ● Bash(cargo test)${RESET}" 0.8
+say "   ${DIM}running 2 tests${RESET}" 0.5
+say "   ${DIM}test hello_returns_greeting ... ${GREEN}ok${RESET}" 0.4
+say "   ${DIM}test hello_route_works ........ ${GREEN}ok${RESET}" 0.4
+say "   ${DIM}test result: ok. 2 passed${RESET}" 0.8
+
+say "${BOLD}${GREEN} ✓ Done.${RESET} Added hello() and the /hello route, with 2 tests." 0.5
+printf '%s\n' "${DIM} The session stays open, like a real agent.${RESET}"
+
+# Stay alive so the thread does not end, like an interactive agent
+while :; do
+	read -r _line || break
+done

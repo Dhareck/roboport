@@ -3,6 +3,12 @@ The IDE is the full-screen view of roboport; the command `roboport` with no argu
 The IDE shows all threads in a sidebar, and the active thread in panes on the right.
 After you close the IDE, all threads continue to run in the runner.
 
+![A recording of the IDE: the start screen, the composer that starts a thread, the agent working in a pane, a split pane and the help popup](img/ide.gif)
+
+The recording is generated, not a video of a real session.
+It runs the sample harness of the `demos` folder, so it needs no agent install and no API key.
+See [the demo folder](../demos/README.md) for the tape and for the command that makes the GIF again.
+
 ## Screen parts
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](img/ide-screen.svg)
 
