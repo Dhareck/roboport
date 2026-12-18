@@ -2,6 +2,7 @@
 
 mod app;
 mod clipboard;
+mod images;
 mod keys;
 mod outer;
 mod overlay;
@@ -281,6 +282,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
                 guard.resume()?;
                 // Terminal::clear asks for the cursor position, and the reply can get lost after the editor
                 execute!(stdout(), terminal::Clear(terminal::ClearType::All))?;
+                app.images.reset();
                 // An empty frame makes the next draw write every cell
                 terminal.draw(|_| {})?;
                 events = EventStream::new();
@@ -305,6 +307,15 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
             // ratatui cannot write links, so write each link run again inside OSC 8
             if app.overlay.is_none() && !app.prefix_pending && !app.links.is_empty() {
                 write_links(&mut stdout(), frame.buffer, &app.links)?;
+            }
+            if app.images.active() {
+                let spots = app.image_spots();
+                let bytes = app.images.sync(spots);
+                if !bytes.is_empty() {
+                    let mut out = stdout();
+                    out.write_all(&bytes)?;
+                    out.flush()?;
+                }
             }
             let shape = app.active_pane().and_then(|p| app.screens.get(&p)).map(|s| s.cursor.shape);
             let mut out = stdout();
@@ -338,6 +349,11 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
     if !last_pointer.is_empty() {
         let mut out = stdout();
         let _ = write!(out, "\x1b]22;\x1b\\");
+        let _ = out.flush();
+    }
+    if app.images.active() {
+        let mut out = stdout();
+        let _ = out.write_all(&images::Images::clear_all());
         let _ = out.flush();
     }
     drop(terminal);
