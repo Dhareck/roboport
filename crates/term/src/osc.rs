@@ -18,7 +18,10 @@ pub enum OscEvent {
     /// From the harness hooks: question, plan, permission or clear
     Wait(String),
     /// OSC 7501 report of the root record (Program Status Protocol)
-    ProgramStatus { state: String, kind: Option<String> },
+    ProgramStatus {
+        state: String,
+        kind: Option<String>,
+    },
     /// OSC 7501 support query
     StatusQuery,
 }
@@ -219,10 +222,7 @@ mod tests {
             kind: kind.map(Into::into),
         };
         assert_eq!(scan(&[b"\x1b]7501;state=working:app=pi:msg=aGk=\x07"]), vec![st("working", None)]);
-        assert_eq!(
-            scan(&[b"\x1b]7501;state=blocked:kind=permission\x1b\\"]),
-            vec![st("blocked", Some("permission"))]
-        );
+        assert_eq!(scan(&[b"\x1b]7501;state=blocked:kind=permission\x1b\\"]), vec![st("blocked", Some("permission"))]);
         assert_eq!(scan(&[b"\x1b]7501;state=blocked:kind=other\x07"]), vec![st("blocked", None)]);
         assert_eq!(scan(&[b"\x1b]7501;?\x07"]), vec![OscEvent::StatusQuery]);
         // Sub records, unknown states and bad text are ignored

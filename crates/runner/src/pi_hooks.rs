@@ -23,9 +23,13 @@ const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: $3" >&2;
 
 fn missing(program: &str, in_vm: bool) -> String {
     if in_vm {
-        format!("'{program}' is not installed in the VM. Add pi to the [devvm] setup script; see 'pi in a DevVM' in docs/devvm.md")
+        format!(
+            "'{program}' is not installed in the VM. Add pi to the [devvm] setup script; see 'pi in a DevVM' in docs/devvm.md"
+        )
     } else {
-        format!("'{program}' is not on your PATH. Install pi; a shell function or an alias named '{program}' is not used")
+        format!(
+            "'{program}' is not on your PATH. Install pi; a shell function or an alias named '{program}' is not used"
+        )
     }
 }
 
@@ -74,7 +78,10 @@ mod tests {
             String::from_utf8(out.stderr).unwrap()
         };
         let host = run(false);
-        assert!(host.contains("'roboport-no-such-pi' is not on your PATH") && host.contains("shell function"), "{host}");
+        assert!(
+            host.contains("'roboport-no-such-pi' is not on your PATH") && host.contains("shell function"),
+            "{host}"
+        );
         let vm = run(true);
         assert!(vm.contains("not installed in the VM") && vm.contains("docs/devvm.md"), "{vm}");
     }
