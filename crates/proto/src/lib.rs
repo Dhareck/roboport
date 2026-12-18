@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 pub type ThreadId = u64;
 pub type TabId = u64;
