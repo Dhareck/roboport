@@ -63,11 +63,17 @@ impl App {
         self.tree_items().into_iter().map(|(it, _)| it).collect()
     }
 
-    /// Helper threads of a thread, by id; a helper whose parent is gone has no parent here
+    /// The parent row of a thread in the sidebar. A thread whose parent is gone, or is in another
+    /// project, is a root of its own project, so each project group holds all its threads
+    fn tree_parent(&self, s: &ThreadInfo) -> Option<ThreadId> {
+        s.parent.filter(|p| self.threads.get(p).is_some_and(|p| p.project_key() == s.project_key()))
+    }
+
+    /// Helper threads of a thread, by id, as the sidebar shows them
     pub(super) fn children(&self) -> BTreeMap<ThreadId, Vec<ThreadId>> {
         let mut map: BTreeMap<ThreadId, Vec<ThreadId>> = BTreeMap::new();
         for s in self.threads.values() {
-            if let Some(p) = s.parent.filter(|p| self.threads.contains_key(p)) {
+            if let Some(p) = self.tree_parent(s) {
                 map.entry(p).or_default().push(s.id);
             }
         }
@@ -75,7 +81,7 @@ impl App {
     }
 
     pub(super) fn is_root(&self, s: &ThreadInfo) -> bool {
-        s.parent.is_none_or(|p| !self.threads.contains_key(&p))
+        self.tree_parent(s).is_none()
     }
 
     /// Number of helper threads under a thread, at all depths

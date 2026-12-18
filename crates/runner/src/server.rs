@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::Instant;
 
-use crate::state::{Runner, RunnerEvent, View};
+use crate::state::{ImagesSeen, Runner, RunnerEvent, View};
 
 /// Minimum time between two screen updates to one client
 const FRAME: Duration = Duration::from_millis(8);
@@ -23,6 +23,9 @@ struct Conn {
     hello: bool,
     subscribed: bool,
     view: Option<View>,
+    /// Images that the client has, for each pane. It stays over attach, so the runner can
+    /// free the images of the thread that the client left
+    images: HashMap<PaneId, ImagesSeen>,
     /// The view changed and needs a render now
     dirty: bool,
     out: Vec<ServerMsg>,
@@ -43,6 +46,7 @@ where
         hello: false,
         subscribed: false,
         view: None,
+        images: HashMap::new(),
         dirty: false,
         out: Vec::new(),
     };
@@ -62,37 +66,10 @@ where
                 }
                 dec.push(&buf[..n]);
                 while let Some(msg) = dec.next_msg::<ClientMsg>()? {
-                    if let ClientMsg::Fetch(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
+                    if conn.hello && let Some(job) = slow_request(&conn.runner, conn.profile, &msg) {
+                        let tx = late_tx.clone();
                         tokio::spawn(async move {
-                            let _ = tx.send(match r.fetch(p, id).await {
-                                Ok(s) => ServerMsg::Fetched(s),
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            });
-                        });
-                        continue;
-                    }
-                    if let ClientMsg::Review(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
-                        tokio::spawn(async move {
-                            let _ = tx.send(match r.review(p, id).await {
-                                Ok(v) => ServerMsg::Reviewed(v),
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            });
-                        });
-                        continue;
-                    }
-                    if let ClientMsg::ArchiveThread(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
-                        tokio::spawn(async move {
-                            let msg = match r.archive_by_user(p, id).await {
-                                Ok(_) => match r.archive_list(p) {
-                                    Ok(list) => ServerMsg::Archive(list),
-                                    Err(e) => ServerMsg::Error(format!("{e:#}")),
-                                },
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            };
-                            let _ = tx.send(msg);
+                            let _ = tx.send(job.await.unwrap_or_else(|e| ServerMsg::Error(format!("{e:#}"))));
                         });
                         continue;
                     }
@@ -142,6 +119,21 @@ impl Drop for Conn {
     }
 }
 
+type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Result<ServerMsg>> + Send>>;
+
+/// Requests that wait for git or a VM run in a task, so the connection keeps serving
+fn slow_request(r: &Arc<Runner>, p: Profile, msg: &ClientMsg) -> Option<Job> {
+    let r = Arc::clone(r);
+    Some(match *msg {
+        ClientMsg::Fetch(id) => Box::pin(async move { r.fetch(p, id).await.map(ServerMsg::Fetched) }),
+        ClientMsg::Review(id) => Box::pin(async move { r.review(p, id).await.map(ServerMsg::Reviewed) }),
+        ClientMsg::ArchiveThread(id) => {
+            Box::pin(async move { r.archive_by_user(p, id).await.map(ServerMsg::Archived) })
+        }
+        _ => return None,
+    })
+}
+
 impl Conn {
     fn handle(&mut self, msg: ClientMsg) -> Result<()> {
         let r = Arc::clone(&self.runner);
@@ -187,13 +179,7 @@ impl Conn {
             ClientMsg::KillThread { id, with_helpers } => r.kill_thread(p, id, with_helpers)?,
             ClientMsg::RenameThread { id, name } => r.rename(p, id, &name)?,
             ClientMsg::Attach { thread, viewport } => {
-                let view = View {
-                    conn: self.id,
-                    thread,
-                    viewport: viewport.clamped(),
-                    seen: HashMap::new(),
-                    images: HashMap::new(),
-                };
+                let view = View { conn: self.id, thread, viewport: viewport.clamped(), seen: HashMap::new() };
                 r.attach(p, &view)?;
                 if let Some(info) = r.thread_info(p, thread) {
                     self.out.push(ServerMsg::ThreadUpdated(info));
@@ -321,7 +307,7 @@ impl Conn {
 
     fn render(&mut self) {
         let Some(view) = &mut self.view else { return };
-        self.out.extend(self.runner.render_images(view));
+        self.out.extend(self.runner.render_images(view, &mut self.images));
         match self.runner.render(view) {
             Some(updates) => self.out.extend(updates.into_iter().map(ServerMsg::PaneUpdate)),
             None => {

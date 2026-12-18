@@ -232,8 +232,9 @@ impl Runner {
             confirmed_done_at: s.done.as_ref().filter(|d| d.by.confirmed()).map(|d| d.at),
             attached,
             status,
-            helpers: st.threads.values().filter(|c| c.parent == Some(s.id)).count(),
-            is_helper: s.parent.is_some(),
+            // Children of the tree are free threads; a helper whose parent is gone is free too
+            helpers: st.threads.values().filter(|c| c.helper && c.parent == Some(s.id)).count(),
+            is_helper: s.helper && s.parent.is_some_and(|p| st.threads.contains_key(&p)),
             devvm: s.isolation == Isolation::DevVm,
             has_repo: s.vm.as_ref().is_some_and(|v| v.repo.is_some()),
         }

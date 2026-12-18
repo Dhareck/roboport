@@ -58,6 +58,8 @@ impl SavedThread {
 pub struct ArchiveRecord {
     /// Stays the same for the life of the record; `archive restore` takes it
     pub id: u64,
+    /// roboport 1.2 and older wrote `session`
+    #[serde(alias = "session")]
     pub thread: SavedThread,
     /// Unix seconds
     pub archived_at: u64,
@@ -128,7 +130,11 @@ pub struct Saved {
 impl Saved {
     /// Reads the file of the last runner and moves its live list into the offer
     pub fn open(dir: Option<PathBuf>) -> Self {
-        let path = dir.map(|d| d.join("threads.json"));
+        let path = dir.map(|d| {
+            let path = d.join("threads.json");
+            migrate(&d.join("sessions.json"), &path);
+            path
+        });
         let file = path.as_deref().map(read).unwrap_or_default();
         let had_live = !file.live.is_empty();
         let offer = merge(file.offer, file.live);
@@ -309,6 +315,16 @@ fn merge(old: Vec<SavedThread>, new: Vec<SavedThread>) -> Vec<SavedThread> {
     out
 }
 
+/// roboport 1.2 and older wrote the same file as `sessions.json`
+fn migrate(old: &Path, new: &Path) {
+    if !new.exists() && old.exists() {
+        match fs::rename(old, new) {
+            Ok(()) => tracing::info!("moved {} to {}", old.display(), new.display()),
+            Err(e) => tracing::warn!("cannot move {} to {}: {e}", old.display(), new.display()),
+        }
+    }
+}
+
 /// A missing file gives empty lists. A broken file gives empty lists too, but it is kept as
 /// `threads.json.broken`, because the next save would replace it and lose the archive
 fn read(path: &Path) -> SavedFile {
@@ -384,6 +400,23 @@ mod tests {
         fs::write(d.join("threads.json"), old).unwrap();
         let saved = Saved::open(Some(d.clone()));
         assert_eq!(names(&saved), ["a"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_file_of_roboport_1_2_moves_to_the_new_name() {
+        let d = dir("v12");
+        fs::create_dir_all(&d).unwrap();
+        let t = r#"{"name":"a","named":true,"cwd":"/","harness":"claude","tabs":["1"],"devvm":false,"branch":null}"#;
+        let old = format!(
+            r#"{{"live":[],"offer":[{t}],"archive":[{{"id":4,"session":{t},"archived_at":9,"done_recap":null,"last_screen":[]}}]}}"#
+        );
+        fs::write(d.join("sessions.json"), old).unwrap();
+        let saved = Saved::open(Some(d.clone()));
+        assert_eq!(names(&saved), ["a"]);
+        let file = read(&d.join("threads.json"));
+        assert_eq!((file.archive.len(), file.archive[0].id), (1, 4));
+        assert!(!d.join("sessions.json").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 

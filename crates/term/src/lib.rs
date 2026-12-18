@@ -11,7 +11,7 @@ pub mod vt;
 use roboport_proto::{AgentStatus, InputEvent, MouseKind, OuterColors, Size};
 
 use crate::keys::{Modes, encode_focus, encode_key, encode_mouse, encode_paste};
-use crate::kitty::{Images, Item};
+use crate::kitty::{ApcScanner, Images, Item};
 use crate::osc::{OscEvent, OscScanner};
 use crate::status::StatusTracker;
 use crate::vt::{AlacrittyVt, Vt, VtEvent, VtOptions};
@@ -56,6 +56,7 @@ pub struct PaneTerm {
     vt: Box<dyn Vt>,
     osc: OscScanner,
     status: StatusTracker,
+    apc: ApcScanner,
     images: Images,
     alt_screen: bool,
     title: String,
@@ -69,6 +70,7 @@ impl PaneTerm {
             vt: Box::new(AlacrittyVt::new(size, opts)),
             osc: OscScanner::default(),
             status: StatusTracker::default(),
+            apc: ApcScanner::default(),
             images: Images::default(),
             alt_screen: false,
             title: String::new(),
@@ -115,30 +117,30 @@ impl PaneTerm {
             cut = c;
             &cut
         };
-        let mut replies = Vec::new();
-        if self.images.scanner().idle() && !bytes.contains(&0x1b) {
-            self.vt.feed(bytes, &mut vt_events);
-        } else {
-            for item in self.images.scanner().feed(bytes) {
-                match item {
-                    Item::Pass(b) => self.vt.feed(&b, &mut vt_events),
-                    Item::Apc(apc) => {
-                        self.vt.scroll_to_bottom();
-                        let c = self.vt.cursor();
-                        let outcome = self.images.command(&apc, self.vt.size(), (c.row, c.col));
-                        self.vt.feed(&outcome.text, &mut vt_events);
-                        replies.extend(outcome.reply);
+        if self.images.enabled() {
+            let (vt, images) = (&mut self.vt, &mut self.images);
+            self.apc.feed(bytes, |item| match item {
+                Item::Pass(b) => vt.feed(b, &mut vt_events),
+                Item::Apc(apc) => {
+                    vt.scroll_to_bottom();
+                    let c = vt.cursor();
+                    let outcome = images.command(&apc, vt.size(), (c.row, c.col));
+                    vt.feed(&outcome.text, &mut vt_events);
+                    // In input order: a program sends `CSI c` after the query to find a terminal without support
+                    if !outcome.reply.is_empty() {
+                        vt_events.push(VtEvent::PtyWrite(outcome.reply));
                     }
                 }
-            }
+            });
+        } else {
+            // The emulator ignores APC commands by itself
+            self.apc.reset();
+            self.vt.feed(bytes, &mut vt_events);
         }
         let alt = self.vt.modes().alt_screen;
         if alt != self.alt_screen {
             self.alt_screen = alt;
             self.images.clear_floating();
-        }
-        if !replies.is_empty() {
-            vt_events.push(VtEvent::PtyWrite(replies));
         }
         // A program that never reads its input would get a reply for each query
         let mut reply_budget = MAX_REPLIES;
@@ -413,10 +415,12 @@ mod tests {
 
     fn png_apc(extra: &str) -> Vec<u8> {
         use base64::Engine;
-        let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        d.extend(20u32.to_be_bytes());
-        d.extend(40u32.to_be_bytes());
-        d.extend([8, 6, 0, 0, 0]);
+        let mut d = Vec::new();
+        let mut enc = png::Encoder::new(&mut d, 20, 40);
+        enc.set_color(png::ColorType::Rgba);
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(&[0; 20 * 40 * 4]).unwrap();
+        wr.finish().unwrap();
         let b64 = base64::engine::general_purpose::STANDARD.encode(d);
         format!("\x1b_Gf=100,{extra};{b64}\x1b\\").into_bytes()
     }
@@ -451,6 +455,20 @@ mod tests {
         let text: String = t.vt().line(2).iter().map(|c| c.ch).collect();
         assert!(text.contains("after"), "{text:?}");
         assert_eq!(t.vt().cursor().row, 2);
+    }
+
+    #[test]
+    fn the_image_reply_comes_before_a_later_device_attributes_reply() {
+        let mut t = image_term();
+        let mut data = png_apc("a=q,i=31");
+        data.extend(b"\x1b[c");
+        let replies: Vec<Vec<u8>> = t
+            .feed(&data)
+            .into_iter()
+            .filter_map(|e| if let TermEvent::PtyWrite(b) = e { Some(b) } else { None })
+            .collect();
+        assert_eq!(replies.len(), 2, "{replies:?}");
+        assert_eq!(replies[0], b"\x1b_Gi=31;OK\x1b\\");
     }
 
     #[test]

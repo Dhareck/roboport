@@ -617,6 +617,20 @@ fn project_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
 }
 
 #[test]
+fn a_child_in_another_project_is_a_root_of_its_own_project() {
+    let (mut app, _rx) = project_app();
+    let mut child = app.threads[&2].clone();
+    child.project = Some("api".into());
+    child.parent = Some(1);
+    app.threads.insert(2, child);
+    assert_eq!(
+        app.items(),
+        [Item::Project("api".into()), Item::Thread(2), Item::Project("web".into()), Item::Thread(1)]
+    );
+    assert_eq!(app.hidden_in_project("api"), 1);
+}
+
+#[test]
 fn project_plus_shows_on_hover_and_opens_the_composer() {
     let (mut app, _rx) = project_app();
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -1207,6 +1221,8 @@ fn sidebar_keys_are_the_menu_keys() {
     assert!(app.overlay.is_none(), "d marks done, it does not kill");
     app.on_event(key(CK::Char('a')));
     assert_eq!(sent(&mut rx), [ClientMsg::ArchiveThread(1)]);
+    app.on_server(ServerMsg::Archived(7));
+    assert_eq!(app.message.as_ref().map(|m| m.0.as_str()), Some("archived as record 7"));
     app.on_event(key(CK::Char('x')));
     assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
     app.overlay = None;

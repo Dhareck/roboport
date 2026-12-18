@@ -8,7 +8,6 @@ use clap::ValueEnum;
 use clap_complete::CompletionCandidate;
 use clap_complete::env::Shells;
 use roboport_proto::{ClientMsg, ServerMsg, ThreadInfo};
-use roboport_runner::conn::{self, Connection};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Shell {
@@ -48,30 +47,30 @@ fn filter_threads(threads: &[ThreadInfo], prefix: &str) -> Vec<(String, String)>
     out
 }
 
-/// Threads of a running runner. Empty when no runner runs; this never starts a runner
-fn running_threads() -> Vec<ThreadInfo> {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return Vec::new();
-    };
+/// One request to a running runner, for completion: it never starts a runner, and it gives up
+/// after 300 ms, so the shell does not wait
+fn quick_request<T>(msg: ClientMsg, pick: impl FnMut(ServerMsg) -> Option<T>) -> Option<T> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     let fetch = async {
-        let stream = conn::try_connect_local().await?;
-        let (rd, wr) = stream.into_split();
-        let mut c = Connection::from_stream(rd, wr, "completion").await.ok()?;
-        c.request(&ClientMsg::ListThreads, |m| match m {
-            ServerMsg::Threads(s) => Some(s),
-            _ => None,
-        })
-        .await
-        .ok()
+        let mut c = crate::connect_running("completion").await?.ok()?;
+        c.request(&msg, pick).await.ok()
     };
     rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), fetch).await.ok().flatten() })
-        .unwrap_or_default()
+}
+
+/// Threads of a running runner. Empty when no runner runs
+fn running_threads() -> Vec<ThreadInfo> {
+    quick_request(ClientMsg::ListThreads, |m| match m {
+        ServerMsg::Threads(s) => Some(s),
+        _ => None,
+    })
+    .unwrap_or_default()
 }
 
 /// Names of the projects that have threads, with the thread count as help. Empty when no runner runs
 pub fn project_name_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
     let prefix = current.to_string_lossy();
-    crate::project_rows(&running_threads())
+    crate::project::project_rows(&running_threads())
         .into_iter()
         .filter(|(p, ..)| p.starts_with(prefix.as_ref()))
         .map(|(p, n, ..)| CompletionCandidate::new(p).help(Some(format!("{n} threads").into())))
@@ -80,21 +79,10 @@ pub fn project_name_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
 
 /// Ids of the archive records, with the name and the mark as help. Empty when no runner runs
 pub fn archive_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
-    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
-        return Vec::new();
-    };
-    let fetch = async {
-        let stream = conn::try_connect_local().await?;
-        let (rd, wr) = stream.into_split();
-        let mut c = Connection::from_stream(rd, wr, "completion").await.ok()?;
-        c.request(&ClientMsg::ListArchive, |m| match m {
-            ServerMsg::Archive(l) => Some(l),
-            _ => None,
-        })
-        .await
-        .ok()
-    };
-    let list = rt.block_on(async { tokio::time::timeout(Duration::from_millis(300), fetch).await.ok().flatten() });
+    let list = quick_request(ClientMsg::ListArchive, |m| match m {
+        ServerMsg::Archive(l) => Some(l),
+        _ => None,
+    });
     let prefix = current.to_string_lossy();
     list.unwrap_or_default()
         .into_iter()

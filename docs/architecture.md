@@ -73,7 +73,11 @@ flowchart LR
 - A placement with `C=1` has no cells: `ImagePlacement.at` holds its screen position and `z` its z-index, and the client draws it over the pane
 - Images are on only when a client says that its terminal supports them: `OuterColors.images` holds the cell size in pixels
     - Without it, `Images` ignores all commands and sends no reply
+- A PNG goes through a decoder with limits, and the runner encodes the pixels again (`clean_png`), so the real terminal never decodes bytes from a program
 - The runner sends `ServerMsg::ImageData` once for each image and connection, `ServerMsg::Placements` when the list of a pane changes, and `ServerMsg::ImageDrop` when images leave the store
+    - The connection, not the view, keeps the image ids that the client has. When the client attaches to another thread, the runner sends `ImageDrop` and an empty `Placements` for the panes of the old thread
+    - `ImageData` holds an `Arc`, so the runner copies no pixels while it holds the state lock
+- The scanner gives the emulator slices of the output between commands, not copies; when images are off, the output goes to the emulator directly
 - The client (`crates/tui/src/images.rs`) finds the placeholder cells after each frame, joins them into blocks, and gives the real terminal one placement for each block, with a crop of the image
     - The client uses a negative z-index, so text and cell backgrounds are over the image
 

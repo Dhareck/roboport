@@ -178,6 +178,7 @@ roboport never archives:
 - a thread with a mark of the agent only
 - a thread that you look at, that works, or that waits for you
 - a thread that has helper threads, and a helper thread
+    - Here a helper thread is a thread that an agent started with the [agent API](agent-api.md). A thread that `roboport new` started in a pane is a separate thread for the archive
 - a DevVM thread that has commits that are not fetched, or files that are not committed (the VM disk is deleted when the thread stops)
 - a DevVM thread that has no repo, because its files are only in the VM
 - a DevVM thread when roboport cannot read the VM
@@ -187,10 +188,11 @@ Run `roboport thread fetch` to take the work; the fetch marks the thread as done
 
 Stopping a thread ends all its tabs and all programs in them, for example a dev server in a shell tab.
 
-Use the archive with the command line: `roboport thread archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
+Use the archive with the command line: `roboport thread archive ls`, `add`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
 The IDE has no archive list.
 
 The right-click menu of a sidebar thread can archive a thread now and then (`a`), without a done mark.
+The footer shows "archived as record N" when the record is written.
 Roboport still refuses a thread that has helper threads, and a DevVM thread with commits that are not fetched or files that are not committed.
 
 ```mermaid
@@ -263,6 +265,8 @@ A helper thread shows under its parent thread, with tree lines.
 A thread is a helper thread when:
 - an agent starts it with the [agent API](agent-api.md)
 - you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-thread-new))
+
+A helper thread in another project than its parent shows at the top level of its own project.
 
 ```text
  roboport
@@ -450,7 +454,11 @@ A program can show images with the kitty graphics protocol, for example `kitten 
 - The keys for crops (`x`, `y`, `w`, `h`) are ignored; `z` works only with `C=1`
 - The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
 - If a program gives only the width (`c`) or only the height (`r`), roboport tells your terminal only that size, so the image keeps its exact aspect
-- A pane keeps up to 64 MiB of image data; the oldest images go first
+- Limits for each pane; the oldest images go first:
+    - up to 256 images, and up to 64 MiB of image data (each image counts as at least 4 KiB)
+    - up to 256 MiB of pixels after decode
+- A PNG can have up to 64 MiB of pixels after decode, for example 4096 x 4096
+- When you go to another thread, your terminal frees the images of the thread that you left
 - Text copy and `roboport thread capture` show an image as blank cells
 
 ## Clipboard

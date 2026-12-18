@@ -47,6 +47,8 @@ pub struct Images {
     /// Pixel size of the images that the real terminal has
     sizes: HashMap<u32, (u32, u32)>,
     placements: HashMap<u32, ImagePlacement>,
+    /// The pane of each placement
+    owner: HashMap<u32, PaneId>,
     by_pane: HashMap<PaneId, Vec<u32>>,
     /// What the real terminal shows now, with the id of each placement there
     shown: HashMap<Spot, u32>,
@@ -64,7 +66,10 @@ impl Images {
         !self.sizes.is_empty() || !self.shown.is_empty() || !self.out.is_empty()
     }
 
-    pub fn on_data(&mut self, img: ImageData) {
+    pub fn on_data(&mut self, img: &ImageData) {
+        if self.sizes.contains_key(&img.id) {
+            return;
+        }
         let format = match img.format {
             ImageFormat::Png => "f=100".to_owned(),
             ImageFormat::Rgb => format!("f=24,s={},v={}", img.width, img.height),
@@ -84,7 +89,12 @@ impl Images {
     pub fn on_placements(&mut self, pane: PaneId, list: Vec<ImagePlacement>) {
         for id in self.by_pane.remove(&pane).unwrap_or_default() {
             self.placements.remove(&id);
+            self.owner.remove(&id);
         }
+        if list.is_empty() {
+            return;
+        }
+        self.owner.extend(list.iter().map(|p| (p.id, pane)));
         self.by_pane.insert(pane, list.iter().map(|p| p.id).collect());
         self.placements.extend(list.into_iter().map(|p| (p.id, p)));
     }
@@ -98,6 +108,7 @@ impl Images {
         let gone: HashSet<u32> = ids.iter().copied().collect();
         self.shown.retain(|s, _| !gone.contains(&s.image));
         self.placements.retain(|_, p| !gone.contains(&p.image));
+        self.owner.retain(|id, _| self.placements.contains_key(id));
     }
 
     /// Forget what the real terminal shows, for a time when it lost the placements
@@ -144,7 +155,7 @@ impl Images {
                 let y = rect.y + row as u16;
                 let mut run: Option<Spot> = None;
                 for (col, cell) in line.iter().enumerate().take(rect.width as usize) {
-                    let spot = self.cell_spot(cell, rect.x + col as u16, y);
+                    let spot = self.cell_spot(*id, cell, rect.x + col as u16, y);
                     run = match (run, spot) {
                         (Some(mut r), Some(s))
                             if r.placement == s.placement && r.row == s.row && r.col + r.w == s.col =>
@@ -167,13 +178,14 @@ impl Images {
         spots
     }
 
-    fn cell_spot(&self, cell: &roboport_proto::Cell, x: u16, y: u16) -> Option<Spot> {
+    /// A program can print any placeholder, so a cell shows only a placement of its own pane
+    fn cell_spot(&self, pane: PaneId, cell: &roboport_proto::Cell, x: u16, y: u16) -> Option<Spot> {
         if cell.ch != PLACEHOLDER {
             return None;
         }
         let Color::Rgb(c) = cell.fg else { return None };
         let id = (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32;
-        let p = self.placements.get(&id)?;
+        let p = self.placements.get(&id).filter(|_| self.owner.get(&id) == Some(&pane))?;
         if !self.sizes.contains_key(&p.image) {
             return None;
         }
@@ -279,7 +291,7 @@ mod tests {
 
     fn setup() -> Images {
         let mut im = Images::default();
-        im.on_data(ImageData { id: 9, format: ImageFormat::Png, width: 40, height: 60, data: vec![1; 10] });
+        im.on_data(&ImageData { id: 9, format: ImageFormat::Png, width: 40, height: 60, data: vec![1; 10] });
         im.on_placements(1, vec![ImagePlacement { id: 5, image: 9, cols: 4, rows: 3, at: None, z: 0, given: 3 }]);
         im.out.clear();
         im
@@ -353,6 +365,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_cannot_show_the_placement_of_another_pane() {
+        let im = setup();
+        let screens = HashMap::from([(2, PaneScreen { lines: vec![vec![cell(5, 0, 0)]], ..Default::default() })]);
+        assert!(im.spots(&screens, &[(2, Rect::new(0, 0, 10, 5))]).is_empty());
+    }
+
+    #[test]
+    fn an_image_goes_to_the_terminal_once() {
+        let mut im = setup();
+        im.on_data(&ImageData { id: 9, format: ImageFormat::Png, width: 40, height: 60, data: vec![1; 10] });
+        assert!(im.out.is_empty());
+    }
+
+    #[test]
     fn sync_places_once_and_deletes_what_moved() {
         let mut im = setup();
         let rows = vec![vec![cell(5, 1, 1), cell(5, 1, 2)]];
@@ -373,7 +399,7 @@ mod tests {
     #[test]
     fn data_goes_out_in_chunks() {
         let mut im = Images::default();
-        im.on_data(ImageData { id: 3, format: ImageFormat::Rgb, width: 2, height: 1, data: vec![0; CHUNK * 2 + 1] });
+        im.on_data(&ImageData { id: 3, format: ImageFormat::Rgb, width: 2, height: 1, data: vec![0; CHUNK * 2 + 1] });
         let out = String::from_utf8(std::mem::take(&mut im.out)).unwrap();
         let cmds: Vec<&str> = out.split("\x1b\\").filter(|c| !c.is_empty()).collect();
         assert_eq!(cmds.len(), 3);

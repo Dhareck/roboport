@@ -54,7 +54,7 @@ impl Runner {
                     return Some(AgentReply::Denied("not a thread that you started".into()));
                 }
                 drop(st);
-                match self.kill_thread(Profile::Owner, id, true) {
+                match self.kill_helper(id) {
                     Ok(()) => AgentReply::Ok(AgentOk::Killed),
                     Err(e) => AgentReply::Error(format!("{e:#}")),
                 }

@@ -1,8 +1,9 @@
 //! A pi extension that tells the pane the session id, so a restore can continue that session.
 //! pi reports its own state with OSC 7501, so the extension does nothing else
 //!
-//! pi loads an extension from a file only, so a wrapper writes it to a temporary folder.
-//! The same wrapper works on the host and in a DevVM
+//! pi loads an extension from a file only, so a wrapper writes it to a fixed file in the cache folder
+//! of the user. The rename makes the write atomic, so pi never reads half a file, and no temporary
+//! folder stays behind. The same wrapper works on the host and in a DevVM
 
 /// Writes OSC 7701 `session=<id>` on each session start: the id changes after `/new`, `/fork` and `/resume`.
 /// Only a lower case UUID passes, and a failure stays silent, so pi never stops because of it
@@ -19,7 +20,7 @@ pub const EXTENSION: &str = r#"export default function (pi) {
 "#;
 
 /// `$1` is the extension, `$2` the program, `$3` the message when the program is missing
-const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: $3" >&2; exit 127; }; d=$(mktemp -d) && printf %s "$1" > "$d/roboport.js" && c=$2 && shift 3 && exec "$c" -e "$d/roboport.js" "$@""#;
+const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: $3" >&2; exit 127; }; d="${XDG_CACHE_HOME:-$HOME/.cache}/roboport/pi" && mkdir -p "$d" && printf %s "$1" > "$d/roboport.js.$$" && mv -f "$d/roboport.js.$$" "$d/roboport.js" && c=$2 && shift 3 && exec "$c" -e "$d/roboport.js" "$@""#;
 
 fn missing(program: &str, in_vm: bool) -> String {
     if in_vm {
@@ -57,14 +58,19 @@ mod tests {
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let mut argv = wrap(vec![fake.to_string_lossy().into_owned(), "--continue".into()], false);
         argv.push("fix the tests".into());
-        let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        let cache = std::env::temp_dir().join(format!("roboport-pi-cache-{}", std::process::id()));
+        let out = Command::new(&argv[0]).args(&argv[1..]).env("XDG_CACHE_HOME", &cache).output().unwrap();
         std::fs::remove_file(&fake).unwrap();
+        let files: Vec<_> =
+            std::fs::read_dir(cache.join("roboport/pi")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        std::fs::remove_dir_all(&cache).unwrap();
+        assert_eq!(files, ["roboport.js"], "no temporary file stays");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let text = String::from_utf8(out.stdout).unwrap();
         let (args, file) = text.split_at(text.find("export default").unwrap());
         let args: Vec<&str> = args.lines().collect();
         assert_eq!(args[0], "ARG:-e");
-        assert!(args[1].ends_with("/roboport.js"), "{args:?}");
+        assert!(args[1].ends_with("/roboport/pi/roboport.js"), "{args:?}");
         assert_eq!(&args[2..], ["ARG:--continue", "ARG:fix the tests"]);
         assert_eq!(file, EXTENSION);
     }

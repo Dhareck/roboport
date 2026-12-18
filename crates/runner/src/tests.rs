@@ -1,5 +1,6 @@
 //! Runner and client over an in-memory pipe
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use roboport_core::config::Config;
@@ -558,9 +559,28 @@ async fn only_the_owner_can_set_a_parent() {
     let runner = Runner::new(Config::default());
     let parent = plain_thread(&runner);
     // Remote can only start DevVM threads, and tests have no VM: check the rule itself
-    assert_eq!(runner.tree_parent(Profile::Remote, Some(parent)), (None, 0));
-    assert_eq!(runner.tree_parent(Profile::Owner, Some(parent)), (Some(parent), 1));
+    assert_eq!(runner.tree_parent(Profile::Remote, Some(parent)), None);
+    assert_eq!(runner.tree_parent(Profile::Owner, Some(parent)), Some(parent));
     runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_tree_child_is_no_helper_for_the_archive() {
+    let dir = TmpDir::new("tree-archive");
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let parent = r.create_thread(Profile::Owner, thread_req("alpha", CommandSpec::Shell)).unwrap();
+    let tree = |r: &std::sync::Arc<Runner>, name| {
+        r.create_thread(Profile::Owner, CreateThread { parent: Some(parent), ..thread_req(name, CommandSpec::Shell) })
+            .unwrap()
+    };
+    // The parent and a child with a live parent can both be archived
+    let child = tree(&r, "beta");
+    r.archive_by_user(Profile::Owner, child).await.unwrap();
+    let orphan = tree(&r, "gamma");
+    r.kill_thread(Profile::Owner, parent, false).unwrap();
+    r.archive_by_user(Profile::Owner, orphan).await.unwrap();
+    assert_eq!(r.archive_list(Profile::Owner).unwrap().len(), 2);
+    r.shutdown();
 }
 
 #[tokio::test]
@@ -1136,15 +1156,29 @@ async fn a_user_archive_keeps_helpers_safe() {
     let dir = TmpDir::new("user-archive-helper");
     let r = Runner::with_store(id_harness(), dir.0.clone());
     let parent = plain_thread(&r);
-    let mut req = thread_req("helper", argv("sleep 5"));
-    req.parent = Some(parent);
-    let helper = r.create_thread(Profile::Owner, req).unwrap();
+    let helper = r.create_helper_for_test(parent, "sleep 5").unwrap();
     let e = r.archive_by_user(Profile::Owner, parent).await.unwrap_err().to_string();
     assert!(e.contains("helper threads"), "{e}");
     let e = r.archive_by_user(Profile::Owner, helper).await.unwrap_err().to_string();
     assert!(e.contains("helper thread cannot be archived"), "{e}");
     assert_eq!(r.list(Profile::Owner).len(), 2, "both threads still run");
     assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn the_agent_api_kills_helpers_but_not_tree_children() {
+    let r = Runner::new(Config::default());
+    let parent = plain_thread(&r);
+    let helper = r.create_helper_for_test(parent, "sleep 30").unwrap();
+    let sub = r.create_helper_for_test(helper, "sleep 30").unwrap();
+    let tree = r
+        .create_thread(Profile::Owner, CreateThread { parent: Some(helper), ..thread_req("t", CommandSpec::Shell) })
+        .unwrap();
+    r.kill_helper(helper).unwrap();
+    let left: Vec<_> = r.list(Profile::Owner).into_iter().map(|t| t.id).collect();
+    assert!(left.contains(&parent) && left.contains(&tree), "{left:?}");
+    assert!(!left.contains(&helper) && !left.contains(&sub), "{left:?}");
     r.shutdown();
 }
 
@@ -1213,13 +1247,7 @@ async fn a_thread_on_screen_is_not_archived_until_the_client_leaves() {
     let r = Runner::with_store(timer_config(), dir.0.clone());
     let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
-    let view = View {
-        conn: 77,
-        thread: sid,
-        viewport: Size::new(40, 10),
-        seen: Default::default(),
-        images: Default::default(),
-    };
+    let view = View { conn: 77, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
     r.attach(Profile::Owner, &view).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -1309,24 +1337,20 @@ async fn only_the_focused_pane_can_copy() {
 // ---- kitty images ----
 
 #[tokio::test]
-async fn images_go_to_the_client_once_and_drop_with_the_pane() {
+async fn images_go_to_the_client_once_and_drop_on_a_thread_change() {
     let dir = TmpDir::new("images");
     let r = Runner::with_store(timer_config(), dir.0.clone());
     r.set_outer_colors(OuterColors { images: Some((8, 16)), ..Default::default() });
-    // A PNG header only: 16 x 32 pixels
-    let png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAgCAYAAAA=";
+    // 16 x 32 pixels
+    let png =
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAgCAYAAAAbifjMAAAAGElEQVR42mNgGAWjYBSMglEwCkbBKEAFAAggAAFO0dv3AAAAAElFTkSuQmCC";
     let sid = sh_thread(&r, &format!("printf '\\033_Ga=T,f=100,i=1,q=2;{png}\\033\\\\'; sleep 30"));
-    let mut view = View {
-        conn: 5,
-        thread: sid,
-        viewport: Size::new(40, 10),
-        seen: Default::default(),
-        images: Default::default(),
-    };
+    let view = View { conn: 5, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
     r.attach(Profile::Owner, &view).unwrap();
+    let mut sent = HashMap::new();
     let mut first = Vec::new();
     until("image", || {
-        first = r.render_images(&mut view);
+        first = r.render_images(&view, &mut sent);
         !first.is_empty()
     })
     .await;
@@ -1334,7 +1358,17 @@ async fn images_go_to_the_client_once_and_drop_with_the_pane() {
     assert!(
         matches!(&first[1], ServerMsg::Placements { list, .. } if list.len() == 1 && list[0].cols == 2 && list[0].rows == 2)
     );
+    let ServerMsg::ImageData(d) = &first[0] else { unreachable!() };
+    let image = d.id;
     // Nothing changed: nothing is sent again
-    assert!(r.render_images(&mut view).is_empty());
+    assert!(r.render_images(&view, &mut sent).is_empty());
+    // Another thread: the client frees the images of the first one
+    let other = sh_thread(&r, "sleep 30");
+    let view = View { conn: 5, thread: other, viewport: Size::new(40, 10), seen: Default::default() };
+    r.attach(Profile::Owner, &view).unwrap();
+    let out = r.render_images(&view, &mut sent);
+    assert!(out.iter().any(|m| matches!(m, ServerMsg::ImageDrop(ids) if ids == &[image])), "{out:?}");
+    assert!(out.iter().any(|m| matches!(m, ServerMsg::Placements { list, .. } if list.is_empty())));
+    assert!(r.render_images(&view, &mut sent).is_empty());
     r.shutdown();
 }

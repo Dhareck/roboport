@@ -22,22 +22,35 @@ impl Runner {
         self.viewers.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     }
 
-    /// Images and placements that the client of this view does not have yet
-    pub fn render_images(&self, view: &mut View) -> Vec<ServerMsg> {
+    /// Images and placements that the client of this view does not have yet. `sent` says what the
+    /// client has. Only the images are `Arc` clones under the lock, so a big image costs no copy
+    pub fn render_images(&self, view: &View, sent: &mut HashMap<PaneId, ImagesSeen>) -> Vec<ServerMsg> {
         let mut out = Vec::new();
         let st = self.state();
-        let Some(tab) = st.threads.get(&view.thread).and_then(|s| s.tabs.get(s.active_tab)) else { return out };
+        let Some(thread) = st.threads.get(&view.thread) else { return out };
+        // The client frees the images of panes that closed or are in another thread
+        let own: HashSet<PaneId> = thread.tabs.iter().flat_map(|t| layout::panes(&t.layout)).collect();
+        let gone_panes: Vec<PaneId> = sent.keys().filter(|id| !own.contains(id)).copied().collect();
+        for id in gone_panes {
+            if let Some(seen) = sent.remove(&id) {
+                out.push(ServerMsg::Placements { pane: id, list: Vec::new() });
+                if !seen.sent.is_empty() {
+                    out.push(ServerMsg::ImageDrop(seen.sent.into_iter().collect()));
+                }
+            }
+        }
+        let Some(tab) = thread.tabs.get(thread.active_tab) else { return out };
         let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);
         for (id, _) in layout::visible_rects(&tab.layout, tab.zoomed, area) {
             let Some(pane) = st.panes.get(&id) else { continue };
             let p = pane.lock();
             let images = p.term.images();
-            let seen = view.images.entry(id).or_default();
+            let seen = sent.entry(id).or_default();
             if images.version() == seen.version {
                 continue;
             }
             seen.version = images.version();
-            let ids = images.image_ids();
+            let ids: HashSet<u32> = images.image_ids().into_iter().collect();
             for &image in &ids {
                 if !seen.sent.contains(&image)
                     && let Some(data) = images.image(image)
@@ -52,13 +65,6 @@ impl Runner {
                 out.push(ServerMsg::ImageDrop(gone));
             }
             out.push(ServerMsg::Placements { pane: id, list: images.placements() });
-        }
-        // The client frees the images of panes that closed
-        let closed: Vec<PaneId> = view.images.keys().filter(|id| !st.panes.contains_key(id)).copied().collect();
-        for id in closed {
-            if let Some(seen) = view.images.remove(&id) {
-                out.push(ServerMsg::ImageDrop(seen.sent.into_iter().collect()));
-            }
         }
         out
     }

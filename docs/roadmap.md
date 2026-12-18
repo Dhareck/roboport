@@ -8,8 +8,9 @@ flowchart LR
     p0["Phase 0<br/>Foundation"] --> p1["Phase 1<br/>Daily comfort<br/>(v1.1)"]
     p1 --> p2["Phase 2<br/>Trust and continuity<br/>(v1.2)"]
     p2 --> p3["Phase 3<br/>Sidebar and tabs<br/>(v1.3)"]
-    p3 --> p4["Phase 4<br/>Reach<br/>(v2)"]
-    p4 --> p5["Phase 5<br/>Platform<br/>(later)"]
+    p3 --> p4["Phase 4<br/>Extend and configure<br/>(v1.4)"]
+    p4 --> p5["Phase 5<br/>Reach<br/>(v2)"]
+    p5 --> p6["Phase 6<br/>Platform<br/>(later)"]
 ```
 
 ## Aim
@@ -47,13 +48,15 @@ Gate for the release: the DevVM checks pass in a real VM.
 ## Phase 2: Trust and continuity (v1.2)
 Aim: an update or a restart does not lose work, and DevVM use feels safe.
 
-- Threads come back after a runner restart (done)
-- A done state and an archive for threads
-  - The archive and the restart of threads use the same saved thread record
-  - Build them together
+Done:
+- Threads come back after a runner restart
+- A done state and an archive for threads; the archive and the restart use the same saved thread record
 - Review a DevVM branch before `fetch`
 - Settings for each project for DevVM threads
 - Search in the pane scrollback
+- Click a notification to open the thread
+
+No issue of phase 2 is open. Phase 2 is complete.
 
 ## Phase 3: Sidebar and tabs (v1.3)
 Aim: it is fast to move between projects, threads and tabs.
@@ -67,13 +70,23 @@ Done:
 - Support for the kitty image protocol
 - Fold projects in the sidebar
 - One-key actions when the sidebar has focus, with the prefix `e`
+- Right-click menus for threads, tabs and projects, with an archive action
 - A project view of the IDE (`roboport project`), and the thread commands in the `roboport thread` group
+- `roboport thread archive add` to archive a thread now
+- Release checks: limits for images from programs, a PNG decode in the runner, and a move of the v1.2 saved file to its new name
 
-Open:
-- Attach a thread to a project
+No issue of phase 3 is open. Phase 3 is complete.
+
+## Phase 4: Extend and configure (v1.4)
+Aim: you can shape roboport to your own way of work.
+
+- A command palette
+- Configuration in Lua
+- Skills or a similar way to give agents roboport knowledge
+- One agent API for all harnesses (open question)
 - Support for other harnesses: OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer
 
-## Phase 4: Reach (v2)
+## Phase 5: Reach (v2)
 Aim: roboport is useful on more than one machine.
 The order of the points below can change.
 
@@ -81,7 +94,7 @@ The order of the points below can change.
 - A read-only view of the agent's files in a DevVM
 - Raw passthrough for single-pane naked threads
 
-## Phase 5: Platform (later)
+## Phase 6: Platform (later)
 Aim: more ways to reach the same runner.
 
 - A libghostty-vt backend, if the present terminal emulation limits the user

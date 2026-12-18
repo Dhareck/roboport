@@ -75,6 +75,7 @@ An agent in a DevVM can ask the runner for a helper thread with `roboport-agent`
 
 ## Archive records
 - The records are in `threads.json` in the state folder, with mode 0600, and only the owner of the runner can list, show, restore or remove them
+- The IDE keeps its sidebar state and the last project in `ui.toml` in the same folder, also with mode 0600
 - A remote client cannot use the archive: the records have names and folders of naked threads
 - The last screen in a record is cleaned of control characters, like all text from panes
 - The conversation id in a record comes from a Claude hook in the pane. The runner keeps only a lower case UUID, and passes it as one argument to the harness, never through a shell
@@ -113,6 +114,11 @@ A program can send control sequences to the terminal, so roboport does not pass 
 - Clipboard writes (OSC 52) work only from the focused pane, up to 1 MiB
 - Escape strings that are too long are cut, and an oversize screen goes in several updates
 - A pane can draw only in its own area
+- Images (kitty graphics protocol):
+    - A program can send image data only directly, never as a file or shared memory, so it cannot make roboport read a file
+    - roboport decodes each PNG with size limits, and encodes the pixels again; your terminal never decodes bytes that came from the program
+    - Each pane has limits on the number of images, the bytes and the decoded pixels
+    - A pane shows only its own images, also if a program prints the placeholder of an image of another pane
 
 A program can draw a false roboport dialog in its own pane.
 The false dialog has no power, because the keys that you push in that pane go only to that program.
