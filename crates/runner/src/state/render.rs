@@ -7,25 +7,25 @@ impl Runner {
 
     pub fn attach(&self, profile: Profile, view: &View) -> Result<()> {
         let mut st = self.state();
-        self.check_session(&st, profile, view.session)?;
-        let s = st.sessions.get_mut(&view.session).unwrap();
+        self.check_thread(&st, profile, view.thread)?;
+        let s = st.threads.get_mut(&view.thread).unwrap();
         s.size_owner = Some(view.conn);
         s.viewport = view.viewport;
         drop(st);
-        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).insert(view.conn, view.session);
+        self.viewers.lock().unwrap_or_else(|e| e.into_inner()).insert(view.conn, view.thread);
         self.bump();
         Ok(())
     }
 
-    /// A connection no longer shows a session
+    /// A connection no longer shows a thread
     pub fn detach(&self, conn: u64) {
         self.viewers.lock().unwrap_or_else(|e| e.into_inner()).remove(&conn);
     }
 
-    /// Changed lines of the visible panes. None when the session is gone
+    /// Changed lines of the visible panes. None when the thread is gone
     pub fn render(&self, view: &mut View) -> Option<Vec<PaneUpdate>> {
         let st = self.state();
-        let s = st.sessions.get(&view.session)?;
+        let s = st.threads.get(&view.thread)?;
         let tab = s.tabs.get(s.active_tab)?;
         let owner = s.size_owner == Some(view.conn);
         let area = Rect::new(0, 0, view.viewport.cols, view.viewport.rows);

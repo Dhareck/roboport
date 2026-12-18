@@ -61,7 +61,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `prefix` | `"ctrl+space"` | the prefix key, for example `"ctrl+b"` or `"ctrl+a"` |
 | `sidebar` | `true` | show the sidebar when the IDE opens |
 | `sidebar_width` | `30` | the default sidebar width in columns; a width that you set with the mouse is kept in `ui.toml` and replaces it |
-| `collapse_idle_after` | `3600` | seconds of no activity before an idle session goes into "N more..." |
+| `collapse_idle_after` | `3600` | seconds of no activity before an idle thread goes into "N more..." |
 | `notifications` | `true` | send desktop notifications with `notify-send`, from the IDE or, with no IDE open, from the runner |
 | `mouse` | `true` | use the mouse in the IDE; this also shows the tab bar with its buttons at all times |
 | `set_title` | `true` | set the title of the terminal window or tab; see [Terminal title](ide.md#terminal-title) |
@@ -104,17 +104,17 @@ A color is one of these values:
 
 | Color | Use |
 |---|---|
-| `accent` | focus, the active tab, the session on screen |
+| `accent` | focus, the active tab, the thread on screen |
 | `dim` | secondary text and lines |
 | `on_accent` | text on an accent background |
 | `selection_bg`, `selection_fg` | the cursor row in lists |
 | `popup_bg` | list rows in popups |
-| `working` | the spinner of a working session |
-| `waiting` | a session that waits for input, with no known reason |
+| `working` | the spinner of a working thread |
+| `waiting` | a thread that waits for input, with no known reason |
 | `question` | Claude asks a question |
 | `attention` | Claude waits for a permission decision or a plan approval |
 | `ok`, `error` | a program that stopped with exit code 0, or with an error |
-| `done` | the icon of a session that is marked as done |
+| `done` | the icon of a thread that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
 | `key` | key hints and buttons |
 | `message` | messages in the footer and the search prompt |
@@ -124,13 +124,13 @@ The IDE does not start if the theme name or a color is not valid, and shows the 
 ## [runner]
 | Setting | Default | Meaning |
 |---|---|---|
-| `shell` | `$SHELL` | the shell for new shell panes in naked sessions |
+| `shell` | `$SHELL` | the shell for new shell panes in naked threads |
 | `scrollback` | `10000` | lines of history for each pane |
 | `keep_exited` | `true` | keep a pane open after its program stops, so you can read the output; shells always close |
-| `clipboard_write` | `true` | let programs in naked sessions copy text to your clipboard (OSC 52) |
-| `archive_after` | `86400` | seconds after which roboport stops a session that you marked as done, and keeps a record; `0` turns the archive off; see [Done sessions and the archive](ide.md#done-sessions-and-the-archive) |
+| `clipboard_write` | `true` | let programs in naked threads copy text to your clipboard (OSC 52) |
+| `archive_after` | `86400` | seconds after which roboport stops a thread that you marked as done, and keeps a record; `0` turns the archive off; see [Done threads and the archive](ide.md#done-threads-and-the-archive) |
 
-Programs in DevVM sessions can never write to your clipboard.
+Programs in DevVM threads can never write to your clipboard.
 
 ## [harness.NAME]
 A harness is an agent program that roboport can start.
@@ -150,13 +150,13 @@ env = { AIDER_DARK_MODE = "1" }
 | `prompt_arg` | `true` | add the first prompt as the last argument |
 | `env` | `{}` | extra environment variables |
 | `claude_hooks` | `false` (`true` for `claude`) | add Claude Code hooks that tell roboport about questions, plans and permission prompts |
-| `continue_args` | `[]` (`["--continue"]` for `claude`) | arguments that continue the last conversation; roboport adds them when it restores a saved session |
+| `continue_args` | `[]` (`["--continue"]` for `claude`) | arguments that continue the last conversation; roboport adds them when it restores a saved thread |
 | `resume_args` | `[]` (`["--resume", "{id}"]` for `claude`) | arguments that continue one conversation; roboport puts the conversation id in place of `{id}`. roboport uses them when it knows the id, and uses `continue_args` when it does not |
 
 With `claude_hooks`, roboport starts the program as `claude --settings '<hooks>'`.
 The `--settings` flag applies to that one process only, so roboport does not change your Claude settings files.
 Each hook only writes a status code to the pane terminal, and makes no permission decision.
-Two of the hooks (`SessionStart` and `UserPromptSubmit`) also write the id of the conversation, so that roboport can restore the exact conversation of a session.
+Two of the hooks (`SessionStart` and `UserPromptSubmit`) also write the id of the conversation, so that roboport can restore the exact conversation of a thread.
 A harness with no hooks has no id, so a restore uses `continue_args`.
 
 Use a harness with `roboport new -H aider`, or select the harness in the composer.
@@ -173,7 +173,7 @@ Use a harness with `roboport new -H aider`, or select the harness in the compose
 | `guest_image` | `"localhost/roboport-guest:dev"` | the podman image with the guest agent |
 | `sync` | see the example | files and folders under your home that roboport copies into the VM |
 | `github_secret` | `"github"` | the secret with your GitHub token |
-| `clipboard_write` | `true` | let programs in DevVM sessions copy text to your clipboard (OSC 52) |
+| `clipboard_write` | `true` | let programs in DevVM threads copy text to your clipboard (OSC 52) |
 
 A change to `base_image`, `setup` or `disk_gb` makes roboport build a new image on the next DevVM start.
 A different base image must have `sh`, `git` and a CA bundle.
@@ -186,7 +186,7 @@ The base image must also keep user id 1000 free for roboport.
 | `allow` | `[]` | extra domains; `"*.example.com"` allows all subdomains of `example.com` |
 | `ports` | `[443, 80]` | the ports that the VM can use |
 
-See [DevVM sessions](devvm.md#network) for the domains of each preset.
+See [DevVM threads](devvm.md#network) for the domains of each preset.
 
 ## [devvm.secret_env]
 Each line maps an environment variable in the VM to a secret from `roboport secret set`.
@@ -222,12 +222,12 @@ secret_env = {}
 ```
 
 ### Which table applies
-- NAME is the folder name of the git repository root of the session folder
-  - Example: the session folder is `~/dev/web/src`, the repo root is `~/dev/web`, so NAME is `web`
-- If the session folder is not in a git repository, NAME is the name of the session folder itself
+- NAME is the folder name of the git repository root of the thread folder
+  - Example: the thread folder is `~/dev/web/src`, the repo root is `~/dev/web`, so NAME is `web`
+- If the thread folder is not in a git repository, NAME is the name of the thread folder itself
 - The match is exact and case-sensitive
 - Two repositories with the same folder name use the same table
-- If no table has the name, the session uses the `[devvm]` settings only
+- If no table has the name, the thread uses the `[devvm]` settings only
 - A name with a dot or a space needs quotes: `[project."my.app"]`
 
 ### Settings
@@ -249,7 +249,7 @@ secret_env = {}
 ### Order of settings
 Each setting comes from the first place in this list that sets it:
 
-1. An explicit choice for one session: a flag or a composer choice
+1. An explicit choice for one thread: a flag or a composer choice
 2. The `[project.NAME]` table
 3. The `[devvm]` table
 4. The built-in default
@@ -259,14 +259,14 @@ flowchart LR
     d["built-in default"] --> g["[devvm]"] --> p["[project.NAME]"] --> f["flag or composer choice"]
 ```
 
-DevVM sessions have no flag for network or secrets today, so the project table is the most specific source for them.
-Helper sessions that a DevVM agent starts use the access of their parent as the default, and need approval for more.
+DevVM threads have no flag for network or secrets today, so the project table is the most specific source for them.
+Helper threads that a DevVM agent starts use the access of their parent as the default, and need approval for more.
 
 ### Security
 - roboport reads project tables only from `~/.config/roboport/config.toml`
 - A file in a repository can never set them, so a repository cannot widen its own access
 - A remote client can use a project only if the project has no more access than `[devvm]` gives
-  - Otherwise the runner refuses to create the session, and says which access is too wide
+  - Otherwise the runner refuses to create the thread, and says which access is too wide
   - A project with less access always works
 
 The composer shows the project table that applies when Isolation is `devvm`.

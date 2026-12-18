@@ -1,4 +1,4 @@
-//! The done mark of a session: who may set it, and when it ends
+//! The done mark of a thread: who may set it, and when it ends
 
 use roboport_proto::{DoneBy, MAX_RECAP};
 

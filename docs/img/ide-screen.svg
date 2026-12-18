@@ -58,7 +58,7 @@
   <rect x="234" y="87" width="244" height="440" fill="none" stroke="#1f6feb" stroke-width="1.5"/>
   <text x="244" y="110" fill="#d2a8ff">&gt; fix the login bug</text>
   <text x="244" y="136" class="t">Reading src/auth.rs</text>
-  <text x="244" y="156" class="t">Reading src/session.rs</text>
+  <text x="244" y="156" class="t">Reading src/thread.rs</text>
   <text x="244" y="182" class="t">The token check uses</text>
   <text x="244" y="200" class="t">the wrong clock. I will</text>
   <text x="244" y="218" class="t">fix the check and add</text>
@@ -80,9 +80,9 @@
   <!-- prefix menu -->
   <rect x="300" y="380" width="360" height="104" rx="6" fill="#21262d" stroke="#d29922" stroke-width="1.5"/>
   <text x="314" y="402" fill="#d29922" font-weight="bold">ctrl+space</text>
-  <text x="314" y="426" class="t"><tspan fill="#d29922">c</tspan> new session</text>
+  <text x="314" y="426" class="t"><tspan fill="#d29922">c</tspan> new thread</text>
   <text x="314" y="446" class="t"><tspan fill="#d29922">t</tspan> new tab</text>
-  <text x="314" y="466" class="t"><tspan fill="#d29922">f</tspan> find session</text>
+  <text x="314" y="466" class="t"><tspan fill="#d29922">f</tspan> find thread</text>
   <text x="490" y="426" class="t"><tspan fill="#d29922">v</tspan> split right</text>
   <text x="490" y="446" class="t"><tspan fill="#d29922">s</tspan> split down</text>
   <text x="490" y="466" class="t"><tspan fill="#d29922">?</tspan> all keys</text>
@@ -95,13 +95,13 @@
     <circle cx="200" cy="80" r="4" class="dot"/>
     <path d="M 200 80 L 200 20 L 770 20 L 782 54" class="lead"/>
     <text x="790" y="58" class="lbl">Sidebar</text>
-    <text x="790" y="76" class="sub">projects, sessions, status icons</text>
+    <text x="790" y="76" class="sub">projects, threads, status icons</text>
   </g>
   <g>
     <circle cx="600" cy="72" r="4" class="dot"/>
     <path d="M 600 72 L 770 72 L 782 114" class="lead"/>
     <text x="790" y="118" class="lbl">Tab bar</text>
-    <text x="790" y="136" class="sub">the tabs of the active session</text>
+    <text x="790" y="136" class="sub">the tabs of the active thread</text>
   </g>
   <g>
     <circle cx="690" cy="250" r="4" class="dot"/>
@@ -112,7 +112,7 @@
   <g>
     <circle cx="200" cy="126" r="4" class="dot"/>
     <path d="M 200 126 L 216 126 L 216 300 L 782 300" class="lead"/>
-    <text x="790" y="304" class="lbl">Waiting session</text>
+    <text x="790" y="304" class="lbl">Waiting thread</text>
     <text x="790" y="322" class="sub">orange dot: a permission prompt</text>
   </g>
   <g>

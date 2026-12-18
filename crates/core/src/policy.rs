@@ -10,11 +10,11 @@ pub fn may_create(profile: Profile, isolation: Isolation) -> Result<(), String> 
     match (profile, isolation) {
         (Profile::Owner, _) => Ok(()),
         (Profile::Remote, Isolation::DevVm) => Ok(()),
-        (Profile::Remote, Isolation::Naked) => Err("remote clients may not create naked sessions".into()),
+        (Profile::Remote, Isolation::Naked) => Err("remote clients may not create naked threads".into()),
     }
 }
 
-/// Remote clients may only touch sessions with at least DevVm isolation
+/// Remote clients may only touch threads with at least DevVm isolation
 pub fn may_access(profile: Profile, isolation: Isolation) -> bool {
     profile == Profile::Owner || isolation == Isolation::DevVm
 }
@@ -24,11 +24,11 @@ pub fn lower(current: Profile, requested: Profile) -> Profile {
     current.min(requested)
 }
 
-/// An agent in a VM can never start a naked session, also not with an approval
+/// An agent in a VM can never start a naked thread, also not with an approval
 pub fn agent_may_create(isolation: Isolation) -> Result<(), String> {
     match isolation {
         Isolation::DevVm => Ok(()),
-        Isolation::Naked => Err("an agent in a DevVM cannot start a naked session".into()),
+        Isolation::Naked => Err("an agent in a DevVM cannot start a naked thread".into()),
     }
 }
 
@@ -126,7 +126,7 @@ fn covers(parent: &str, child: &str) -> bool {
     }
 }
 
-/// What a DevVM session can reach and use
+/// What a DevVM thread can reach and use
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Access {
     pub network: Network,
@@ -175,7 +175,7 @@ pub fn widening(parent: &Access, child: &Access) -> Vec<String> {
     out
 }
 
-/// Access for a new session from a project table. A remote client picks the folder,
+/// Access for a new thread from a project table. A remote client picks the folder,
 /// so it never gets more than the `[devvm]` access
 pub fn project_access(profile: Profile, base: &Access, project: Access, name: Option<&str>) -> Result<Access, String> {
     if profile == Profile::Owner {

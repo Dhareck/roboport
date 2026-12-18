@@ -65,7 +65,7 @@ mod tests {
         let msgs = vec![
             ClientMsg::Hello { version: PROTOCOL_VERSION, client: "test".into() },
             ClientMsg::Input { pane: 7, event: InputEvent::Key(KeyEvent::new(KeyCode::Char('x'), mods::CTRL)) },
-            ClientMsg::CreateSession(CreateSession {
+            ClientMsg::CreateThread(CreateThread {
                 name: Some("a".into()),
                 cwd: None,
                 command: CommandSpec::Harness { name: "claude".into(), prompt: Some("hi".into()) },

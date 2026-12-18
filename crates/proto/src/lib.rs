@@ -18,7 +18,7 @@ pub use screen::*;
 /// Bump on every incompatible change
 pub const PROTOCOL_VERSION: u32 = 14;
 
-pub type SessionId = u64;
+pub type ThreadId = u64;
 pub type TabId = u64;
 pub type PaneId = u64;
 
@@ -44,7 +44,7 @@ impl Size {
 /// What a connection is allowed to do. Decided by the runner, a client can only lower it
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Profile {
-    /// Remote access: no naked sessions
+    /// Remote access: no naked threads
     Remote,
     /// Local user on the Unix socket: everything
     Owner,
@@ -73,14 +73,14 @@ pub enum CommandSpec {
     ResumeId { name: String, id: String },
 }
 
-/// A session that a runner saved before it stopped
+/// A thread that a runner saved before it stopped
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedInfo {
     pub id: u64,
     pub name: String,
     pub cwd: PathBuf,
     pub harness: Option<String>,
-    /// A DevVM session cannot restart; only its branch is left
+    /// A DevVM thread cannot restart; only its branch is left
     pub devvm: bool,
     pub branch: Option<String>,
     /// The harness continues its conversation (false: it starts fresh)
@@ -88,7 +88,7 @@ pub struct SavedInfo {
 }
 
 impl SavedInfo {
-    /// What a restore does with the session
+    /// What a restore does with the thread
     pub fn mark(&self) -> String {
         match (self.devvm, self.resumes, &self.harness) {
             (true, _, _) => match &self.branch {
@@ -102,7 +102,7 @@ impl SavedInfo {
     }
 }
 
-/// A session that roboport stopped after it was done, and kept a record of
+/// A thread that roboport stopped after it was done, and kept a record of
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveInfo {
     pub id: u64,
@@ -123,7 +123,7 @@ pub struct ArchiveInfo {
 }
 
 impl ArchiveInfo {
-    /// What a restore does with the session
+    /// What a restore does with the thread
     pub fn mark(&self) -> String {
         match (self.devvm, self.conversation, self.resumes, &self.harness) {
             (true, ..) => match &self.branch {
@@ -138,8 +138,8 @@ impl ArchiveInfo {
     }
 }
 
-/// `id` first, then all sessions that it started, and theirs. `pairs` holds (session, parent)
-pub fn with_helpers(id: SessionId, pairs: impl IntoIterator<Item = (SessionId, Option<SessionId>)>) -> Vec<SessionId> {
+/// `id` first, then all threads that it started, and theirs. `pairs` holds (thread, parent)
+pub fn with_helpers(id: ThreadId, pairs: impl IntoIterator<Item = (ThreadId, Option<ThreadId>)>) -> Vec<ThreadId> {
     let pairs: Vec<_> = pairs.into_iter().collect();
     let mut ids = vec![id];
     let mut i = 0;
@@ -156,7 +156,7 @@ pub fn with_helpers(id: SessionId, pairs: impl IntoIterator<Item = (SessionId, O
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CreateSession {
+pub struct CreateThread {
     pub name: Option<String>,
     pub cwd: Option<PathBuf>,
     pub command: CommandSpec,
@@ -242,7 +242,7 @@ pub struct TabInfo {
     pub panes: Vec<PaneInfo>,
 }
 
-/// The work of a DevVM session branch, read from the VM. The runner cleaned all text
+/// The work of a DevVM thread branch, read from the VM. The runner cleaned all text
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Review {
     pub branch: String,
@@ -263,7 +263,7 @@ pub struct Review {
     pub rewritten: bool,
 }
 
-/// Who marked a session as done. A mark of the agent is a hint only
+/// Who marked a thread as done. A mark of the agent is a hint only
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DoneBy {
     User,
@@ -283,8 +283,8 @@ impl DoneBy {
 pub const MAX_RECAP: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SessionInfo {
-    pub id: SessionId,
+pub struct ThreadInfo {
+    pub id: ThreadId,
     pub name: String,
     /// Project name, from the git repo of `cwd`
     pub project: Option<String>,
@@ -298,24 +298,24 @@ pub struct SessionInfo {
     pub last_activity: u64,
     pub tabs: Vec<TabInfo>,
     pub active_tab: usize,
-    /// The session that started this one with the agent API
-    pub parent: Option<SessionId>,
+    /// The thread that started this one with the agent API
+    pub parent: Option<ThreadId>,
     /// DevVM with a repo: commits on the VM branch that the host branch does not have yet.
     /// None means unknown (never 0)
     pub unfetched: Option<u32>,
-    /// Branch of a DevVM session in the host repo; None without a repo
+    /// Branch of a DevVM thread in the host repo; None without a repo
     pub branch: Option<String>,
-    /// The session is done: it goes into the "N more..." line at once
+    /// The thread is done: it goes into the "N more..." line at once
     pub done: Option<DoneBy>,
     /// Text that the agent gave with its done mark
     pub done_recap: Option<String>,
     /// DevVM with a repo: files in the VM with changes that are not committed. None means unknown (never 0)
     pub dirty: Option<u32>,
-    /// A session that is done and would not be archived, with the reason (for the sidebar)
+    /// A thread that is done and would not be archived, with the reason (for the sidebar)
     pub archive_hold: Option<String>,
 }
 
-impl SessionInfo {
+impl ThreadInfo {
     pub fn active_tab(&self) -> Option<&TabInfo> {
         self.tabs.get(self.active_tab)
     }
@@ -337,22 +337,22 @@ pub enum ClientMsg {
     },
     /// Lower the profile of this connection (sent first by the SSH bridge)
     DeclareProfile(Profile),
-    ListSessions,
-    /// Receive session events
+    ListThreads,
+    /// Receive thread events
     Subscribe,
-    CreateSession(CreateSession),
-    KillSession {
-        id: SessionId,
-        /// Kill all sessions that this session started, and theirs, too
+    CreateThread(CreateThread),
+    KillThread {
+        id: ThreadId,
+        /// Kill all threads that this thread started, and theirs, too
         with_helpers: bool,
     },
-    RenameSession {
-        id: SessionId,
+    RenameThread {
+        id: ThreadId,
         name: String,
     },
-    /// Show this session; the runner then streams screen updates of its active tab
+    /// Show this thread; the runner then streams screen updates of its active tab
     Attach {
-        session: SessionId,
+        thread: ThreadId,
         viewport: Size,
     },
     Detach,
@@ -369,11 +369,11 @@ pub enum ClientMsg {
         png: Vec<u8>,
     },
     NewTab {
-        session: SessionId,
+        thread: ThreadId,
         command: Option<CommandSpec>,
     },
     SelectTab {
-        session: SessionId,
+        thread: ThreadId,
         index: usize,
     },
     Split {
@@ -415,32 +415,32 @@ pub enum ClientMsg {
     /// End the search and go back to the live view
     SearchEnd(PaneId),
     OuterColors(OuterColors),
-    /// Text of the active pane of a session, without attaching
-    Capture(SessionId),
-    /// Copy the branch of a DevVM session into the host repo
-    Fetch(SessionId),
+    /// Text of the active pane of a thread, without attaching
+    Capture(ThreadId),
+    /// Copy the branch of a DevVM thread into the host repo
+    Fetch(ThreadId),
     /// Answer to an approval prompt; owner profile only
     Approve {
         id: u64,
         allow: bool,
     },
-    /// Stop the runner and all its sessions
+    /// Stop the runner and all its threads
     Shutdown,
     Ping,
-    /// Ask for the sessions that the last runner saved; owner profile only
+    /// Ask for the threads that the last runner saved; owner profile only
     ListSaved,
-    /// Start saved sessions again; an empty list means all that can restart
+    /// Start saved threads again; an empty list means all that can restart
     RestoreSaved {
         ids: Vec<u64>,
     },
-    /// Forget the saved sessions
+    /// Forget the saved threads
     DismissSaved,
-    /// Diff stat and diff of a DevVM session branch against its base, read from the VM
-    Review(SessionId),
-    /// Mark a session as done, or remove the mark. `hint` is true when an agent in the session asks:
+    /// Diff stat and diff of a DevVM thread branch against its base, read from the VM
+    Review(ThreadId),
+    /// Mark a thread as done, or remove the mark. `hint` is true when an agent in the thread asks:
     /// the mark is then only a hint. `recap` is the text of the agent
     MarkDone {
-        session: SessionId,
+        thread: ThreadId,
         done: bool,
         hint: bool,
         recap: Option<String>,
@@ -449,7 +449,7 @@ pub enum ClientMsg {
     ListArchive,
     /// One archive record with its last screen
     ShowArchive(u64),
-    /// Start an archived session again; the answer is `Created`
+    /// Start an archived thread again; the answer is `Created`
     RestoreArchive(u64),
     /// Forget an archive record
     RemoveArchive(u64),
@@ -462,24 +462,24 @@ pub enum ServerMsg {
         version: u32,
         runner_version: String,
         profile: Profile,
-        /// Number of sessions the runner has
-        sessions: u32,
+        /// Number of threads the runner has
+        threads: u32,
     },
     Error(String),
-    Sessions(Vec<SessionInfo>),
-    SessionUpdated(SessionInfo),
-    SessionRemoved(SessionId),
-    Created(SessionId),
+    Threads(Vec<ThreadInfo>),
+    ThreadUpdated(ThreadInfo),
+    ThreadRemoved(ThreadId),
+    Created(ThreadId),
     PaneUpdate(PaneUpdate),
-    /// The attached session is gone
+    /// The attached thread is gone
     Detached,
     Notify {
-        session: SessionId,
+        thread: ThreadId,
         pane: PaneId,
         title: String,
         body: String,
     },
-    /// OSC 52 copy from a pane of the attached session
+    /// OSC 52 copy from a pane of the attached thread
     SetClipboard(String),
     /// Answer to Capture: one string per row
     Captured(Vec<String>),
@@ -536,7 +536,7 @@ mod done_tests {
 
     #[test]
     fn mark_done_round_trip() {
-        let m = ClientMsg::MarkDone { session: 3, done: true, hint: true, recap: Some("ok".into()) };
+        let m = ClientMsg::MarkDone { thread: 3, done: true, hint: true, recap: Some("ok".into()) };
         let mut dec = FrameDecoder::new();
         dec.push(&encode(&m));
         assert_eq!(dec.next_msg::<ClientMsg>().unwrap(), Some(m));
@@ -565,7 +565,7 @@ mod handshake_tests {
     #[test]
     fn handshake_variants_stay_first() {
         let hello =
-            encode(&ServerMsg::Hello { version: 9, runner_version: "x".into(), profile: Profile::Owner, sessions: 2 });
+            encode(&ServerMsg::Hello { version: 9, runner_version: "x".into(), profile: Profile::Owner, threads: 2 });
         // 4 bytes of length, then the variant number and the version
         assert_eq!(&hello[4..6], &[0, 9]);
         let err = encode(&ServerMsg::Error("e".into()));
@@ -581,7 +581,7 @@ mod title_tests {
 
     #[test]
     fn topic() {
-        assert_eq!(title_topic("✳ set-session-name"), Some("set-session-name"));
+        assert_eq!(title_topic("✳ set-thread-name"), Some("set-thread-name"));
         assert_eq!(title_topic("⠂ Fixing tests"), Some("Fixing tests"));
         assert_eq!(title_topic("◐ Slow counting"), Some("Slow counting"));
         assert_eq!(title_topic("✳ Claude Code"), None);

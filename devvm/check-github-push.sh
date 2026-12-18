@@ -4,12 +4,12 @@
 # and the secret "github": a token with write access to the test repo.
 #
 # Checks:
-#   1  git push of the session branch to the session repo works
+#   1  git push of the thread branch to the thread repo works
 #   2  git push to another repo fails
 #   3  the VM has the fake token and no real token (env and git config)
 #
 # The check starts its own runner with a temporary runtime dir, so it does not touch
-# the sessions or the VMs of your runner. It reads your normal roboport config.
+# the threads or the VMs of your runner. It reads your normal roboport config.
 # It never prints a token or the environment of the VM.
 #
 # Usage: devvm/check-github-push.sh REPO [--other OWNER/REPO] [--only 1,2,3]
@@ -53,7 +53,7 @@ if wants 1 || wants 3; then
     }
 fi
 
-# An empty origin would make the pushed session branch its default branch, and GitHub
+# An empty origin would make the pushed thread branch its default branch, and GitHub
 # does not delete a default branch
 if wants 1; then
     heads=$(git -C "$REPO" ls-remote --heads origin 2>&1) || {
@@ -74,7 +74,7 @@ export ROBOPORT_RUNTIME_DIR=$WORK/run
 export XDG_STATE_HOME=$WORK/state
 mkdir -m 700 "$ROBOPORT_RUNTIME_DIR" "$XDG_STATE_HOME"
 
-SESSION=gh-check
+THREAD=gh-check
 PUSHED=""   # branch that check 1 made in the origin and did not delete yet
 
 delete_branch() {
@@ -89,7 +89,7 @@ cleanup() {
     if [[ -n $PUSHED ]] && ! delete_branch "$PUSHED"; then
         echo "Could not delete the branch. Run: git -C $REPO push origin --delete $PUSHED"
     fi
-    "$RP" kill "$SESSION" --with-helpers >/dev/null 2>&1
+    "$RP" kill "$THREAD" --with-helpers >/dev/null 2>&1
     "$RP" runner stop >/dev/null 2>&1
     rm -rf "$WORK"
 }
@@ -105,7 +105,7 @@ result() {
 wait_ready() {
     local end=$((SECONDS + 120))
     while ((SECONDS < end)); do
-        if "$RP" capture "$SESSION" 2>/dev/null | grep -q '^devvm:.*\$ *$'; then
+        if "$RP" capture "$THREAD" 2>/dev/null | grep -q '^devvm:.*\$ *$'; then
             return 0
         fi
         sleep 1
@@ -113,15 +113,15 @@ wait_ready() {
     return 1
 }
 
-# vm_run COMMAND [SECONDS]: type a command in the session shell, wait for its end,
+# vm_run COMMAND [SECONDS]: type a command in the thread shell, wait for its end,
 # print its output; the exit code goes to the file $WORK/code, because a $(...) subshell
 # would lose a variable. The marker is a time stamp
 vm_run() {
     local m end=$((SECONDS + ${2:-120})) screen
     m=$(date +%s%N)
-    "$RP" send "$SESSION" "echo START$m; $1; echo END$m:\$?"$'\n'
+    "$RP" send "$THREAD" "echo START$m; $1; echo END$m:\$?"$'\n'
     while ((SECONDS < end)); do
-        screen=$("$RP" capture "$SESSION")
+        screen=$("$RP" capture "$THREAD")
         if grep -qE "^END$m:[0-9]+\$" <<<"$screen"; then
             grep -oE "^END$m:[0-9]+\$" <<<"$screen" | tail -1 | cut -d: -f2 >"$WORK/code"
             awk -v m="$m" '$0 == "START" m { on = 1; next } $0 ~ "^END" m ":[0-9]+$" { exit } on' <<<"$screen"
@@ -140,28 +140,28 @@ first_line() { tr '\n' ' ' <<<"$1" | cut -c1-160; }
 echo "roboport: $("$RP" --version)"
 echo "repo: $REPO"
 echo "origin: $ORIGIN"
-"$RP" new --vm -s -d -n "$SESSION" -C "$REPO" >/dev/null || { echo "cannot start the session" >&2; exit 2; }
+"$RP" new --vm -s -d -n "$THREAD" -C "$REPO" >/dev/null || { echo "cannot start the thread" >&2; exit 2; }
 wait_ready || { echo "the VM shell shows no prompt in 120 s" >&2; exit 2; }
 
 if wants 1; then
     out=$(vm_run 'git branch --show-current')
     branch=$(grep -oE 'roboport/[A-Za-z0-9._/-]+' <<<"$(flat "$out")" | head -1)
     if [[ -z $branch ]]; then
-        result 1 FAIL "cannot read the session branch: $(first_line "$out")"
+        result 1 FAIL "cannot read the thread branch: $(first_line "$out")"
     else
         out=$(vm_run "git -c user.name=roboport-check -c user.email=check@example.invalid commit --allow-empty -q -m roboport-check && GIT_TERMINAL_PROMPT=0 git push origin HEAD" 180)
         code=$(<"$WORK/code")
         if [[ $code != 0 ]]; then
-            result 1 FAIL "push to the session repo failed with exit code $code: $(first_line "$out")"
+            result 1 FAIL "push to the thread repo failed with exit code $code: $(first_line "$out")"
         elif [[ -z $(git -C "$REPO" ls-remote --heads origin "$branch" 2>/dev/null) ]]; then
             result 1 FAIL "the push worked, but the branch $branch is not in the origin"
         else
             PUSHED=$branch
             if delete_branch "$branch"; then
                 PUSHED=""
-                result 1 PASS "push of $branch to the session repo works; the check deleted the branch again"
+                result 1 PASS "push of $branch to the thread repo works; the check deleted the branch again"
             else
-                result 1 PASS "push of $branch to the session repo works; delete it with: git -C $REPO push origin --delete $branch"
+                result 1 PASS "push of $branch to the thread repo works; delete it with: git -C $REPO push origin --delete $branch"
             fi
         fi
     fi

@@ -110,11 +110,11 @@ impl App {
                 CK::Char('k') => return self.focus_dir(Direction::Up),
                 CK::Char('l') => return self.focus_dir(Direction::Right),
                 CK::Char('n') => {
-                    self.cycle_session(1);
+                    self.cycle_thread(1);
                     return Effect::None;
                 }
                 CK::Char('p') => {
-                    self.cycle_session(-1);
+                    self.cycle_thread(-1);
                     return Effect::None;
                 }
                 CK::Char(c @ '1'..='9') => {
@@ -130,7 +130,7 @@ impl App {
         // A DevVM has no clipboard, so ctrl+v pastes from the host clipboard
         if k.code == CK::Char('v')
             && k.modifiers == CM::CONTROL
-            && self.session().is_some_and(|s| s.isolation == Isolation::DevVm)
+            && self.thread().is_some_and(|s| s.isolation == Isolation::DevVm)
             && let Some(p) = self.active_pane()
         {
             self.paste_host_clipboard(p, to_proto(&k));
@@ -203,18 +203,18 @@ impl App {
             CK::Char(' ') | CK::Tab => self.toggle_fold(),
             CK::Char('l') | CK::Esc | CK::Right => self.focus = Focus::Panes,
             CK::Char('x') | CK::Char('d') => {
-                if let Some(Item::Session(id)) = self.items().get(self.selected) {
+                if let Some(Item::Thread(id)) = self.items().get(self.selected) {
                     self.overlay = Some(Overlay::ConfirmKill(*id));
                 }
             }
             CK::Char('D') => {
-                if let Some(Item::Session(id)) = self.items().get(self.selected).cloned() {
+                if let Some(Item::Thread(id)) = self.items().get(self.selected).cloned() {
                     self.toggle_done(id);
                 }
             }
             CK::Char('r') => {
-                if let Some(Item::Session(id)) = self.items().get(self.selected)
-                    && let Some(s) = self.sessions.get(id)
+                if let Some(Item::Thread(id)) = self.items().get(self.selected)
+                    && let Some(s) = self.threads.get(id)
                 {
                     self.overlay = Some(Overlay::Rename(*id, TextBuf::new(&s.name, false)));
                 }
@@ -237,7 +237,7 @@ impl App {
             }
             return Effect::None;
         }
-        let Some(s) = self.session() else {
+        let Some(s) = self.thread() else {
             if self.sidebar_visible && dir == Direction::Left {
                 self.focus = Focus::Sidebar;
             }
@@ -262,7 +262,7 @@ impl App {
         if old == Some(pane) {
             return;
         }
-        if let Some(s) = self.sessions.get_mut(&id)
+        if let Some(s) = self.threads.get_mut(&id)
             && let Some(t) = s.tabs.get_mut(s.active_tab)
         {
             t.active_pane = pane;
@@ -276,19 +276,19 @@ impl App {
 
     pub(super) fn select_tab(&mut self, index: usize) {
         if let Some(id) = self.attached {
-            self.send(ClientMsg::SelectTab { session: id, index });
+            self.send(ClientMsg::SelectTab { thread: id, index });
         }
     }
 
     pub fn open_composer(&mut self) {
-        let dir = self.session().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
+        let dir = self.thread().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
         self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));
     }
 
     /// The which-key entries: (key, label)
     pub fn prefix_menu(&self) -> Vec<(&'static str, &'static str)> {
         let mut v = vec![
-            ("c", "new session"),
+            ("c", "new thread"),
             ("t", "new tab"),
             ("v", "split right"),
             ("s", "split down"),
@@ -297,11 +297,11 @@ impl App {
             ("h/j/k/l", "focus pane"),
             ("H/J/K/L", "resize pane (repeats)"),
             ("[ / ]", "prev/next tab"),
-            ("n / p", "next/prev session"),
-            ("f", "find session"),
-            ("r", "rename session"),
-            ("X", "kill session"),
-            ("D", "mark session done, or undo"),
+            ("n / p", "next/prev thread"),
+            ("f", "find thread"),
+            ("r", "rename thread"),
+            ("X", "kill thread"),
+            ("D", "mark thread done, or undo"),
             ("G", "review DevVM branch (diff), then fetch"),
             ("g", "fetch DevVM branch into your repo"),
             ("PgUp/PgDn", "scroll"),
@@ -310,7 +310,7 @@ impl App {
         if self.mode == Mode::Ide {
             v.push(("b", "toggle sidebar"));
             v.push(("e", "focus sidebar"));
-            v.push(("q", "quit (sessions keep running)"));
+            v.push(("q", "quit (threads keep running)"));
         } else {
             v.push(("d", "detach"));
         }
@@ -333,7 +333,7 @@ impl App {
             CK::Char('c') => self.open_composer(),
             CK::Char('t') => {
                 if let Some(id) = sid {
-                    self.send(ClientMsg::NewTab { session: id, command: None });
+                    self.send(ClientMsg::NewTab { thread: id, command: None });
                 }
             }
             CK::Char('v') | CK::Char('%') | CK::Char('|') => {
@@ -369,22 +369,22 @@ impl App {
                     self.send(ClientMsg::ToggleZoom(p));
                 }
             }
-            CK::Char('g') => match self.session() {
+            CK::Char('g') => match self.thread() {
                 Some(s) if s.isolation == Isolation::DevVm => {
                     let id = s.id;
                     self.say("fetching the branch from the VM...");
                     self.send(ClientMsg::Fetch(id));
                 }
-                _ => self.say("fetch works on DevVM sessions only"),
+                _ => self.say("fetch works on DevVM threads only"),
             },
-            CK::Char('G') => match self.session() {
+            CK::Char('G') => match self.thread() {
                 Some(s) if s.isolation == Isolation::DevVm => {
                     let id = s.id;
                     self.say("reading the diff from the VM...");
                     self.review_pending = Some(id);
                     self.send(ClientMsg::Review(id));
                 }
-                _ => self.say("review works on DevVM sessions only"),
+                _ => self.say("review works on DevVM threads only"),
             },
             CK::Char('X') => {
                 if let Some(id) = sid {
@@ -403,11 +403,11 @@ impl App {
             CK::Char(']') => self.step_tab(1),
             CK::Char('[') => self.step_tab(-1),
             CK::Char(c @ '1'..='9') => self.select_tab(c as usize - '1' as usize),
-            CK::Char('n') => self.cycle_session(1),
-            CK::Char('p') => self.cycle_session(-1),
+            CK::Char('n') => self.cycle_thread(1),
+            CK::Char('p') => self.cycle_thread(-1),
             CK::Char('f') | CK::Char('w') => self.overlay = Some(Overlay::Picker(Picker::new())),
             CK::Char('r') => {
-                if let Some(s) = self.session() {
+                if let Some(s) = self.thread() {
                     let (id, name) = (s.id, s.name.clone());
                     self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
                 }
@@ -444,7 +444,7 @@ impl App {
     }
 
     pub(super) fn step_tab(&mut self, delta: isize) {
-        if let Some(s) = self.session() {
+        if let Some(s) = self.thread() {
             let n = s.tabs.len() as isize;
             if n > 0 {
                 let i = ((s.active_tab as isize + delta).rem_euclid(n)) as usize;

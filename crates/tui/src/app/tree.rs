@@ -1,42 +1,42 @@
-//! Sidebar rows: the tree of projects and sessions, folding and selection
+//! Sidebar rows: the tree of projects and threads, folding and selection
 
 use super::*;
 
 impl App {
     // ---- sidebar ----
 
-    /// A session that rests goes into the "N more..." line: at once when it is done, else after a wait
-    pub(super) fn quiet(&self, s: &SessionInfo) -> bool {
+    /// A thread that rests goes into the "N more..." line: at once when it is done, else after a wait
+    pub(super) fn quiet(&self, s: &ThreadInfo) -> bool {
         Some(s.id) != self.attached
             && matches!(s.status, AgentStatus::Idle | AgentStatus::Exited)
             && (s.done.is_some() || now().saturating_sub(s.last_activity) > self.config.ui.collapse_idle_after)
     }
 
-    /// Text for the footer when the sidebar row of a session is selected: why roboport would not archive it, or the recap of the agent
+    /// Text for the footer when the sidebar row of a thread is selected: why roboport would not archive it, or the recap of the agent
     pub fn selected_note(&self) -> Option<String> {
         if self.focus != Focus::Sidebar {
             return None;
         }
-        let Some(Item::Session(id)) = self.items().get(self.selected).cloned() else { return None };
-        let s = self.sessions.get(&id)?;
+        let Some(Item::Thread(id)) = self.items().get(self.selected).cloned() else { return None };
+        let s = self.threads.get(&id)?;
         if let Some(why) = &s.archive_hold {
             return Some(format!("not archived: {why}"));
         }
         s.done_recap.as_ref().filter(|_| s.done.is_some()).map(|r| format!("done: {r}"))
     }
 
-    /// Marks the session as done, or removes the mark of the user or of roboport.
+    /// Marks the thread as done, or removes the mark of the user or of roboport.
     /// A mark of the agent is only a hint, so the key confirms it
-    pub(super) fn toggle_done(&mut self, id: SessionId) {
-        let Some(s) = self.sessions.get(&id) else { return };
+    pub(super) fn toggle_done(&mut self, id: ThreadId) {
+        let Some(s) = self.threads.get(&id) else { return };
         let remove = matches!(s.done, Some(DoneBy::User | DoneBy::Fetch));
-        self.send(ClientMsg::MarkDone { session: id, done: !remove, hint: false, recap: None });
+        self.send(ClientMsg::MarkDone { thread: id, done: !remove, hint: false, recap: None });
         self.say(if remove { "done mark removed" } else { "marked done" });
     }
 
     /// Title and text of the notification for a new recap of an agent; None when there is nothing new
-    pub fn done_notice(&self, id: SessionId, old: Option<&SessionInfo>) -> Option<(String, String)> {
-        let s = self.sessions.get(&id)?;
+    pub fn done_notice(&self, id: ThreadId, old: Option<&ThreadInfo>) -> Option<(String, String)> {
+        let s = self.threads.get(&id)?;
         let new = s.done_recap.as_deref().filter(|_| s.done == Some(DoneBy::Agent))?;
         if old.and_then(|o| o.done_recap.as_deref()) == Some(new) {
             return None;
@@ -44,7 +44,7 @@ impl App {
         Some((format!("roboport: {}", s.name), new.to_owned()))
     }
 
-    pub(super) fn notify_done(&mut self, id: SessionId, old: Option<&SessionInfo>) {
+    pub(super) fn notify_done(&mut self, id: ThreadId, old: Option<&ThreadInfo>) {
         if !self.config.ui.notifications {
             return;
         }
@@ -63,38 +63,38 @@ impl App {
         self.tree_items().into_iter().map(|(it, _)| it).collect()
     }
 
-    /// Helper sessions of a session, by id; a helper whose parent is gone has no parent here
-    pub(super) fn children(&self) -> BTreeMap<SessionId, Vec<SessionId>> {
-        let mut map: BTreeMap<SessionId, Vec<SessionId>> = BTreeMap::new();
-        for s in self.sessions.values() {
-            if let Some(p) = s.parent.filter(|p| self.sessions.contains_key(p)) {
+    /// Helper threads of a thread, by id; a helper whose parent is gone has no parent here
+    pub(super) fn children(&self) -> BTreeMap<ThreadId, Vec<ThreadId>> {
+        let mut map: BTreeMap<ThreadId, Vec<ThreadId>> = BTreeMap::new();
+        for s in self.threads.values() {
+            if let Some(p) = s.parent.filter(|p| self.threads.contains_key(p)) {
                 map.entry(p).or_default().push(s.id);
             }
         }
         map
     }
 
-    pub(super) fn is_root(&self, s: &SessionInfo) -> bool {
-        s.parent.is_none_or(|p| !self.sessions.contains_key(&p))
+    pub(super) fn is_root(&self, s: &ThreadInfo) -> bool {
+        s.parent.is_none_or(|p| !self.threads.contains_key(&p))
     }
 
-    /// Number of helper sessions under a session, at all depths
-    pub fn descendants(&self, id: SessionId) -> usize {
-        roboport_proto::with_helpers(id, self.sessions.values().map(|s| (s.id, s.parent))).len() - 1
+    /// Number of helper threads under a thread, at all depths
+    pub fn descendants(&self, id: ThreadId) -> usize {
+        roboport_proto::with_helpers(id, self.threads.values().map(|s| (s.id, s.parent))).len() - 1
     }
 
-    /// Sidebar rows with the tree lines in front of each session
+    /// Sidebar rows with the tree lines in front of each thread
     pub fn tree_items(&self) -> Vec<(Item, String)> {
         let kids = self.children();
-        let mut groups: BTreeMap<String, Vec<&SessionInfo>> = BTreeMap::new();
-        for s in self.sessions.values().filter(|s| self.is_root(s)) {
+        let mut groups: BTreeMap<String, Vec<&ThreadInfo>> = BTreeMap::new();
+        for s in self.threads.values().filter(|s| self.is_root(s)) {
             groups.entry(s.project.clone().unwrap_or_else(|| "~".into())).or_default().push(s);
         }
         let mut out = Vec::new();
         for (project, list) in groups {
             out.push((Item::Project(project.clone()), String::new()));
             let expanded = self.expanded.contains(&project);
-            // A tree is quiet only if every session in the tree is quiet
+            // A tree is quiet only if every thread in the tree is quiet
             let (shown, hidden): (Vec<_>, Vec<_>) =
                 list.into_iter().partition(|s| expanded || !self.tree_quiet(s.id, &kids));
             let n = shown.len();
@@ -112,12 +112,12 @@ impl App {
     pub(super) fn push_tree(
         &self,
         out: &mut Vec<(Item, String)>,
-        id: SessionId,
+        id: ThreadId,
         lead: &str,
         last: bool,
-        kids: &BTreeMap<SessionId, Vec<SessionId>>,
+        kids: &BTreeMap<ThreadId, Vec<ThreadId>>,
     ) {
-        out.push((Item::Session(id), format!("{lead}{}", if last { "└ " } else { "├ " })));
+        out.push((Item::Thread(id), format!("{lead}{}", if last { "└ " } else { "├ " })));
         if self.folded.contains(&id) {
             return;
         }
@@ -128,18 +128,18 @@ impl App {
         }
     }
 
-    pub(super) fn tree_quiet(&self, id: SessionId, kids: &BTreeMap<SessionId, Vec<SessionId>>) -> bool {
-        self.sessions.get(&id).is_some_and(|s| self.quiet(s))
+    pub(super) fn tree_quiet(&self, id: ThreadId, kids: &BTreeMap<ThreadId, Vec<ThreadId>>) -> bool {
+        self.threads.get(&id).is_some_and(|s| self.quiet(s))
             && kids.get(&id).into_iter().flatten().all(|&c| self.tree_quiet(c, kids))
     }
 
-    /// Sessions in sidebar order, including collapsed and folded ones
-    pub(super) fn ordered_sessions(&self) -> Vec<SessionId> {
+    /// Threads in sidebar order, including collapsed and folded ones
+    pub(super) fn ordered_threads(&self) -> Vec<ThreadId> {
         let kids = self.children();
-        let mut roots: Vec<&SessionInfo> = self.sessions.values().filter(|s| self.is_root(s)).collect();
+        let mut roots: Vec<&ThreadInfo> = self.threads.values().filter(|s| self.is_root(s)).collect();
         roots.sort_by(|a, b| a.project.cmp(&b.project).then(a.id.cmp(&b.id)));
         let mut out = Vec::new();
-        let mut stack: Vec<SessionId> = roots.iter().rev().map(|s| s.id).collect();
+        let mut stack: Vec<ThreadId> = roots.iter().rev().map(|s| s.id).collect();
         while let Some(id) = stack.pop() {
             out.push(id);
             stack.extend(kids.get(&id).into_iter().flatten().rev());
@@ -148,7 +148,7 @@ impl App {
     }
 
     pub(super) fn toggle_fold(&mut self) {
-        if let Some(Item::Session(id)) = self.items().get(self.selected).cloned()
+        if let Some(Item::Thread(id)) = self.items().get(self.selected).cloned()
             && self.descendants(id) > 0
             && !self.folded.remove(&id)
         {
@@ -156,8 +156,8 @@ impl App {
         }
     }
 
-    pub(super) fn cycle_session(&mut self, delta: isize) {
-        let order = self.ordered_sessions();
+    pub(super) fn cycle_thread(&mut self, delta: isize) {
+        let order = self.ordered_threads();
         if order.is_empty() {
             return;
         }
@@ -180,7 +180,7 @@ impl App {
 
     pub(super) fn activate_item(&mut self, idx: usize) {
         match self.items().get(idx).cloned() {
-            Some(Item::Session(id)) => {
+            Some(Item::Thread(id)) => {
                 self.selected = idx;
                 self.attach(id);
                 self.focus = Focus::Panes;

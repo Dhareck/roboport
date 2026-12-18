@@ -4,7 +4,7 @@ use std::path::Path;
 
 use roboport_core::config::{Config, ProjectFolder};
 use roboport_proto::text::{DiffLine, clean_text, diff_line_kind};
-use roboport_proto::{CommandSpec, Isolation, Review, SavedInfo, SessionId, SessionInfo};
+use roboport_proto::{CommandSpec, Isolation, Review, SavedInfo, ThreadId, ThreadInfo};
 
 use crate::textbuf::TextBuf;
 
@@ -59,7 +59,7 @@ impl Composer {
         }
     }
 
-    /// The project settings that apply to a DevVM session in the Dir folder: (name, summary)
+    /// The project settings that apply to a DevVM thread in the Dir folder: (name, summary)
     pub fn project_settings(&self) -> Option<(String, String)> {
         if self.isolation != Isolation::DevVm {
             return None;
@@ -160,7 +160,7 @@ impl Picker {
     }
 }
 
-pub fn label(s: &SessionInfo) -> String {
+pub fn label(s: &ThreadInfo) -> String {
     match &s.project {
         Some(p) => format!("{p} / {}", s.name),
         None => s.name.clone(),
@@ -191,9 +191,9 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i64> {
     Some(score - text.len() as i64 / 10)
 }
 
-pub fn filter<'a>(sessions: impl Iterator<Item = &'a SessionInfo>, query: &str) -> Vec<&'a SessionInfo> {
-    let mut v: Vec<(i64, &SessionInfo)> =
-        sessions.filter_map(|s| fuzzy(query, &format!("{} {}", label(s), s.title)).map(|sc| (sc, s))).collect();
+pub fn filter<'a>(threads: impl Iterator<Item = &'a ThreadInfo>, query: &str) -> Vec<&'a ThreadInfo> {
+    let mut v: Vec<(i64, &ThreadInfo)> =
+        threads.filter_map(|s| fuzzy(query, &format!("{} {}", label(s), s.title)).map(|sc| (sc, s))).collect();
     v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.last_activity.cmp(&a.1.last_activity)));
     v.into_iter().map(|(_, s)| s).collect()
 }
@@ -201,19 +201,19 @@ pub fn filter<'a>(sessions: impl Iterator<Item = &'a SessionInfo>, query: &str) 
 pub enum Overlay {
     Composer(Box<Composer>),
     Picker(Picker),
-    Rename(SessionId, TextBuf),
-    ConfirmKill(SessionId),
-    /// Sessions that the last runner saved before it stopped
+    Rename(ThreadId, TextBuf),
+    ConfirmKill(ThreadId),
+    /// Threads that the last runner saved before it stopped
     Saved(Vec<SavedInfo>),
     Help,
-    /// Actions for one session, opened with a right click at the given cell
+    /// Actions for one thread, opened with a right click at the given cell
     Menu(Menu),
     /// Diff of a DevVM branch, with the choice to fetch
     Review(Box<ReviewView>),
 }
 
 pub struct ReviewView {
-    pub session: SessionId,
+    pub thread: ThreadId,
     pub review: Review,
     /// Text lines; the kind gives the color, None is a plain line
     pub lines: Vec<(String, Option<DiffLine>)>,
@@ -221,7 +221,7 @@ pub struct ReviewView {
 }
 
 impl ReviewView {
-    pub fn new(session: SessionId, review: Review) -> Self {
+    pub fn new(thread: ThreadId, review: Review) -> Self {
         // The runner cleaned the text; clean again, and draw tabs as spaces
         let tidy = |t: &str| clean_text(t.as_bytes()).text.replace('\t', "    ");
         let mut lines: Vec<(String, Option<DiffLine>)> = Vec::new();
@@ -240,7 +240,7 @@ impl ReviewView {
         if lines.is_empty() {
             lines.push(("no commits on the branch yet".into(), None));
         }
-        Self { session, review, lines, scroll: 0 }
+        Self { thread, review, lines, scroll: 0 }
     }
 
     /// Moves the view; stays inside the text
@@ -271,7 +271,7 @@ impl ReviewView {
 }
 
 pub struct Menu {
-    pub id: SessionId,
+    pub id: ThreadId,
     pub at: (u16, u16),
     pub selected: usize,
     /// Label and shortcut key of each entry

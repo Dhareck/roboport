@@ -1,4 +1,4 @@
-//! Sessions, tabs and panes. Lock order: `Runner::state` before `Pane::inner`
+//! Threads, tabs and panes. Lock order: `Runner::state` before `Pane::inner`
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -26,27 +26,27 @@ use crate::agent::{self, Bucket, ChildPlan};
 use crate::archive::{self, Facts, Step};
 use crate::done::{self, DoneMark, Marked};
 use crate::review::{self, BranchState, ReviewState};
-use crate::saved::{self, Saved, SavedSession};
+use crate::saved::{self, Saved, SavedThread};
 
 mod agent_api;
 mod archive_ops;
 mod panes;
 mod render;
-mod session;
+mod thread;
 mod vms;
 
 #[derive(Debug, Clone)]
 pub enum RunnerEvent {
-    Session(SessionId),
-    Removed(SessionId),
+    Thread(ThreadId),
+    Removed(ThreadId),
     Notify {
-        session: SessionId,
+        thread: ThreadId,
         pane: PaneId,
         title: String,
         body: String,
     },
     Clipboard {
-        session: SessionId,
+        thread: ThreadId,
         text: String,
     },
     /// A DevVM asks for more access
@@ -57,7 +57,7 @@ pub enum RunnerEvent {
 /// Where the program of a pane runs
 pub enum Backend {
     Local(Pty),
-    /// Program in the session VM; its proc id is the pane id
+    /// Program in the thread VM; its proc id is the pane id
     Vm(Arc<VmHandle>),
 }
 
@@ -121,7 +121,7 @@ impl PaneInner {
 
 pub struct Pane {
     pub id: PaneId,
-    pub session: SessionId,
+    pub thread: ThreadId,
     pub inner: Mutex<PaneInner>,
     pub last_activity: AtomicU64,
 }
@@ -140,8 +140,8 @@ struct Tab {
     zoomed: Option<PaneId>,
 }
 
-struct Session {
-    id: SessionId,
+struct Thread {
+    id: ThreadId,
     name: String,
     /// The user gave the name, so the agent title does not replace it
     named: bool,
@@ -157,22 +157,22 @@ struct Session {
     /// Pane area of the size owner
     viewport: Size,
     vm: Option<Arc<VmHandle>>,
-    /// What the VM can reach and use; DevVM sessions only
+    /// What the VM can reach and use; DevVM threads only
     access: Option<Access>,
-    /// The session that started this one with the agent API
-    parent: Option<SessionId>,
-    /// 0 for sessions of the user, parent depth + 1 for agent sessions
+    /// The thread that started this one with the agent API
+    parent: Option<ThreadId>,
+    /// 0 for threads of the user, parent depth + 1 for agent threads
     depth: u8,
     /// Rate limit of agent requests
     bucket: Bucket,
     /// A shell or a harness, which a later runner can start again
     restartable: bool,
-    /// Branch of a DevVM session in the host repo
+    /// Branch of a DevVM thread in the host repo
     branch: Option<String>,
     review: ReviewState,
-    /// The session is finished; see `done.rs`
+    /// The thread is finished; see `done.rs`
     done: Option<DoneMark>,
-    /// An archive job runs for this session
+    /// An archive job runs for this thread
     archiving: bool,
     /// No new archive job before this time
     archive_next: Option<Instant>,
@@ -187,16 +187,16 @@ struct Approval {
     vm: Arc<VmHandle>,
 }
 
-/// Where an agent session comes from
+/// Where an agent thread comes from
 struct ChildCtx {
     access: Access,
-    parent: SessionId,
+    parent: ThreadId,
     depth: u8,
 }
 
 #[derive(Default)]
 struct State {
-    sessions: BTreeMap<SessionId, Session>,
+    threads: BTreeMap<ThreadId, Thread>,
     panes: HashMap<PaneId, Arc<Pane>>,
     approvals: BTreeMap<u64, Approval>,
     next_id: u64,
@@ -208,8 +208,8 @@ impl State {
         self.next_id
     }
 
-    fn find_pane(&self, pane: PaneId) -> Option<(SessionId, usize)> {
-        self.sessions
+    fn find_pane(&self, pane: PaneId) -> Option<(ThreadId, usize)> {
+        self.threads
             .values()
             .find_map(|s| s.tabs.iter().position(|t| layout::panes(&t.layout).contains(&pane)).map(|i| (s.id, i)))
     }
@@ -228,7 +228,7 @@ pub struct Seen {
 
 pub struct View {
     pub conn: u64,
-    pub session: SessionId,
+    pub thread: ThreadId,
     pub viewport: Size,
     pub seen: HashMap<PaneId, Seen>,
 }
@@ -241,14 +241,14 @@ pub struct Runner {
     shutdown: watch::Sender<bool>,
     outer: Mutex<OuterColors>,
     next_conn: AtomicU64,
-    /// Connections that subscribed to session updates, which are IDEs that send notifications
+    /// Connections that subscribed to thread updates, which are IDEs that send notifications
     ides: AtomicU64,
     /// Marks the VM containers of this runner
     vm_label: String,
-    /// The saved session list and the offer of the last runner
+    /// The saved thread list and the offer of the last runner
     saved: Saved,
-    /// Which session each connection shows. Lock order: after `state`
-    viewers: Mutex<HashMap<u64, SessionId>>,
+    /// Which thread each connection shows. Lock order: after `state`
+    viewers: Mutex<HashMap<u64, ThreadId>>,
 }
 
 /// argv, extra env, is a shell
@@ -267,7 +267,7 @@ fn resume_id_args(template: &[String], id: &str) -> Result<Vec<String>> {
     if template.is_empty() {
         bail!("this harness cannot resume one conversation");
     }
-    if !roboport_term::valid_session_id(id) {
+    if !roboport_term::valid_conversation_id(id) {
         bail!("not a conversation id");
     }
     Ok(template.iter().map(|a| a.replace("{id}", id)).collect())
@@ -302,7 +302,7 @@ impl Runner {
         Self::build(config, None)
     }
 
-    /// A runner that saves its session list in `dir` and offers the list of the last runner
+    /// A runner that saves its thread list in `dir` and offers the list of the last runner
     pub fn with_store(config: Config, dir: PathBuf) -> Arc<Self> {
         Self::build(config, Some(dir))
     }
@@ -351,14 +351,14 @@ impl Runner {
         }
     }
 
-    /// With no IDE open, the runner tells the user that a session waits
-    fn notify_waiting(&self, session: SessionId, status: AgentStatus, text: Option<String>) {
+    /// With no IDE open, the runner tells the user that a thread waits
+    fn notify_waiting(&self, thread: ThreadId, status: AgentStatus, text: Option<String>) {
         if !self.config.ui.notifications || self.ides.load(Ordering::Relaxed) > 0 {
             return;
         }
         let name = {
             let st = self.state();
-            match st.sessions.get(&session) {
+            match st.threads.get(&thread) {
                 Some(s) => self.info(&st, s).name,
                 None => return,
             }
@@ -385,9 +385,9 @@ impl Runner {
         self.generation.send_modify(|g| *g += 1);
     }
 
-    fn session_panes(&self, sid: SessionId) -> Vec<Arc<Pane>> {
+    fn thread_panes(&self, sid: ThreadId) -> Vec<Arc<Pane>> {
         let st = self.state();
-        let Some(s) = st.sessions.get(&sid) else { return Vec::new() };
+        let Some(s) = st.threads.get(&sid) else { return Vec::new() };
         s.tabs.iter().flat_map(|t| layout::panes(&t.layout)).filter_map(|id| st.panes.get(&id).cloned()).collect()
     }
 
@@ -395,14 +395,14 @@ impl Runner {
         self.state().panes.get(&id).cloned()
     }
 
-    /// A pane of this session only: a VM must not name the pane of another session
-    fn session_pane(&self, sid: SessionId, id: PaneId) -> Option<Arc<Pane>> {
-        self.pane(id).filter(|p| p.session == sid)
+    /// A pane of this thread only: a VM must not name the pane of another thread
+    fn thread_pane(&self, sid: ThreadId, id: PaneId) -> Option<Arc<Pane>> {
+        self.pane(id).filter(|p| p.thread == sid)
     }
 
     // ---- queries ----
 
-    fn info(&self, st: &State, s: &Session) -> SessionInfo {
+    fn info(&self, st: &State, s: &Thread) -> ThreadInfo {
         let mut status = AgentStatus::Idle;
         let mut any = false;
         let mut last_activity = s.created_at;
@@ -434,13 +434,13 @@ impl Runner {
             .and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane))
             .map(|p| p.title.clone())
             .unwrap_or_default();
-        // A session without a user name takes the title of the first tab
+        // A thread without a user name takes the title of the first tab
         let first = tabs.first().and_then(|t| t.panes.iter().find(|p| p.id == t.active_pane));
         let name = match first.and_then(|p| roboport_proto::title_topic(&p.title)) {
             Some(topic) if !s.named => topic.to_owned(),
             _ => s.name.clone(),
         };
-        SessionInfo {
+        ThreadInfo {
             id: s.id,
             name,
             project: s.project.clone(),
@@ -468,28 +468,28 @@ impl Runner {
         }
     }
 
-    pub fn session_info(&self, profile: Profile, id: SessionId) -> Option<SessionInfo> {
+    pub fn thread_info(&self, profile: Profile, id: ThreadId) -> Option<ThreadInfo> {
         let st = self.state();
-        let s = st.sessions.get(&id)?;
+        let s = st.threads.get(&id)?;
         policy::may_access(profile, s.isolation).then(|| self.info(&st, s))
     }
 
-    pub fn list(&self, profile: Profile) -> Vec<SessionInfo> {
+    pub fn list(&self, profile: Profile) -> Vec<ThreadInfo> {
         let st = self.state();
-        st.sessions.values().filter(|s| policy::may_access(profile, s.isolation)).map(|s| self.info(&st, s)).collect()
+        st.threads.values().filter(|s| policy::may_access(profile, s.isolation)).map(|s| self.info(&st, s)).collect()
     }
 
-    fn check_session(&self, st: &State, profile: Profile, id: SessionId) -> Result<()> {
-        match st.sessions.get(&id) {
+    fn check_thread(&self, st: &State, profile: Profile, id: ThreadId) -> Result<()> {
+        match st.threads.get(&id) {
             Some(s) if policy::may_access(profile, s.isolation) => Ok(()),
-            _ => bail!("no such session"),
+            _ => bail!("no such thread"),
         }
     }
 
     fn pane_checked(&self, profile: Profile, pane: PaneId) -> Result<Arc<Pane>> {
         let st = self.state();
         let p = st.panes.get(&pane).context("no such pane")?.clone();
-        self.check_session(&st, profile, p.session)?;
+        self.check_thread(&st, profile, p.thread)?;
         Ok(p)
     }
 
@@ -503,7 +503,7 @@ impl Runner {
 
     pub fn shutdown(&self) {
         self.saved.freeze(|| self.snapshot());
-        let vms: Vec<Arc<VmHandle>> = self.state().sessions.values_mut().filter_map(|s| s.vm.take()).collect();
+        let vms: Vec<Arc<VmHandle>> = self.state().threads.values_mut().filter_map(|s| s.vm.take()).collect();
         let ids: Vec<PaneId> = self.state().panes.keys().copied().collect();
         for id in ids {
             self.remove_pane(id);

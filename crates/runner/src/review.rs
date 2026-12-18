@@ -61,7 +61,7 @@ pub fn needs_refresh(
     }
 }
 
-/// What the VM says about the work of the session branch, from a fresh query
+/// What the VM says about the work of the thread branch, from a fresh query
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BranchState {
     /// Commits that the host repo does not have
@@ -71,13 +71,13 @@ pub struct BranchState {
 }
 
 impl BranchState {
-    /// Nothing is lost if the session ends now
+    /// Nothing is lost if the thread ends now
     pub fn clean(self) -> bool {
         self.unfetched == 0 && self.dirty == 0
     }
 }
 
-/// A fetch that took everything marks the session as done, but only when the agent does not work.
+/// A fetch that took everything marks the thread as done, but only when the agent does not work.
 /// `branch` is None when the query failed: unknown is never clean
 pub fn fetch_marks_done(branch: Option<BranchState>, status: roboport_proto::AgentStatus) -> bool {
     branch.is_some_and(BranchState::clean) && status == roboport_proto::AgentStatus::Idle

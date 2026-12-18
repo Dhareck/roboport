@@ -22,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Start a new session and attach to it
+    /// Start a new thread and attach to it
     New {
         /// First prompt for the agent
         prompt: Vec<String>,
@@ -40,29 +40,29 @@ enum Cmd {
         /// Working directory (default: current directory)
         #[arg(short = 'C', long)]
         cwd: Option<PathBuf>,
-        /// Do not attach, print the session id
+        /// Do not attach, print the thread id
         #[arg(short, long)]
         detach: bool,
         /// Run in a DevVM (microVM) instead of directly on this machine
         #[arg(long)]
         vm: bool,
     },
-    /// Attach to a session (default: the most recently active one)
+    /// Attach to a thread (default: the most recently active one)
     #[command(alias = "a")]
     Attach {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: Option<String>,
     },
-    /// List sessions
+    /// List threads
     #[command(alias = "list")]
     Ls,
-    /// List the sessions that the last runner saved before it stopped
+    /// List the threads that the last runner saved before it stopped
     Saved,
-    /// Start the saved sessions again; DevVM sessions cannot start again
+    /// Start the saved threads again; DevVM threads cannot start again
     Restore,
-    /// Mark a session as done, so it goes into the "N more..." line (without a target: this session)
+    /// Mark a thread as done, so it goes into the "N more..." line (without a target: this thread)
     Done {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: Option<String>,
         /// Remove the done mark
         #[arg(long)]
@@ -71,32 +71,32 @@ enum Cmd {
         #[arg(long)]
         recap: Option<String>,
     },
-    /// Kill a session and its processes
+    /// Kill a thread and its processes
     Kill {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: String,
-        /// Also kill the sessions that this session started, and theirs
+        /// Also kill the threads that this thread started, and theirs
         #[arg(long)]
         with_helpers: bool,
     },
-    /// Print the screen of a session's active pane
+    /// Print the screen of a thread's active pane
     Capture {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: Option<String>,
     },
-    /// Copy the branch of a DevVM session into your repo (roboport/<name>-<id>)
+    /// Copy the branch of a DevVM thread into your repo (roboport/<name>-<id>)
     Fetch {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: String,
     },
-    /// Show the diff stat and the diff of a DevVM session branch, read from the VM
+    /// Show the diff stat and the diff of a DevVM thread branch, read from the VM
     Diff {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: String,
     },
-    /// Type text and keys into a session's active pane
+    /// Type text and keys into a thread's active pane
     Send {
-        #[arg(add = ArgValueCompleter::new(complete::session_candidates))]
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
         target: String,
         /// Text to type
         text: Option<String>,
@@ -104,7 +104,7 @@ enum Cmd {
         #[arg(short, long = "key")]
         keys: Vec<String>,
     },
-    /// Sessions that roboport stopped after they were done
+    /// Threads that roboport stopped after they were done
     Archive {
         #[command(subcommand)]
         cmd: ArchiveCmd,
@@ -132,12 +132,12 @@ enum Cmd {
 enum ArchiveCmd {
     /// List the archive records
     Ls,
-    /// Show one record with the last screen of the session
+    /// Show one record with the last screen of the thread
     Show {
         #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
         id: u64,
     },
-    /// Start an archived session again; a Claude session continues its conversation
+    /// Start an archived thread again; a Claude thread continues its conversation
     Restore {
         #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
         id: u64,
@@ -204,7 +204,7 @@ enum DevvmCmd {
 enum RunnerCmd {
     /// Run the runner in the foreground
     Start,
-    /// Stop the runner and all its sessions
+    /// Stop the runner and all its threads
     Stop,
     /// Show whether the runner is running
     Status,
@@ -303,30 +303,30 @@ async fn saved_request(c: &mut Connection, msg: &ClientMsg) -> Result<(Vec<Saved
     }
 }
 
-async fn list(c: &mut Connection) -> Result<Vec<SessionInfo>> {
-    c.request(&ClientMsg::ListSessions, |m| match m {
-        ServerMsg::Sessions(s) => Some(s),
+async fn list(c: &mut Connection) -> Result<Vec<ThreadInfo>> {
+    c.request(&ClientMsg::ListThreads, |m| match m {
+        ServerMsg::Threads(s) => Some(s),
         _ => None,
     })
     .await
 }
 
-fn resolve(sessions: &[SessionInfo], target: &str) -> Result<SessionId> {
+fn resolve(threads: &[ThreadInfo], target: &str) -> Result<ThreadId> {
     if let Ok(id) = target.parse::<u64>()
-        && sessions.iter().any(|s| s.id == id)
+        && threads.iter().any(|s| s.id == id)
     {
         return Ok(id);
     }
     let t = target.to_lowercase();
-    if let Some(s) = sessions.iter().find(|s| s.name.to_lowercase() == t) {
+    if let Some(s) = threads.iter().find(|s| s.name.to_lowercase() == t) {
         return Ok(s.id);
     }
-    let matches: Vec<&SessionInfo> = sessions.iter().filter(|s| s.name.to_lowercase().starts_with(&t)).collect();
+    let matches: Vec<&ThreadInfo> = threads.iter().filter(|s| s.name.to_lowercase().starts_with(&t)).collect();
     match matches.as_slice() {
         [one] => Ok(one.id),
-        [] => bail!("no session matches '{target}'"),
+        [] => bail!("no thread matches '{target}'"),
         many => bail!(
-            "'{target}' matches {} sessions: {}",
+            "'{target}' matches {} threads: {}",
             many.len(),
             many.iter().map(|s| format!("{} ({})", s.name, s.id)).collect::<Vec<_>>().join(", ")
         ),
@@ -344,7 +344,7 @@ fn age(secs: u64) -> String {
     }
 }
 
-fn status_word(s: &SessionInfo) -> &'static str {
+fn status_word(s: &ThreadInfo) -> &'static str {
     if s.done.is_some() && s.status == AgentStatus::Idle {
         return "done";
     }
@@ -359,38 +359,38 @@ fn status_word(s: &SessionInfo) -> &'static str {
     }
 }
 
-fn own_session() -> Option<SessionId> {
-    std::env::var("ROBOPORT_SESSION").ok()?.parse().ok()
+fn own_thread() -> Option<ThreadId> {
+    std::env::var("ROBOPORT_THREAD").ok()?.parse().ok()
 }
 
-/// The request for `roboport done`. With a target, the user marks the session. With no target, an agent
-/// in a session marks its own session, which is only a hint
+/// The request for `roboport done`. With a target, the user marks the thread. With no target, an agent
+/// in a thread marks its own thread, which is only a hint
 fn done_message(
-    sessions: &[SessionInfo],
+    threads: &[ThreadInfo],
     target: Option<&str>,
-    own: Option<SessionId>,
+    own: Option<ThreadId>,
     undo: bool,
     recap: Option<String>,
 ) -> Result<ClientMsg> {
-    let (session, hint) = match target {
-        Some(t) => (resolve(sessions, t)?, false),
-        None => (own.context("give a session, or run this inside a roboport session")?, true),
+    let (thread, hint) = match target {
+        Some(t) => (resolve(threads, t)?, false),
+        None => (own.context("give a thread, or run this inside a roboport thread")?, true),
     };
-    Ok(ClientMsg::MarkDone { session, done: !undo, hint, recap })
+    Ok(ClientMsg::MarkDone { thread, done: !undo, hint, recap })
 }
 
-async fn attach(c: Connection, config: Config, id: SessionId) -> Result<()> {
+async fn attach(c: Connection, config: Config, id: ThreadId) -> Result<()> {
     if !std::io::stdout().is_terminal() {
         bail!("attach needs a terminal");
     }
-    if own_session() == Some(id) {
-        bail!("this shell runs inside session {id}, it cannot attach to itself");
+    if own_thread() == Some(id) {
+        bail!("this shell runs inside thread {id}, it cannot attach to itself");
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let outcome = roboport_tui::run(c, Options { config, cwd, attach: Some(id), open_composer: false }).await?;
     match outcome {
-        Outcome::Detached => eprintln!("[detached from session {id}]"),
-        Outcome::SessionEnded => eprintln!("[session {id} ended]"),
+        Outcome::Detached => eprintln!("[detached from thread {id}]"),
+        Outcome::ThreadEnded => eprintln!("[thread {id} ended]"),
         Outcome::Quit => {}
     }
     Ok(())
@@ -422,9 +422,9 @@ async fn run(cli: Cli) -> Result<()> {
             };
             let mut c = connect().await?;
             let isolation = if vm { Isolation::DevVm } else { Isolation::Naked };
-            let req = CreateSession { name, cwd, command, isolation, size: roboport_tui::term_size() };
+            let req = CreateThread { name, cwd, command, isolation, size: roboport_tui::term_size() };
             let id = c
-                .request(&ClientMsg::CreateSession(req), |m| match m {
+                .request(&ClientMsg::CreateThread(req), |m| match m {
                     ServerMsg::Created(id) => Some(id),
                     _ => None,
                 })
@@ -437,15 +437,15 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Attach { target }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
+            let threads = list(&mut c).await?;
             let id = match target {
-                Some(t) => resolve(&sessions, &t)?,
+                Some(t) => resolve(&threads, &t)?,
                 None => {
-                    sessions
+                    threads
                         .iter()
-                        .filter(|s| Some(s.id) != own_session())
+                        .filter(|s| Some(s.id) != own_thread())
                         .max_by_key(|s| s.last_activity)
-                        .context("no sessions")?
+                        .context("no threads")?
                         .id
                 }
             };
@@ -458,20 +458,20 @@ async fn run(cli: Cli) -> Result<()> {
             };
             let (rd, wr) = stream.into_split();
             let mut c = Connection::from_stream(rd, wr, "cli").await?;
-            let mut sessions = list(&mut c).await?;
-            sessions.sort_by_key(|s| s.id);
-            if sessions.is_empty() {
-                println!("no sessions");
+            let mut threads = list(&mut c).await?;
+            threads.sort_by_key(|s| s.id);
+            if threads.is_empty() {
+                println!("no threads");
             }
-            let name_w = sessions.iter().map(|s| s.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
-            let proj_w = sessions.iter().map(|s| s.project.as_deref().unwrap_or("-").len()).max().unwrap_or(7).max(7);
-            if !sessions.is_empty() {
+            let name_w = threads.iter().map(|s| s.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
+            let proj_w = threads.iter().map(|s| s.project.as_deref().unwrap_or("-").len()).max().unwrap_or(7).max(7);
+            if !threads.is_empty() {
                 println!(
                     "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  TITLE",
                     "ID", "STATUS", "PROJECT", "NAME", "PARENT", "IDLE"
                 );
             }
-            for s in sessions {
+            for s in threads {
                 let name: String = s.name.chars().take(name_w).collect();
                 println!(
                     "{:>4}  {:<8} {:<proj_w$}  {:<name_w$}  {:>6}  {:>5}  {}",
@@ -489,7 +489,7 @@ async fn run(cli: Cli) -> Result<()> {
             let mut c = connect().await?;
             let (list, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
             if list.is_empty() {
-                println!("no saved sessions");
+                println!("no saved threads");
             }
             for s in &list {
                 println!("{:>4}  {:<24}  {:<24}  {}", s.id, s.name, s.mark(), s.cwd.display());
@@ -500,11 +500,11 @@ async fn run(cli: Cli) -> Result<()> {
             let (before, _) = saved_request(&mut c, &ClientMsg::ListSaved).await?;
             let (after, error) = saved_request(&mut c, &ClientMsg::RestoreSaved { ids: Vec::new() }).await?;
             let restored = before.len().saturating_sub(after.len());
-            println!("restored {restored} {}", if restored == 1 { "session" } else { "sessions" });
+            println!("restored {restored} {}", if restored == 1 { "thread" } else { "threads" });
             for s in after.iter().filter(|s| s.devvm) {
                 match &s.branch {
-                    Some(b) => println!("lost DevVM session '{}': branch {b}", s.name),
-                    None => println!("lost DevVM session '{}'", s.name),
+                    Some(b) => println!("lost DevVM thread '{}': branch {b}", s.name),
+                    None => println!("lost DevVM thread '{}'", s.name),
                 }
             }
             if let Some(e) = error {
@@ -513,11 +513,11 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Done { target, undo, recap }) => {
             let mut c = connect().await?;
-            let sessions = match &target {
+            let threads = match &target {
                 Some(_) => list(&mut c).await?,
                 None => Vec::new(),
             };
-            let msg = done_message(&sessions, target.as_deref(), own_session(), undo, recap)?;
+            let msg = done_message(&threads, target.as_deref(), own_thread(), undo, recap)?;
             c.send(&msg).await?;
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
             println!("{}", if undo { "done mark removed" } else { "marked done" });
@@ -541,7 +541,7 @@ async fn run(cli: Cli) -> Result<()> {
                             _ => None,
                         })
                         .await?;
-                    println!("restored record {id} as session {sid}");
+                    println!("restored record {id} as thread {sid}");
                 }
                 ArchiveCmd::Rm { id } => {
                     c.request(&ClientMsg::RemoveArchive(id), pick).await?;
@@ -551,25 +551,25 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Kill { target, with_helpers }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
-            let id = resolve(&sessions, &target)?;
+            let threads = list(&mut c).await?;
+            let id = resolve(&threads, &target)?;
             // The same walk as in the runner, on the list that the runner sent
             let ids = if with_helpers {
-                roboport_proto::with_helpers(id, sessions.iter().map(|s| (s.id, s.parent)))
+                roboport_proto::with_helpers(id, threads.iter().map(|s| (s.id, s.parent)))
             } else {
                 vec![id]
             };
-            c.send(&ClientMsg::KillSession { id, with_helpers }).await?;
+            c.send(&ClientMsg::KillThread { id, with_helpers }).await?;
             c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::Pong).then_some(())).await?;
             match ids.len() {
-                1 => println!("killed session {id}"),
-                n => println!("killed session {id} and {} helper sessions ({n} in all)", n - 1),
+                1 => println!("killed thread {id}"),
+                n => println!("killed thread {id} and {} helper threads ({n} in all)", n - 1),
             }
         }
         Some(Cmd::Fetch { target }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
-            let id = resolve(&sessions, &target)?;
+            let threads = list(&mut c).await?;
+            let id = resolve(&threads, &target)?;
             let msg = c
                 .request(&ClientMsg::Fetch(id), |m| match m {
                     ServerMsg::Fetched(s) => Some(s),
@@ -580,8 +580,8 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Diff { target }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
-            let id = resolve(&sessions, &target)?;
+            let threads = list(&mut c).await?;
+            let id = resolve(&threads, &target)?;
             let review = c
                 .request(&ClientMsg::Review(id), |m| match m {
                     ServerMsg::Reviewed(r) => Some(r),
@@ -593,10 +593,10 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Capture { target }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
+            let threads = list(&mut c).await?;
             let id = match target {
-                Some(t) => resolve(&sessions, &t)?,
-                None => sessions.iter().max_by_key(|s| s.last_activity).context("no sessions")?.id,
+                Some(t) => resolve(&threads, &t)?,
+                None => threads.iter().max_by_key(|s| s.last_activity).context("no threads")?.id,
             };
             let lines = c
                 .request(&ClientMsg::Capture(id), |m| match m {
@@ -611,10 +611,10 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Some(Cmd::Send { target, text, keys }) => {
             let mut c = connect().await?;
-            let sessions = list(&mut c).await?;
-            let id = resolve(&sessions, &target)?;
-            let s = sessions.iter().find(|s| s.id == id).unwrap();
-            let pane = s.active_tab().context("session has no tab")?.active_pane;
+            let threads = list(&mut c).await?;
+            let id = resolve(&threads, &target)?;
+            let s = threads.iter().find(|s| s.id == id).unwrap();
+            let pane = s.active_tab().context("thread has no tab")?.active_pane;
             let mut events = Vec::new();
             for ch in text.unwrap_or_default().chars() {
                 let code = if ch == '\n' { KeyCode::Enter } else { KeyCode::Char(ch) };
@@ -676,7 +676,7 @@ async fn run(cli: Cli) -> Result<()> {
                     let mut c = Connection::from_stream(rd, wr, "cli").await?;
                     let n = list(&mut c).await?.len();
                     println!(
-                        "runner is running: {} sessions, socket {}",
+                        "runner is running: {} threads, socket {}",
                         n,
                         roboport_core::paths::socket_path().display()
                     );
@@ -731,7 +731,7 @@ fn main() -> Result<()> {
 /// escape characters are removed again here, so a bug in the runner cannot reach the terminal
 fn render_archive(list: &[ArchiveInfo]) -> String {
     if list.is_empty() {
-        return "no archived sessions\n".into();
+        return "no archived threads\n".into();
     }
     let name_w = list.iter().map(|a| a.name.chars().count()).max().unwrap_or(4).clamp(4, 40);
     let mut out = format!("{:>4}  {:<name_w$}  {:<32} {:>5}  FOLDER\n", "ID", "NAME", "MARK", "AGE");
@@ -836,8 +836,8 @@ mod tests {
         assert!(!out.contains("\x1b[2J"));
     }
 
-    fn info(id: u64, name: &str) -> SessionInfo {
-        SessionInfo { id, name: name.into(), ..Default::default() }
+    fn info(id: u64, name: &str) -> ThreadInfo {
+        ThreadInfo { id, name: name.into(), ..Default::default() }
     }
 
     fn record(id: u64, name: &str) -> ArchiveInfo {
@@ -858,7 +858,7 @@ mod tests {
 
     #[test]
     fn archive_list_and_record_render() {
-        assert_eq!(render_archive(&[]), "no archived sessions\n");
+        assert_eq!(render_archive(&[]), "no archived threads\n");
         let out = render_archive(&[record(3, "api")]);
         assert!(out.contains("resumes conversation") && out.contains("/work/api") && out.lines().count() == 2, "{out}");
         let one = render_archive_record(&record(3, "api"));
@@ -869,18 +869,18 @@ mod tests {
     fn done_with_a_target_is_a_user_mark() {
         let list = [info(1, "api"), info(2, "web")];
         let m = done_message(&list, Some("web"), Some(1), false, None).unwrap();
-        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: true, hint: false, recap: None });
+        assert_eq!(m, ClientMsg::MarkDone { thread: 2, done: true, hint: false, recap: None });
         let m = done_message(&list, Some("2"), None, true, None).unwrap();
-        assert_eq!(m, ClientMsg::MarkDone { session: 2, done: false, hint: false, recap: None });
+        assert_eq!(m, ClientMsg::MarkDone { thread: 2, done: false, hint: false, recap: None });
         assert!(done_message(&list, Some("nope"), None, false, None).is_err());
     }
 
     #[test]
-    fn done_with_no_target_is_a_hint_of_the_own_session() {
+    fn done_with_no_target_is_a_hint_of_the_own_thread() {
         let m = done_message(&[], None, Some(7), false, Some("tests pass".into())).unwrap();
-        assert_eq!(m, ClientMsg::MarkDone { session: 7, done: true, hint: true, recap: Some("tests pass".into()) });
+        assert_eq!(m, ClientMsg::MarkDone { thread: 7, done: true, hint: true, recap: Some("tests pass".into()) });
         let e = done_message(&[], None, None, false, None).unwrap_err().to_string();
-        assert!(e.contains("inside a roboport session"), "{e}");
+        assert!(e.contains("inside a roboport thread"), "{e}");
     }
 
     #[test]

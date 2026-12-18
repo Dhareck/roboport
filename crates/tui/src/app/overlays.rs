@@ -18,7 +18,7 @@ impl App {
                 match k.code {
                     CK::Enter => {
                         self.say("fetching the branch from the VM...");
-                        self.send(ClientMsg::Fetch(v.session));
+                        self.send(ClientMsg::Fetch(v.thread));
                         return Effect::None;
                     }
                     CK::Char('q') => return Effect::None,
@@ -58,7 +58,7 @@ impl App {
                         self.focus = Focus::Panes;
                     }
                     'r' => {
-                        let name = self.sessions.get(&id).map(|s| s.name.clone()).unwrap_or_default();
+                        let name = self.threads.get(&id).map(|s| s.name.clone()).unwrap_or_default();
                         self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
                     }
                     'x' => self.overlay = Some(Overlay::ConfirmKill(id)),
@@ -70,9 +70,9 @@ impl App {
                 }
             }
             Overlay::ConfirmKill(id) => match k.code {
-                CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillSession { id, with_helpers: false }),
+                CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillThread { id, with_helpers: false }),
                 CK::Char('a') | CK::Char('A') if self.descendants(id) > 0 => {
-                    self.send(ClientMsg::KillSession { id, with_helpers: true });
+                    self.send(ClientMsg::KillThread { id, with_helpers: true });
                 }
                 _ => {}
             },
@@ -83,17 +83,17 @@ impl App {
             },
             Overlay::Rename(id, mut buf) => {
                 if k.code == CK::Enter {
-                    self.send(ClientMsg::RenameSession { id, name: buf.text.clone() });
+                    self.send(ClientMsg::RenameThread { id, name: buf.text.clone() });
                 } else {
                     buf.key(&k);
                     self.overlay = Some(Overlay::Rename(id, buf));
                 }
             }
             Overlay::Picker(mut p) => {
-                let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                let n = overlay::filter(self.threads.values(), &p.query.text).len();
                 match k.code {
                     CK::Enter => {
-                        let list = overlay::filter(self.sessions.values(), &p.query.text);
+                        let list = overlay::filter(self.threads.values(), &p.query.text);
                         if let Some(s) = list.get(p.selected) {
                             let id = s.id;
                             self.attach(id);
@@ -167,7 +167,7 @@ impl App {
         let dir = c.dir.text.trim();
         let cwd = if dir.is_empty() { None } else { Some(roboport_core::config::expand_home(dir)) };
         let name = c.name.text.trim();
-        self.send(ClientMsg::CreateSession(CreateSession {
+        self.send(ClientMsg::CreateThread(CreateThread {
             name: (!name.is_empty()).then(|| name.to_owned()),
             cwd,
             command: c.command(),
@@ -199,7 +199,7 @@ impl App {
                 let down = m.kind == MouseEventKind::ScrollDown;
                 match &mut self.overlay {
                     Some(Overlay::Picker(p)) => {
-                        let n = overlay::filter(self.sessions.values(), &p.query.text).len();
+                        let n = overlay::filter(self.threads.values(), &p.query.text).len();
                         p.selected =
                             if down { (p.selected + 1).min(n.saturating_sub(1)) } else { p.selected.saturating_sub(1) };
                     }
@@ -217,7 +217,7 @@ impl App {
             }
             (MouseEventKind::Down(CMB::Left), Some(Hit::PickerRow(i))) => {
                 let Some(Overlay::Picker(p)) = &self.overlay else { return };
-                let id = overlay::filter(self.sessions.values(), &p.query.text).get(i).map(|s| s.id);
+                let id = overlay::filter(self.threads.values(), &p.query.text).get(i).map(|s| s.id);
                 if let Some(id) = id {
                     self.overlay = None;
                     self.attach(id);

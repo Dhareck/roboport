@@ -27,7 +27,7 @@ pub struct ProtocolMismatch {
     /// None when the runner is too old to say
     pub runner_protocol: Option<u32>,
     pub runner_version: Option<String>,
-    pub sessions: Option<u32>,
+    pub threads: Option<u32>,
 }
 
 impl ProtocolMismatch {
@@ -37,10 +37,10 @@ impl ProtocolMismatch {
             (Some(p), Some(v)) => format!("protocol {p}, roboport {v}; this roboport uses protocol {PROTOCOL_VERSION}"),
             _ => format!("this roboport uses protocol {PROTOCOL_VERSION}"),
         };
-        let cost = match self.sessions {
-            Some(1) => "Stopping it ends 1 session.".to_owned(),
-            Some(n) => format!("Stopping it ends {n} sessions."),
-            None => "Stopping it ends all its sessions.".to_owned(),
+        let cost = match self.threads {
+            Some(1) => "Stopping it ends 1 thread.".to_owned(),
+            Some(n) => format!("Stopping it ends {n} threads."),
+            None => "Stopping it ends all its threads.".to_owned(),
         };
         format!("The runner is from another roboport version ({versions}).\n{cost}")
     }
@@ -93,15 +93,15 @@ impl Connection {
         let mut reader = ConnReader { rd: Box::new(rd), dec: FrameDecoder::new(), buf: vec![0; 64 * 1024] };
         let mut writer = ConnWriter { wr: Box::new(wr) };
         writer.send(&ClientMsg::Hello { version: PROTOCOL_VERSION, client: client.into() }).await?;
-        let unknown = ProtocolMismatch { runner_protocol: None, runner_version: None, sessions: None };
+        let unknown = ProtocolMismatch { runner_protocol: None, runner_version: None, threads: None };
         // A runner of an older version can answer with bytes that decode as another message or not at all
         let profile = match reader.recv().await {
-            Ok(Some(ServerMsg::Hello { version, runner_version, profile, sessions })) => {
+            Ok(Some(ServerMsg::Hello { version, runner_version, profile, threads })) => {
                 if version != PROTOCOL_VERSION {
                     return Err(ProtocolMismatch {
                         runner_protocol: Some(version),
                         runner_version: Some(runner_version),
-                        sessions: Some(sessions),
+                        threads: Some(threads),
                     }
                     .into());
                 }

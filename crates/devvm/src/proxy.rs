@@ -500,7 +500,7 @@ mod tests {
         sni_ext.extend(n);
         let mut body = vec![3, 3];
         body.extend([0u8; 32]);
-        body.push(0); // session id
+        body.push(0); // thread id
         body.extend([0, 2, 0x13, 0x01]); // one cipher suite
         body.extend([1, 0]); // compression
         for (kind, data) in extra {

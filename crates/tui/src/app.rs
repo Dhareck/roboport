@@ -39,7 +39,7 @@ pub enum Focus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Project(String),
-    Session(SessionId),
+    Thread(ThreadId),
     More { project: String, count: usize },
 }
 
@@ -56,7 +56,7 @@ pub enum Hit {
     },
     /// A button of a popup; it acts like the key (Esc is `\x1b`)
     Key(char),
-    /// A row of the session finder
+    /// A row of the thread finder
     PickerRow(usize),
     /// A field of the composer
     ComposerField(Field),
@@ -109,10 +109,10 @@ pub struct App {
     pub prefix: KeySpec,
     pub cwd: PathBuf,
     pub tx: UnboundedSender<ClientMsg>,
-    pub sessions: BTreeMap<SessionId, SessionInfo>,
-    pub attached: Option<SessionId>,
-    /// Session to attach once it appears (after create)
-    pub pending_attach: Option<SessionId>,
+    pub threads: BTreeMap<ThreadId, ThreadInfo>,
+    pub attached: Option<ThreadId>,
+    /// Thread to attach once it appears (after create)
+    pub pending_attach: Option<ThreadId>,
     pub screens: HashMap<PaneId, PaneScreen>,
     pub viewport: Size,
     pub term_size: Size,
@@ -124,11 +124,11 @@ pub struct App {
     pub focus: Focus,
     pub selected: usize,
     pub expanded: HashSet<String>,
-    /// Parent sessions with their helper sessions folded away
-    pub folded: HashSet<SessionId>,
+    /// Parent threads with their helper threads folded away
+    pub folded: HashSet<ThreadId>,
     pub prefix_pending: bool,
-    /// Session of a review request that waits for its answer
-    pub review_pending: Option<SessionId>,
+    /// Thread of a review request that waits for its answer
+    pub review_pending: Option<ThreadId>,
     pub search: Option<SearchUi>,
     pub overlay: Option<Overlay>,
     pub message: Option<(String, Instant)>,
@@ -141,17 +141,17 @@ pub struct App {
     /// Link runs of the last frame: x, y, width and URL
     pub links: Vec<(u16, u16, u16, String)>,
     pub term_focused: bool,
-    pub notify_body: HashMap<SessionId, String>,
-    /// Sessions whose notification the user clicked
-    pub clicks: UnboundedSender<SessionId>,
-    pub clicked: Option<tokio::sync::mpsc::UnboundedReceiver<SessionId>>,
+    pub notify_body: HashMap<ThreadId, String>,
+    /// Threads whose notification the user clicked
+    pub clicks: UnboundedSender<ThreadId>,
+    pub clicked: Option<tokio::sync::mpsc::UnboundedReceiver<ThreadId>>,
     pub clipboard: Vec<String>,
     pub dirty: bool,
     pub started: Instant,
-    /// The attached session ended (attach mode exits)
+    /// The attached thread ended (attach mode exits)
     pub ended: bool,
-    /// The session this client runs inside, when nested. Attaching to it would loop
-    pub own_session: Option<SessionId>,
+    /// The thread this client runs inside, when nested. Attaching to it would loop
+    pub own_thread: Option<ThreadId>,
     /// Requests for more access from DevVMs, oldest first, with the time they showed
     pub approvals: Vec<(ApprovalInfo, Instant)>,
 }
@@ -184,7 +184,7 @@ impl App {
             prefix,
             cwd,
             tx,
-            sessions: BTreeMap::new(),
+            threads: BTreeMap::new(),
             attached: None,
             pending_attach: None,
             screens: HashMap::new(),
@@ -210,7 +210,7 @@ impl App {
             dirty: true,
             started: Instant::now(),
             ended: false,
-            own_session: std::env::var("ROBOPORT_SESSION").ok().and_then(|v| v.parse().ok()),
+            own_thread: std::env::var("ROBOPORT_THREAD").ok().and_then(|v| v.parse().ok()),
             approvals: Vec::new(),
         })
     }
@@ -224,18 +224,18 @@ impl App {
         self.dirty = true;
     }
 
-    pub fn session(&self) -> Option<&SessionInfo> {
-        self.attached.and_then(|id| self.sessions.get(&id))
+    pub fn thread(&self) -> Option<&ThreadInfo> {
+        self.attached.and_then(|id| self.threads.get(&id))
     }
 
     /// Title for the outer terminal: waiting count and the title of the active pane
     pub fn title(&self) -> String {
-        let waiting = self.sessions.values().filter(|s| s.status.is_waiting()).count();
+        let waiting = self.threads.values().filter(|s| s.status.is_waiting()).count();
         let mut t = String::from("roboport");
         if waiting > 0 {
             t.push_str(&format!(" ({waiting} waiting)"));
         }
-        let pane = self.session().and_then(|s| s.active_tab()).and_then(|tab| {
+        let pane = self.thread().and_then(|s| s.active_tab()).and_then(|tab| {
             tab.panes.iter().find(|p| p.id == tab.active_pane).and_then(|p| roboport_proto::title_topic(&p.title))
         });
         if let Some(topic) = pane {
@@ -249,7 +249,7 @@ impl App {
     }
 
     pub fn active_pane(&self) -> Option<PaneId> {
-        self.session()?.active_tab().map(|t| t.active_pane)
+        self.thread()?.active_tab().map(|t| t.active_pane)
     }
 
     // ---- layout ----
@@ -280,9 +280,9 @@ impl App {
             main.width -= w + 1;
         }
         let mut tabbar = None;
-        let zoomed = |s: &SessionInfo| s.active_tab().is_some_and(|t| t.zoomed.is_some());
-        let bar = |s: &SessionInfo| self.config.ui.mouse || s.tabs.len() > 1 || zoomed(s);
-        if self.session().is_some_and(bar) && main.height > 2 {
+        let zoomed = |s: &ThreadInfo| s.active_tab().is_some_and(|t| t.zoomed.is_some());
+        let bar = |s: &ThreadInfo| self.config.ui.mouse || s.tabs.len() > 1 || zoomed(s);
+        if self.thread().is_some_and(bar) && main.height > 2 {
             tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
             main.y += 1;
             main.height -= 1;
@@ -303,22 +303,22 @@ impl App {
         }
     }
 
-    pub fn attach(&mut self, id: SessionId) {
+    pub fn attach(&mut self, id: ThreadId) {
         if self.attached == Some(id) {
             return;
         }
-        if self.own_session == Some(id) {
-            self.say("this client runs inside that session, it cannot show itself");
+        if self.own_thread == Some(id) {
+            self.say("this client runs inside that thread, it cannot show itself");
             return;
         }
         self.attached = Some(id);
         self.screens.clear();
-        // Viewport depends on the tab bar, which depends on the session
+        // Viewport depends on the tab bar, which depends on the thread
         let full = Rect::new(0, 0, self.term_size.cols, self.term_size.rows);
         let p = self.areas(full).panes;
         self.viewport = Size::new(p.width, p.height);
-        self.send(ClientMsg::Attach { session: id, viewport: self.viewport });
-        if let Some(i) = self.items().iter().position(|it| *it == Item::Session(id)) {
+        self.send(ClientMsg::Attach { thread: id, viewport: self.viewport });
+        if let Some(i) = self.items().iter().position(|it| *it == Item::Thread(id)) {
             self.selected = i;
         }
         self.dirty = true;
@@ -340,9 +340,9 @@ impl App {
                 self.approvals.retain(|(a, _)| a.id != id);
                 self.sync_viewport();
             }
-            ServerMsg::Sessions(list) => {
-                self.sessions = list.into_iter().map(|s| (s.id, s)).collect();
-                if self.attached.is_none_or(|a| !self.sessions.contains_key(&a))
+            ServerMsg::Threads(list) => {
+                self.threads = list.into_iter().map(|s| (s.id, s)).collect();
+                if self.attached.is_none_or(|a| !self.threads.contains_key(&a))
                     && self.mode == Mode::Ide
                     && let Some(s) = self.most_recent()
                 {
@@ -350,11 +350,11 @@ impl App {
                     self.attach(id);
                 }
             }
-            ServerMsg::SessionUpdated(info) => {
+            ServerMsg::ThreadUpdated(info) => {
                 let id = info.id;
-                let old = self.sessions.insert(id, info);
+                let old = self.threads.insert(id, info);
                 let became_waiting =
-                    self.sessions[&id].status.is_waiting() && old.as_ref().is_none_or(|o| !o.status.is_waiting());
+                    self.threads[&id].status.is_waiting() && old.as_ref().is_none_or(|o| !o.status.is_waiting());
                 if became_waiting && (Some(id) != self.attached || !self.term_focused) {
                     self.notify(id);
                 }
@@ -369,27 +369,27 @@ impl App {
                     self.sync_viewport();
                 }
             }
-            ServerMsg::SessionRemoved(id) => {
-                self.sessions.remove(&id);
-                // A new runner can give this id to another session
+            ServerMsg::ThreadRemoved(id) => {
+                self.threads.remove(&id);
+                // A new runner can give this id to another thread
                 self.folded.remove(&id);
                 if self.attached == Some(id) {
-                    self.session_gone();
+                    self.thread_gone();
                 }
             }
-            ServerMsg::Detached => self.session_gone(),
+            ServerMsg::Detached => self.thread_gone(),
             ServerMsg::Created(id) => {
-                if self.sessions.contains_key(&id) {
+                if self.threads.contains_key(&id) {
                     self.attach(id);
                 } else {
                     self.pending_attach = Some(id);
                 }
             }
             ServerMsg::PaneUpdate(u) => self.screens.entry(u.pane).or_default().apply(u),
-            ServerMsg::Notify { session, title, body, .. } => {
+            ServerMsg::Notify { thread, title, body, .. } => {
                 let text = if body.trim().is_empty() { title } else { body };
                 if !text.trim().is_empty() {
-                    self.notify_body.insert(session, text);
+                    self.notify_body.insert(thread, text);
                 }
             }
             ServerMsg::SetClipboard(text) => {
@@ -421,7 +421,7 @@ impl App {
         }
     }
 
-    fn session_gone(&mut self) {
+    fn thread_gone(&mut self) {
         self.attached = None;
         self.screens.clear();
         if self.mode == Mode::Attach {
@@ -434,15 +434,15 @@ impl App {
         }
     }
 
-    fn most_recent(&self) -> Option<&SessionInfo> {
-        self.sessions.values().filter(|s| Some(s.id) != self.own_session).max_by_key(|s| s.last_activity)
+    fn most_recent(&self) -> Option<&ThreadInfo> {
+        self.threads.values().filter(|s| Some(s.id) != self.own_thread).max_by_key(|s| s.last_activity)
     }
 
-    fn notify(&mut self, id: SessionId) {
+    fn notify(&mut self, id: ThreadId) {
         if !self.config.ui.notifications {
             return;
         }
-        let Some(s) = self.sessions.get(&id) else {
+        let Some(s) = self.threads.get(&id) else {
             return;
         };
         let reason = match s.status {
@@ -465,9 +465,9 @@ impl App {
         }
     }
 
-    /// The user clicked a notification, show its session
-    pub fn on_notify_click(&mut self, id: SessionId) {
-        if self.mode == Mode::Ide && self.sessions.contains_key(&id) {
+    /// The user clicked a notification, show its thread
+    pub fn on_notify_click(&mut self, id: ThreadId) {
+        if self.mode == Mode::Ide && self.threads.contains_key(&id) {
             self.attach(id);
             self.dirty = true;
         }
@@ -510,8 +510,8 @@ impl App {
 
     /// Something animates (spinner, start screen drones) or a message must expire
     pub fn needs_tick(&self) -> bool {
-        self.session().is_none()
-            || self.sessions.values().any(|s| s.status == AgentStatus::Working)
+        self.thread().is_none()
+            || self.threads.values().any(|s| s.status == AgentStatus::Working)
             || self.message.is_some()
             || self.approvals.first().is_some_and(|(_, t)| t.elapsed() < APPROVAL_ARM * 2)
     }

@@ -28,7 +28,7 @@ pub enum TermEvent {
 }
 
 /// A conversation id is a lower case UUID. A DevVM can send any text, so only this shape is kept
-pub fn valid_session_id(id: &str) -> bool {
+pub fn valid_conversation_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| match i {
             8 | 13 | 18 | 23 => b == b'-',
@@ -52,7 +52,7 @@ pub struct PaneTerm {
     osc: OscScanner,
     status: StatusTracker,
     title: String,
-    /// Conversation id that a Claude hook reported; always checked with `valid_session_id`
+    /// Conversation id that a Claude hook reported; always checked with `valid_conversation_id`
     claude_session: Option<String>,
 }
 
@@ -123,7 +123,7 @@ impl PaneTerm {
                 OscEvent::Progress(s) => self.status.on_progress(s),
                 OscEvent::Wait(kind) if kind == "done" => out.push(TermEvent::Done),
                 OscEvent::Wait(kind) if kind.starts_with("session=") => {
-                    if let Some(id) = kind.strip_prefix("session=").filter(|id| valid_session_id(id)) {
+                    if let Some(id) = kind.strip_prefix("session=").filter(|id| valid_conversation_id(id)) {
                         self.claude_session = Some(id.to_owned());
                     }
                 }
@@ -300,8 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn session_ids_have_the_uuid_shape_only() {
-        assert!(valid_session_id("08ded164-0078-48e5-9104-466c4a74a73c"));
+    fn conversation_ids_have_the_uuid_shape_only() {
+        assert!(valid_conversation_id("08ded164-0078-48e5-9104-466c4a74a73c"));
         for bad in [
             "",
             "08ded164-0078-48e5-9104-466c4a74a73",
@@ -310,7 +310,7 @@ mod tests {
             "08ded164_0078_48e5_9104_466c4a74a73c",
             "08ded164-0078-48e5-9104-466c4a74a7zc",
         ] {
-            assert!(!valid_session_id(bad), "{bad}");
+            assert!(!valid_conversation_id(bad), "{bad}");
         }
     }
 

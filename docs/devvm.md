@@ -1,19 +1,19 @@
-# DevVM sessions
-A DevVM session runs the agent in its own microVM, not on your machine.
+# DevVM threads
+A DevVM thread runs the agent in its own microVM, not on your machine.
 The agent works on a copy of your repository, and can reach only the internet domains that you allow.
 After the agent commits its work, you copy its branch into your repository with one command.
 
-## When to use a DevVM session
-- Use a DevVM session for an agent that works alone, for example with all permissions on
-- Use a naked session for work that needs your machine, for example your local services or files in other folders
+## When to use a DevVM thread
+- Use a DevVM thread for an agent that works alone, for example with all permissions on
+- Use a naked thread for work that needs your machine, for example your local services or files in other folders
 
 ## How a DevVM works
-- Each DevVM session has one VM; all panes and tabs of the session run in the same VM
+- Each DevVM thread has one VM; all panes and tabs of the thread run in the same VM
 - The VM runs Alpine Linux with Claude Code, as the user `agent`
 - Cloud Hypervisor runs the VM, in a rootless podman container
 - The VM has no network card; its only way out is the egress proxy of the runner
 - The VM has no access to your files; the runner copies in only the repo and the config that you choose
-- When the session ends, roboport deletes the VM and its disk
+- When the thread ends, roboport deletes the VM and its disk
 
 The picture shows what goes into the VM, and what comes back:
 
@@ -64,8 +64,8 @@ Your machine gets no new packages; all tools run in podman.
 
 Read [Secrets and tokens](secrets.md) to learn how roboport keeps the tokens safe.
 
-## Start a DevVM session
-Go into your git repository, then start the session:
+## Start a DevVM thread
+Go into your git repository, then start the thread:
 
 ```bash
 cd ~/dev/my-project
@@ -86,7 +86,7 @@ roboport: uncommitted changes applied (untracked files are not copied)
 Then `claude` or the shell starts in the repository folder in the VM.
 The first start after a new image build takes longer; a normal start takes a few seconds.
 
-The life of a DevVM session:
+The life of a DevVM thread:
 
 ```mermaid
 sequenceDiagram
@@ -99,7 +99,7 @@ sequenceDiagram
     R->>VM: start claude
     Note over VM: the agent works and commits
     You->>R: roboport fetch
-    R->>VM: get the session branch
+    R->>VM: get the thread branch
     R-->>You: branch roboport/name-id in your repo
     You->>R: roboport kill
     R->>VM: stop the VM
@@ -115,7 +115,7 @@ sequenceDiagram
 - **The agent config**: copies of the files in the `sync` list (see below)
 - **Claude login**: the token from `roboport secret set claude`, as the variable `CLAUDE_CODE_OAUTH_TOKEN`
 - **GitHub**: a fake token; the proxy swaps the fake token for your real token on allowed requests
-- `roboport-agent`: a program that lets the agent start helper sessions; see [Agent API](agent-api.md)
+- `roboport-agent`: a program that lets the agent start helper threads; see [Agent API](agent-api.md)
 
 ## Get the work back
 Tell the agent to commit its work.
@@ -151,7 +151,7 @@ roboport fetch "add input checks"
 - The branch appears in your repository as `roboport/<name>-<id>`
 - Your working tree and your current branch do not change
 - Run the fetch again to get new commits; the fetch replaces the old branch tip
-- After the fetch, roboport asks the VM once more. If no commit is left, no file is uncommitted, and the agent is idle, roboport marks the session as done (the message says `marked done`)
+- After the fetch, roboport asks the VM once more. If no commit is left, no file is uncommitted, and the agent is idle, roboport marks the thread as done (the message says `marked done`)
 
 Then examine the work and merge the branch as usual:
 
@@ -162,27 +162,27 @@ git merge roboport/add-input-checks-to-the-4
 
 The fetch is safe: git on your machine reads only commits from the VM, and never runs hooks or settings from the VM.
 
-### Done sessions and the VM disk
-The VM disk is deleted when the session stops.
-So roboport never stops a done DevVM session by itself while the VM has commits that are not fetched, or files that are not committed.
+### Done threads and the VM disk
+The VM disk is deleted when the thread stops.
+So roboport never stops a done DevVM thread by itself while the VM has commits that are not fetched, or files that are not committed.
 The sidebar shows ` !` after the name, and the footer tells the reason.
 
 1. Look at the work (`roboport diff`)
 2. Ask the agent to commit all files
-3. Run `roboport fetch`; the session is marked as done, and after `archive_after` roboport stops it and keeps a record
+3. Run `roboport fetch`; the thread is marked as done, and after `archive_after` roboport stops it and keeps a record
 
-A record of a DevVM session shows the name, the branch and the last screen. It cannot start again, because the disk is gone; the branch in your repo has the commits.
-A DevVM session with no repo is never archived, because its files exist only in the VM.
-See [Done sessions and the archive](ide.md#done-sessions-and-the-archive).
+A record of a DevVM thread shows the name, the branch and the last screen. It cannot start again, because the disk is gone; the branch in your repo has the commits.
+A DevVM thread with no repo is never archived, because its files exist only in the VM.
+See [Done threads and the archive](ide.md#done-threads-and-the-archive).
 
 ## Push from the VM
-If you stored a GitHub token, the agent can push the session branch:
+If you stored a GitHub token, the agent can push the thread branch:
 
 ```bash
 git push origin HEAD
 ```
 
-- The agent can push only to the repository of the session (the `origin` of your repo)
+- The agent can push only to the repository of the thread (the `origin` of your repo)
 - A push to any other repository goes without a token, so GitHub refuses the push
 - `gh` works too, with the same limits
 
@@ -222,8 +222,8 @@ presets = ["agent", "github", "registries"]
 presets = ["agent"]
 ```
 
-With this config, a session in `~/dev/web` can reach the package registries, and a session in `~/dev/docs` cannot.
-Neither session needs a flag.
+With this config, a thread in `~/dev/web` can reach the package registries, and a thread in `~/dev/docs` cannot.
+Neither thread needs a flag.
 The composer shows the settings that apply.
 See [the config reference](config.md#projectname) for the matching rule and the order of settings.
 
@@ -297,10 +297,10 @@ su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 - A change to `setup` or `base_image` makes roboport build a new image on the next start
 - roboport keeps the newest image in `~/.local/share/roboport/images/`
 - roboport removes older images that no VM start used in the last 24 hours
-- Sessions that run continue to work, because each session has its own copy of the disk
+- Threads that run continue to work, because each thread has its own copy of the disk
 
 ## Limits
 - The agent can read its own Claude token, and can send the token to the allowed domains; keep the allowlist small
 - Untracked files do not go into the VM; commit or stage the files that the agent needs
 - roboport does not share your folder live into the VM ("mount mode"), because the VM could put files there that run code on your machine
-- DevVM sessions run on the local runner only; remote runners do not exist yet
+- DevVM threads run on the local runner only; remote runners do not exist yet

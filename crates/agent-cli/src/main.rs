@@ -1,5 +1,5 @@
 //! `roboport-agent`: asks the runner for actions from inside a DevVM.
-//! The runner checks each request; more access than this session has needs the approval of the user
+//! The runner checks each request; more access than this thread has needs the approval of the user
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use roboport_proto::agent::*;
-use roboport_proto::{Isolation, SessionId};
+use roboport_proto::{Isolation, ThreadId};
 
 #[derive(Parser)]
 #[command(name = "roboport-agent", version, about = "Ask roboport for actions from inside a DevVM")]
@@ -19,15 +19,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Show this session and its access
+    /// Show this thread and its access
     Whoami,
-    /// Start a helper session in a new DevVM. Same or less access: starts at once; more access: the user must approve
+    /// Start a helper thread in a new DevVM. Same or less access: starts at once; more access: the user must approve
     New(NewArgs),
-    /// List the sessions that this session started
+    /// List the threads that this thread started
     Ls,
-    /// Stop a session that this session started
-    Kill { id: SessionId },
-    /// Tell roboport that this session is finished. It only collapses the session in the IDE
+    /// Stop a thread that this thread started
+    Kill { id: ThreadId },
+    /// Tell roboport that this thread is finished. It only collapses the thread in the IDE
     Done {
         /// A short text for the user, shown in a notification
         #[arg(long)]
@@ -37,13 +37,13 @@ enum Cmd {
 
 #[derive(clap::Args, Default)]
 struct NewArgs {
-    /// Session name
+    /// Thread name
     #[arg(long)]
     name: Option<String>,
-    /// Harness from the runner config, for example `claude`; without it the session runs a shell
+    /// Harness from the runner config, for example `claude`; without it the thread runs a shell
     #[arg(long)]
     harness: Option<String>,
-    /// Add a domain to the network access of this session ("*.example.com" for subdomains)
+    /// Add a domain to the network access of this thread ("*.example.com" for subdomains)
     #[arg(long = "allow", value_name = "DOMAIN")]
     allow: Vec<String>,
     /// Add a network preset: agent, github, registries, full
@@ -67,7 +67,7 @@ struct NewArgs {
     /// Give no GitHub token
     #[arg(long)]
     no_github: bool,
-    /// Ask for a naked session on the host. The runner always refuses this
+    /// Ask for a naked thread on the host. The runner always refuses this
     #[arg(long)]
     naked: bool,
     /// First prompt for the harness
@@ -88,7 +88,7 @@ fn push_new<T: PartialEq>(list: &mut Vec<T>, items: impl IntoIterator<Item = T>)
     }
 }
 
-/// The request for `new`. `base` is the access of this session, needed when the network changes
+/// The request for `new`. `base` is the access of this thread, needed when the network changes
 fn build_create(a: NewArgs, base: Option<&AccessInfo>) -> AgentCreate {
     let network = base.filter(|_| a.changes_network()).map(|b| {
         let mut n = if a.net_reset {
@@ -146,7 +146,7 @@ fn ask(req: &AgentRequest) -> Result<AgentReply, String> {
         Ok(1) => {}
         Ok(_) => return Err("no answer: the connection closed".into()),
         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            eprintln!("roboport-agent: this request needs more access than this session has");
+            eprintln!("roboport-agent: this request needs more access than this thread has");
             eprintln!("roboport-agent: waiting for the user to approve or deny it in the roboport IDE (max 5 minutes)");
             s.set_read_timeout(None).map_err(|e| e.to_string())?;
             s.read_exact(&mut len[..1]).map_err(|e| format!("no answer: {e}"))?;
@@ -169,16 +169,16 @@ fn list_or_none<T: ToString>(items: &[T]) -> String {
 
 fn print_ok(ok: AgentOk) {
     match ok {
-        AgentOk::Whoami { session, name, access } => {
-            println!("session: {session} ({name})");
+        AgentOk::Whoami { thread, name, access } => {
+            println!("thread: {thread} ({name})");
             println!("presets: {}", list_or_none(&access.presets));
             println!("domains: {}", list_or_none(&access.allow));
             println!("ports:   {}", list_or_none(&access.ports));
             println!("secrets: {}", list_or_none(&access.secrets));
             println!("github:  {}", if access.github { "yes" } else { "no" });
         }
-        AgentOk::Created(id) => println!("started session {id}"),
-        AgentOk::Children(list) if list.is_empty() => println!("no sessions"),
+        AgentOk::Created(id) => println!("started thread {id}"),
+        AgentOk::Children(list) if list.is_empty() => println!("no threads"),
         AgentOk::Children(list) => {
             for c in list {
                 println!("{}\t{:?}\t{}", c.id, c.status, c.name);
@@ -204,7 +204,7 @@ fn run(cli: Cli) -> Result<AgentReply, String> {
             } else {
                 Some(AccessInfo { presets: vec![], allow: vec![], ports: vec![], secrets: vec![], github: false })
             };
-            AgentRequest::CreateSession(build_create(a, base.as_ref()))
+            AgentRequest::CreateThread(build_create(a, base.as_ref()))
         }
     };
     ask(&req)

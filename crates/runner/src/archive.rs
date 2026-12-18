@@ -1,4 +1,4 @@
-//! When a done session may be archived, and why it is not archived
+//! When a done thread may be archived, and why it is not archived
 
 use roboport_proto::AgentStatus;
 
@@ -7,18 +7,18 @@ use crate::review::BranchState;
 /// How often the runner asks a VM again after it found work that is not safe
 pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// What the runner knows about one session
+/// What the runner knows about one thread
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Facts {
     /// Unix seconds of a done mark that the user or roboport made. A hint of the agent is None here:
     /// it never leads to a stop
     pub confirmed_done_at: Option<u64>,
-    /// A client shows the session now
+    /// A client shows the thread now
     pub attached: bool,
     pub status: AgentStatus,
-    /// Sessions that this session started
+    /// Threads that this thread started
     pub helpers: usize,
-    /// An agent started this session
+    /// An agent started this thread
     pub is_helper: bool,
     pub devvm: bool,
     pub has_repo: bool,
@@ -27,19 +27,19 @@ pub struct Facts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Wait,
-    /// A DevVM session: ask the VM first, and archive only if nothing is lost
+    /// A DevVM thread: ask the VM first, and archive only if nothing is lost
     CheckBranch,
     Archive,
 }
 
-/// The next step for a session. `after` is `archive_after`; 0 means never
+/// The next step for a thread. `after` is `archive_after`; 0 means never
 pub fn decide(f: &Facts, now: u64, after: u64) -> Step {
     let Some(at) = f.confirmed_done_at else { return Step::Wait };
     if after == 0 || now.saturating_sub(at) < after {
         return Step::Wait;
     }
     let resting = matches!(f.status, AgentStatus::Idle | AgentStatus::Exited);
-    // A session that is shown, busy or waiting stays. A helper would be cut from its parent, and a parent
+    // A thread that is shown, busy or waiting stays. A helper would be cut from its parent, and a parent
     // would leave its helpers with no parent
     if f.attached || !resting || f.is_helper || f.helpers > 0 {
         return Step::Wait;
@@ -73,11 +73,11 @@ fn blocked(unfetched: u32, dirty: u32) -> Option<String> {
 }
 
 /// The reason for the sidebar warning, from the numbers that the runner already has. None when the
-/// session is not at risk, or when an agent hint is the only mark (a hint never archives)
+/// thread is not at risk, or when an agent hint is the only mark (a hint never archives)
 pub fn cached_hold(f: &Facts, unfetched: Option<u32>, dirty: Option<u32>, vm_stopped: bool) -> Option<String> {
     f.confirmed_done_at?;
     if f.helpers > 0 {
-        return Some("has helper sessions".into());
+        return Some("has helper threads".into());
     }
     if !f.devvm {
         return None;
@@ -115,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn a_naked_session_that_rests_is_archived_after_the_time() {
+    fn a_naked_thread_that_rests_is_archived_after_the_time() {
         assert_eq!(decide(&facts(), 1_000 + DAY - 1, DAY), Step::Wait);
         assert_eq!(step(facts()), Step::Archive);
         assert_eq!(step(Facts { status: AgentStatus::Exited, ..facts() }), Step::Archive);
@@ -129,7 +129,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_is_shown_busy_or_waiting_stays() {
+    fn a_thread_that_is_shown_busy_or_waiting_stays() {
         assert_eq!(step(Facts { attached: true, ..facts() }), Step::Wait);
         for s in [
             AgentStatus::Working,
@@ -149,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn a_devvm_session_needs_a_repo_and_a_clean_check() {
+    fn a_devvm_thread_needs_a_repo_and_a_clean_check() {
         assert_eq!(step(Facts { devvm: true, has_repo: true, ..facts() }), Step::CheckBranch);
         assert_eq!(step(Facts { devvm: true, has_repo: false, ..facts() }), Step::Wait);
     }
@@ -176,12 +176,12 @@ mod tests {
         assert_eq!(cached_hold(&vm, Some(0), Some(0), true).as_deref(), Some("cannot read the VM"));
         let no_repo = Facts { has_repo: false, ..vm };
         assert!(cached_hold(&no_repo, None, None, false).unwrap().starts_with("no repo"));
-        // A naked session has nothing to lose, a hint of the agent has no warning, helpers do
+        // A naked thread has nothing to lose, a hint of the agent has no warning, helpers do
         assert_eq!(cached_hold(&facts(), None, None, false), None);
         assert_eq!(cached_hold(&Facts { confirmed_done_at: None, ..vm }, Some(5), Some(5), false), None);
         assert_eq!(
             cached_hold(&Facts { helpers: 2, ..facts() }, None, None, false).as_deref(),
-            Some("has helper sessions")
+            Some("has helper threads")
         );
     }
 }

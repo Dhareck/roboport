@@ -3,14 +3,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentStatus, Isolation, SessionId};
+use crate::{AgentStatus, Isolation, ThreadId};
 
 /// Unix socket of the guest agent for `roboport-agent`
 pub const AGENT_SOCKET: &str = "/run/roboport/agent.sock";
 /// Limit for one request or one reply payload
 pub const MAX_AGENT_MSG: usize = 16 * 1024;
 
-/// Network access for a new session; replaces the access of the parent
+/// Network access for a new thread; replaces the access of the parent
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkReq {
     pub presets: Vec<String>,
@@ -36,12 +36,12 @@ pub struct AgentCreate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentRequest {
     Whoami,
-    CreateSession(AgentCreate),
-    /// Sessions that this session started
+    CreateThread(AgentCreate),
+    /// Threads that this thread started
     ListChildren,
-    /// Stop a session that this session started
-    KillChild(SessionId),
-    /// This session is finished. A hint only: nothing stops and nothing is deleted
+    /// Stop a thread that this thread started
+    KillChild(ThreadId),
+    /// This thread is finished. A hint only: nothing stops and nothing is deleted
     Done {
         recap: Option<String>,
     },
@@ -59,15 +59,15 @@ pub struct AccessInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChildInfo {
-    pub id: SessionId,
+    pub id: ThreadId,
     pub name: String,
     pub status: AgentStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AgentOk {
-    Whoami { session: SessionId, name: String, access: AccessInfo },
-    Created(SessionId),
+    Whoami { thread: ThreadId, name: String, access: AccessInfo },
+    Created(ThreadId),
     Children(Vec<ChildInfo>),
     Killed,
     Done,
@@ -84,7 +84,7 @@ pub enum AgentReply {
 /// One line of an approval prompt. The runner writes all text
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalLine {
-    /// This line is more access than the asking session has
+    /// This line is more access than the asking thread has
     pub wider: bool,
     pub text: String,
 }
@@ -92,7 +92,7 @@ pub struct ApprovalLine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalInfo {
     pub id: u64,
-    pub session: SessionId,
+    pub thread: ThreadId,
     pub title: String,
     pub lines: Vec<ApprovalLine>,
 }
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_strict() {
-        let req = AgentRequest::CreateSession(AgentCreate {
+        let req = AgentRequest::CreateThread(AgentCreate {
             name: Some("helper".into()),
             harness: None,
             prompt: None,

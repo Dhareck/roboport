@@ -91,7 +91,7 @@ where
                 Ok(ev) => conn.on_event(ev),
                 Err(RecvError::Lagged(_)) => {
                     if conn.subscribed {
-                        conn.out.push(ServerMsg::Sessions(conn.runner.list(conn.profile)));
+                        conn.out.push(ServerMsg::Threads(conn.runner.list(conn.profile)));
                     }
                 }
                 Err(RecvError::Closed) => break,
@@ -138,7 +138,7 @@ impl Conn {
                     version: PROTOCOL_VERSION,
                     runner_version: env!("CARGO_PKG_VERSION").into(),
                     profile: p,
-                    sessions: r.list(p).len() as u32,
+                    threads: r.list(p).len() as u32,
                 };
                 // The client reads the Hello and the Error, so it can tell the user what to do
                 self.out.push(hello);
@@ -157,26 +157,26 @@ impl Conn {
         }
         match msg {
             ClientMsg::Hello { .. } | ClientMsg::DeclareProfile(_) => {}
-            ClientMsg::ListSessions => self.out.push(ServerMsg::Sessions(r.list(p))),
+            ClientMsg::ListThreads => self.out.push(ServerMsg::Threads(r.list(p))),
             ClientMsg::Subscribe => {
                 if !self.subscribed {
                     r.ide_connected(true);
                 }
                 self.subscribed = true;
-                self.out.push(ServerMsg::Sessions(r.list(p)));
+                self.out.push(ServerMsg::Threads(r.list(p)));
                 self.out.extend(r.approvals(p).into_iter().map(ServerMsg::Approval));
             }
-            ClientMsg::CreateSession(req) => {
-                let id = r.create_session(p, req)?;
+            ClientMsg::CreateThread(req) => {
+                let id = r.create_thread(p, req)?;
                 self.out.push(ServerMsg::Created(id));
             }
-            ClientMsg::KillSession { id, with_helpers } => r.kill_session(p, id, with_helpers)?,
-            ClientMsg::RenameSession { id, name } => r.rename(p, id, &name)?,
-            ClientMsg::Attach { session, viewport } => {
-                let view = View { conn: self.id, session, viewport: viewport.clamped(), seen: HashMap::new() };
+            ClientMsg::KillThread { id, with_helpers } => r.kill_thread(p, id, with_helpers)?,
+            ClientMsg::RenameThread { id, name } => r.rename(p, id, &name)?,
+            ClientMsg::Attach { thread, viewport } => {
+                let view = View { conn: self.id, thread, viewport: viewport.clamped(), seen: HashMap::new() };
                 r.attach(p, &view)?;
-                if let Some(info) = r.session_info(p, session) {
-                    self.out.push(ServerMsg::SessionUpdated(info));
+                if let Some(info) = r.thread_info(p, thread) {
+                    self.out.push(ServerMsg::ThreadUpdated(info));
                 }
                 self.view = Some(view);
                 self.dirty = true;
@@ -194,8 +194,8 @@ impl Conn {
             }
             ClientMsg::Input { pane, event } => r.input(p, pane, event)?,
             ClientMsg::PasteImage { pane, png } => r.paste_image(p, pane, png)?,
-            ClientMsg::NewTab { session, command } => r.new_tab(p, session, command)?,
-            ClientMsg::SelectTab { session, index } => r.select_tab(p, session, index)?,
+            ClientMsg::NewTab { thread, command } => r.new_tab(p, thread, command)?,
+            ClientMsg::SelectTab { thread, index } => r.select_tab(p, thread, index)?,
             ClientMsg::Split { pane, dir, command } => r.split(p, pane, dir, command)?,
             ClientMsg::ClosePane(pane) => r.close_pane(p, pane)?,
             ClientMsg::FocusPane(pane) => r.focus_pane(p, pane)?,
@@ -233,8 +233,8 @@ impl Conn {
             }
             ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
             ClientMsg::Fetch(_) | ClientMsg::Review(_) => bail!("send Hello first"),
-            ClientMsg::MarkDone { session, done, hint, recap } => {
-                r.mark_done(p, session, done, hint, recap.as_deref())?
+            ClientMsg::MarkDone { thread, done, hint, recap } => {
+                r.mark_done(p, thread, done, hint, recap.as_deref())?
             }
             ClientMsg::ListArchive => self.out.push(ServerMsg::Archive(r.archive_list(p)?)),
             ClientMsg::ShowArchive(id) => self.out.push(ServerMsg::Archive(vec![r.archive_show(p, id)?])),
@@ -248,8 +248,8 @@ impl Conn {
         Ok(())
     }
 
-    fn attached_to(&self, session: SessionId) -> bool {
-        self.view.as_ref().is_some_and(|v| v.session == session)
+    fn attached_to(&self, thread: ThreadId) -> bool {
+        self.view.as_ref().is_some_and(|v| v.thread == thread)
     }
 
     fn on_event(&mut self, ev: RunnerEvent) {
@@ -257,26 +257,26 @@ impl Conn {
             return;
         }
         match ev {
-            RunnerEvent::Session(id) => {
+            RunnerEvent::Thread(id) => {
                 if (self.subscribed || self.attached_to(id))
-                    && let Some(info) = self.runner.session_info(self.profile, id)
+                    && let Some(info) = self.runner.thread_info(self.profile, id)
                 {
-                    self.out.push(ServerMsg::SessionUpdated(info));
+                    self.out.push(ServerMsg::ThreadUpdated(info));
                 }
             }
             RunnerEvent::Removed(id) => {
                 if self.subscribed {
-                    self.out.push(ServerMsg::SessionRemoved(id));
+                    self.out.push(ServerMsg::ThreadRemoved(id));
                 }
                 if self.attached_to(id) {
                     self.view = None;
                     self.out.push(ServerMsg::Detached);
                 }
             }
-            RunnerEvent::Notify { session, pane, title, body } => {
-                let visible = self.runner.session_info(self.profile, session).is_some();
-                if visible && (self.subscribed || self.attached_to(session)) {
-                    self.out.push(ServerMsg::Notify { session, pane, title, body });
+            RunnerEvent::Notify { thread, pane, title, body } => {
+                let visible = self.runner.thread_info(self.profile, thread).is_some();
+                if visible && (self.subscribed || self.attached_to(thread)) {
+                    self.out.push(ServerMsg::Notify { thread, pane, title, body });
                 }
             }
             RunnerEvent::Approval(info) => {
@@ -289,8 +289,8 @@ impl Conn {
                     self.out.push(ServerMsg::ApprovalDone(id));
                 }
             }
-            RunnerEvent::Clipboard { session, text } => {
-                if self.attached_to(session) {
+            RunnerEvent::Clipboard { thread, text } => {
+                if self.attached_to(thread) {
                     self.out.push(ServerMsg::SetClipboard(text));
                 }
             }
