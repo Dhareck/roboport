@@ -8,6 +8,9 @@
 //! transmit and show (`a=T`), show (`a=p`), query (`a=q`) and delete (`a=d`, by `a`, `A`, `i`, `I`).
 //! Not supported: files and shared memory, compression, animation, crops, unicode placeholders
 
+use std::collections::VecDeque;
+use std::io::Cursor;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
@@ -26,17 +29,24 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
 const MAX_APC: usize = 24 * 1024 * 1024;
 /// Bytes of pixel data in one image
 const MAX_IMAGE: usize = 12 * 1024 * 1024;
-/// Bytes of pixel data in a pane
+/// Bytes of image data in a pane
 const MAX_STORE: usize = 64 * 1024 * 1024;
+/// Bytes of decoded pixels in a pane: the real terminal keeps this much for each image
+const MAX_DECODED_STORE: usize = 256 * 1024 * 1024;
+/// Bytes of decoded pixels in one image
+const MAX_DECODED: usize = 64 * 1024 * 1024;
+/// Each image costs at least this many bytes, so many tiny images also fill the store
+const MIN_COST: usize = 4096;
+const MAX_IMAGES: usize = 256;
 const MAX_PLACEMENTS: usize = 2048;
 const MAX_PIXELS: u32 = 16384;
 /// An image covers at most this many cells in one direction
 const MAX_CELLS: u32 = 400;
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Item {
+pub enum Item<'a> {
     /// Bytes for the emulator
-    Pass(Vec<u8>),
+    Pass(&'a [u8]),
     /// The text of an APC command that starts with G, without the G
     Apc(Vec<u8>),
 }
@@ -45,6 +55,7 @@ pub enum Item {
 enum State {
     #[default]
     Ground,
+    /// The last read ended with ESC
     Esc,
     /// After ESC _, the next byte says what kind of command this is
     ApcStart,
@@ -62,88 +73,109 @@ pub struct ApcScanner {
 }
 
 impl ApcScanner {
-    /// No byte of a sequence is waiting, so output without ESC can skip the scanner
-    pub fn idle(&self) -> bool {
-        self.state == State::Ground
+    /// Forget a sequence that is not complete
+    pub fn reset(&mut self) {
+        self.state = State::Ground;
+        self.buf = Vec::new();
     }
 
-    pub fn feed(&mut self, bytes: &[u8]) -> Vec<Item> {
-        let mut items = Vec::new();
-        let mut pass = Vec::new();
-        for &b in bytes {
+    /// Give the items of `bytes` in order. Text between commands goes out as slices, not copies
+    pub fn feed<'a>(&mut self, mut bytes: &'a [u8], mut on: impl FnMut(Item<'a>)) {
+        while !bytes.is_empty() {
+            let mut used = 1;
             self.state = match self.state {
-                State::Ground => {
-                    if b == 0x1b {
-                        State::Esc
-                    } else {
-                        pass.push(b);
-                        State::Ground
-                    }
-                }
-                State::Esc => match b {
-                    b'_' => State::ApcStart,
-                    0x1b => {
-                        pass.push(0x1b);
-                        State::Esc
-                    }
-                    _ => {
-                        pass.extend([0x1b, b]);
-                        State::Ground
-                    }
-                },
-                State::ApcStart => {
-                    if b == b'G' {
-                        self.buf.clear();
-                        State::Apc
-                    } else if b == 0x1b {
-                        State::SkipEsc
-                    } else {
-                        State::Skip
-                    }
-                }
-                State::Apc => match b {
-                    0x1b => State::ApcEsc,
-                    // CAN and SUB end the sequence without a command
-                    0x18 | 0x1a => State::Ground,
-                    _ if self.buf.len() >= MAX_APC => State::Skip,
-                    _ => {
-                        self.buf.push(b);
-                        State::Apc
-                    }
-                },
-                State::ApcEsc => {
-                    if b == b'\\' {
-                        if !pass.is_empty() {
-                            items.push(Item::Pass(std::mem::take(&mut pass)));
+                State::Ground => match memchr::memmem::find(bytes, b"\x1b_") {
+                    Some(i) => {
+                        if i > 0 {
+                            on(Item::Pass(&bytes[..i]));
                         }
-                        items.push(Item::Apc(std::mem::take(&mut self.buf)));
+                        used = i + 2;
+                        State::ApcStart
+                    }
+                    // A last ESC can start a command in the next read
+                    None if bytes.ends_with(b"\x1b") => {
+                        if bytes.len() > 1 {
+                            on(Item::Pass(&bytes[..bytes.len() - 1]));
+                        }
+                        used = bytes.len();
+                        State::Esc
+                    }
+                    None => {
+                        on(Item::Pass(bytes));
+                        used = bytes.len();
                         State::Ground
+                    }
+                },
+                State::Esc => {
+                    if bytes[0] == b'_' {
+                        State::ApcStart
                     } else {
-                        self.buf.clear();
+                        on(Item::Pass(b"\x1b"));
+                        used = 0;
                         State::Ground
                     }
                 }
-                State::Skip => match b {
+                State::ApcStart => match bytes[0] {
+                    b'G' => {
+                        self.buf.clear();
+                        State::Apc
+                    }
                     0x1b => State::SkipEsc,
-                    0x18 | 0x1a => State::Ground,
                     _ => State::Skip,
                 },
+                State::Apc => {
+                    let end = memchr::memchr3(0x1b, 0x18, 0x1a, bytes);
+                    let text = &bytes[..end.unwrap_or(bytes.len())];
+                    if self.buf.len() + text.len() > MAX_APC {
+                        self.buf = Vec::new();
+                        used = text.len();
+                        State::Skip
+                    } else {
+                        self.buf.extend_from_slice(text);
+                        match end {
+                            Some(i) => {
+                                used = i + 1;
+                                // CAN and SUB end the sequence without a command
+                                if bytes[i] == 0x1b { State::ApcEsc } else { State::Ground }
+                            }
+                            None => {
+                                used = bytes.len();
+                                State::Apc
+                            }
+                        }
+                    }
+                }
+                State::ApcEsc => {
+                    if bytes[0] == b'\\' {
+                        on(Item::Apc(std::mem::take(&mut self.buf)));
+                    } else {
+                        self.buf.clear();
+                    }
+                    State::Ground
+                }
+                State::Skip => match memchr::memchr3(0x1b, 0x18, 0x1a, bytes) {
+                    Some(i) => {
+                        used = i + 1;
+                        if bytes[i] == 0x1b { State::SkipEsc } else { State::Ground }
+                    }
+                    None => {
+                        used = bytes.len();
+                        State::Skip
+                    }
+                },
                 State::SkipEsc => {
-                    if b == b'\\' {
+                    if bytes[0] == b'\\' {
                         State::Ground
                     } else {
                         State::Skip
                     }
                 }
             };
+            bytes = &bytes[used..];
             if self.state == State::Ground && self.buf.capacity() > MAX_IMAGE {
                 self.buf = Vec::new();
             }
         }
-        if !pass.is_empty() {
-            items.push(Item::Pass(pass));
-        }
-        items
     }
 }
 
@@ -214,7 +246,17 @@ struct Stored {
     /// The id that the program gave, 0 if none
     program_id: u32,
     number: u32,
-    data: ImageData,
+    data: Arc<ImageData>,
+}
+
+impl Stored {
+    fn cost(&self) -> usize {
+        self.data.data.len().max(MIN_COST)
+    }
+
+    fn decoded(&self) -> usize {
+        self.data.width as usize * self.data.height as usize * 4
+    }
 }
 
 struct Placed {
@@ -247,11 +289,11 @@ fn next_placement_id() -> u32 {
 /// Images and placements of a pane
 #[derive(Default)]
 pub struct Images {
-    scanner: ApcScanner,
     pending: Option<Pending>,
-    images: Vec<Stored>,
-    placed: Vec<Placed>,
+    images: VecDeque<Stored>,
+    placed: VecDeque<Placed>,
     bytes: usize,
+    decoded: usize,
     /// Changes when the images or the placements change
     version: u64,
     /// Pixels per cell of the real terminal; None: images are off
@@ -261,6 +303,11 @@ pub struct Images {
 impl Images {
     pub fn set_cell_size(&mut self, cell: Option<(u16, u16)>) {
         self.cell = cell.filter(|c| c.0 > 0 && c.1 > 0);
+    }
+
+    /// The real terminal draws images, so the scanner must look for commands
+    pub fn enabled(&self) -> bool {
+        self.cell.is_some()
     }
 
     /// Floating placements belong to one screen, so they end when the screen changes
@@ -284,12 +331,9 @@ impl Images {
         self.images.iter().map(|i| i.data.id).collect()
     }
 
-    pub fn image(&self, id: u32) -> Option<&ImageData> {
+    /// There are at most `MAX_IMAGES`, so a scan is cheap
+    pub fn image(&self, id: u32) -> Option<&Arc<ImageData>> {
         self.images.iter().find(|i| i.data.id == id).map(|i| &i.data)
-    }
-
-    pub fn scanner(&mut self) -> &mut ApcScanner {
-        &mut self.scanner
     }
 
     /// Handle one command. `cursor` is the (row, col) of the cursor in the screen
@@ -342,10 +386,11 @@ impl Images {
         if ctl.unicode {
             return self.fail(&ctl, "EINVAL:unicode placeholders are not supported");
         }
-        let (format, width, height) = match ctl.format {
-            100 => match png_size(&data) {
-                Some((w, h)) => (ImageFormat::Png, w, h),
-                None => return self.fail(&ctl, "EBADPNG:not a PNG file"),
+        let (format, width, height, data) = match ctl.format {
+            // The real terminal gets only a PNG that roboport made, never the bytes of the program
+            100 => match clean_png(&data) {
+                Ok((w, h, png)) => (ImageFormat::Png, w, h, png),
+                Err(e) => return self.fail(&ctl, e),
             },
             24 | 32 => {
                 let bpp = if ctl.format == 24 { 3 } else { 4 };
@@ -357,7 +402,7 @@ impl Images {
                 if !ok {
                     return self.fail(&ctl, "EINVAL:the data does not fit the size");
                 }
-                (if bpp == 3 { ImageFormat::Rgb } else { ImageFormat::Rgba }, ctl.width, ctl.height)
+                (if bpp == 3 { ImageFormat::Rgb } else { ImageFormat::Rgba }, ctl.width, ctl.height, data)
             }
             _ => return self.fail(&ctl, "EINVAL:unknown format"),
         };
@@ -365,8 +410,11 @@ impl Images {
             return self.ok(&ctl);
         }
         let id = NEXT_IMAGE.fetch_add(1, Ordering::Relaxed);
-        let stored =
-            Stored { program_id: ctl.id, number: ctl.number, data: ImageData { id, format, width, height, data } };
+        let stored = Stored {
+            program_id: ctl.id,
+            number: ctl.number,
+            data: Arc::new(ImageData { id, format, width, height, data }),
+        };
         self.add(stored);
         let mut out = Outcome::default();
         if ctl.action == b'T' {
@@ -383,18 +431,25 @@ impl Images {
                 self.images.iter().filter(|i| i.program_id == stored.program_id).map(|i| i.data.id).collect();
             old.into_iter().for_each(|id| self.remove_image(id));
         }
-        self.bytes += stored.data.data.len();
-        self.images.push(stored);
+        self.bytes += stored.cost();
+        self.decoded += stored.decoded();
+        self.images.push_back(stored);
         self.version += 1;
-        while (self.bytes > MAX_STORE || self.placed.len() > MAX_PLACEMENTS) && self.images.len() > 1 {
+        while (self.bytes > MAX_STORE
+            || self.decoded > MAX_DECODED_STORE
+            || self.images.len() > MAX_IMAGES
+            || self.placed.len() > MAX_PLACEMENTS)
+            && self.images.len() > 1
+        {
             let oldest = self.images[0].data.id;
             self.remove_image(oldest);
         }
     }
 
     fn remove_image(&mut self, id: u32) {
-        if let Some(i) = self.images.iter().position(|i| i.data.id == id) {
-            self.bytes -= self.images.remove(i).data.data.len();
+        if let Some(gone) = self.images.iter().position(|i| i.data.id == id).and_then(|i| self.images.remove(i)) {
+            self.bytes -= gone.cost();
+            self.decoded -= gone.decoded();
             self.placed.retain(|p| p.info.image != id);
             self.version += 1;
         }
@@ -441,9 +496,9 @@ impl Images {
             z: ctl.z,
             given: u8::from(ctl.cols > 0) | u8::from(ctl.rows > 0) << 1,
         };
-        self.placed.push(Placed { info, program_id, place: ctl.place });
+        self.placed.push_back(Placed { info, program_id, place: ctl.place });
         if self.placed.len() > MAX_PLACEMENTS {
-            self.placed.remove(0);
+            self.placed.pop_front();
         }
         self.version += 1;
         let text = if at.is_some() { Vec::new() } else { placeholder_text(&info, size, cursor) };
@@ -451,6 +506,7 @@ impl Images {
     }
 
     fn delete(&mut self, ctl: &Control) -> Outcome {
+        let (placed, images) = (self.placed.len(), self.images.len());
         let free = ctl.delete.is_ascii_uppercase();
         match ctl.delete.to_ascii_lowercase() {
             0 | b'a' => {
@@ -472,7 +528,10 @@ impl Images {
             }
             _ => {}
         }
-        self.version += 1;
+        // Clients get the placements again only after a real change
+        if (placed, images) != (self.placed.len(), self.images.len()) {
+            self.version += 1;
+        }
         Outcome::default()
     }
 
@@ -508,6 +567,31 @@ fn reply(ctl: &Control, msg: &str) -> Outcome {
         keys.push_str(&format!(",p={}", ctl.place));
     }
     Outcome { text: Vec::new(), reply: format!("\x1b_G{keys};{msg}\x1b\\").into_bytes() }
+}
+
+/// Decode a PNG from a program with limits and encode the pixels again. Only the first frame
+/// and the pixels stay, so the decoder of the real terminal never reads bytes from the program
+fn clean_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
+    const BAD: &str = "EBADPNG:not a PNG file";
+    let (w, h) = png_size(data).ok_or(BAD)?;
+    if w as usize * h as usize * 4 > MAX_DECODED {
+        return Err("EINVAL:image is too big");
+    }
+    let mut dec = png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: MAX_DECODED + MAX_IMAGE });
+    dec.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = dec.read_info().map_err(|_| BAD)?;
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or(BAD)?];
+    let frame = reader.next_frame(&mut pixels).map_err(|_| BAD)?;
+    pixels.truncate(frame.buffer_size());
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, frame.width, frame.height);
+    enc.set_color(frame.color_type);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut writer = enc.write_header().map_err(|_| BAD)?;
+    writer.write_image_data(&pixels).map_err(|_| BAD)?;
+    writer.finish().map_err(|_| BAD)?;
+    Ok((frame.width, frame.height, out))
 }
 
 /// Width and height of a PNG file, from its header
@@ -582,11 +666,27 @@ mod tests {
     use super::*;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
-        let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-        d.extend(w.to_be_bytes());
-        d.extend(h.to_be_bytes());
-        d.extend([8, 6, 0, 0, 0]);
-        d
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(&vec![7; (w * h * 4) as usize]).unwrap();
+        wr.finish().unwrap();
+        out
+    }
+
+    /// The items of a feed, with owned bytes
+    fn scan(s: &mut ApcScanner, bytes: &[u8]) -> Vec<(bool, Vec<u8>)> {
+        let mut items = Vec::new();
+        s.feed(bytes, |i| match i {
+            Item::Pass(b) => items.push((false, b.to_vec())),
+            Item::Apc(a) => items.push((true, a)),
+        });
+        items
+    }
+
+    fn passed(items: &[(bool, Vec<u8>)]) -> Vec<u8> {
+        items.iter().filter(|i| !i.0).flat_map(|i| i.1.clone()).collect()
     }
 
     fn images() -> Images {
@@ -603,12 +703,22 @@ mod tests {
     #[test]
     fn scanner_splits_commands() {
         let mut s = ApcScanner::default();
-        let items = s.feed(b"ab\x1b_Ga=q,i=1;AAAA\x1b\\cd\x1b[0m");
+        let items = scan(&mut s, b"ab\x1b_Ga=q,i=1;AAAA\x1b\\cd\x1b[0m");
         assert_eq!(
             items,
-            vec![Item::Pass(b"ab".to_vec()), Item::Apc(b"a=q,i=1;AAAA".to_vec()), Item::Pass(b"cd\x1b[0m".to_vec())]
+            vec![(false, b"ab".to_vec()), (true, b"a=q,i=1;AAAA".to_vec()), (false, b"cd\x1b[0m".to_vec())]
         );
-        assert!(s.idle());
+        assert!(s.state == State::Ground);
+    }
+
+    #[test]
+    fn scanner_keeps_a_last_esc_for_the_next_read() {
+        let mut s = ApcScanner::default();
+        assert_eq!(scan(&mut s, b"ab\x1b"), vec![(false, b"ab".to_vec())]);
+        assert_eq!(scan(&mut s, b"[0m"), vec![(false, b"\x1b".to_vec()), (false, b"[0m".to_vec())]);
+        scan(&mut s, b"\x1b");
+        assert_eq!(scan(&mut s, b"_Gi=1\x1b\\"), vec![(true, b"i=1".to_vec())]);
+        assert_eq!(passed(&scan(&mut s, b"\x1b\x1b_Gi=2\x1b\\")), b"\x1b");
     }
 
     #[test]
@@ -616,25 +726,17 @@ mod tests {
         let mut s = ApcScanner::default();
         let mut items = Vec::new();
         for b in b"x\x1b_Gi=2;QQ\x1b\\y\x1b]0;t\x07" {
-            items.extend(s.feed(&[*b]));
+            items.extend(scan(&mut s, &[*b]));
         }
-        let pass: Vec<u8> =
-            items.iter().filter_map(|i| if let Item::Pass(p) = i { Some(p.clone()) } else { None }).flatten().collect();
-        assert_eq!(pass, b"xy\x1b]0;t\x07");
-        assert!(items.contains(&Item::Apc(b"i=2;QQ".to_vec())));
+        assert_eq!(passed(&items), b"xy\x1b]0;t\x07");
+        assert!(items.contains(&(true, b"i=2;QQ".to_vec())));
     }
 
     #[test]
     fn scanner_drops_other_apc_and_cancelled() {
         let mut s = ApcScanner::default();
-        let pass: Vec<u8> = s
-            .feed(b"a\x1b_Xjunk\x1b\\b")
-            .into_iter()
-            .filter_map(|i| if let Item::Pass(p) = i { Some(p) } else { None })
-            .flatten()
-            .collect();
-        assert_eq!(pass, b"ab");
-        assert_eq!(s.feed(b"\x1b_Gi=1\x18z"), vec![Item::Pass(b"z".to_vec())]);
+        assert_eq!(passed(&scan(&mut s, b"a\x1b_Xjunk\x1b\\b")), b"ab");
+        assert_eq!(scan(&mut s, b"\x1b_Gi=1\x18z"), vec![(false, b"z".to_vec())]);
     }
 
     #[test]
@@ -751,6 +853,53 @@ mod tests {
             cmd(&mut i, &format!("a=t,i={},f=24,s=2048,v=1365,q=2", n + 1), &big[..2048 * 1365 * 3]);
         }
         assert!(i.image_ids().len() < 10);
+    }
+
+    #[test]
+    fn many_tiny_images_do_not_fill_the_memory() {
+        let mut i = images();
+        for n in 0..(MAX_IMAGES + 50) {
+            cmd(&mut i, &format!("a=t,i={},f=24,s=1,v=1,q=2", n + 1), &[0; 3]);
+        }
+        assert_eq!(i.image_ids().len(), MAX_IMAGES);
+        assert!(i.bytes <= MAX_IMAGES * MIN_COST);
+    }
+
+    #[test]
+    fn a_png_is_encoded_again_and_a_big_one_is_refused() {
+        let mut i = images();
+        // A text chunk after the header must not reach the real terminal
+        let mut data = Vec::new();
+        let mut enc = png::Encoder::new(&mut data, 3, 2);
+        enc.set_color(png::ColorType::Rgb);
+        enc.add_text_chunk("secret".into(), "abc".into()).unwrap();
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(&[1; 18]).unwrap();
+        wr.finish().unwrap();
+        assert!(data.windows(6).any(|w| w == b"secret"));
+        cmd(&mut i, "a=t,i=1,f=100,q=2", &data);
+        let img = i.image(i.image_ids()[0]).unwrap().clone();
+        assert_eq!((img.width, img.height), (3, 2));
+        assert!(!img.data.windows(6).any(|w| w == b"secret"));
+        // A header that says 16384 x 16384 decodes to 1 GiB
+        let mut bomb = png(1, 1);
+        bomb[16..24].copy_from_slice(&[0, 0, 0x40, 0, 0, 0, 0x40, 0]);
+        assert!(String::from_utf8_lossy(&cmd(&mut i, "a=t,i=2,f=100", &bomb).reply).contains("too big"));
+        // Bad pixel data after a good header
+        let mut broken = png(4, 4);
+        broken.truncate(40);
+        assert!(String::from_utf8_lossy(&cmd(&mut i, "a=t,i=3,f=100", &broken).reply).contains("EBADPNG"));
+    }
+
+    #[test]
+    fn a_delete_that_changes_nothing_keeps_the_version() {
+        let mut i = images();
+        cmd(&mut i, "a=T,i=1,f=100,q=2", &png(10, 20));
+        let v = i.version();
+        cmd(&mut i, "a=d,d=i,i=99", b"");
+        assert_eq!(i.version(), v);
+        cmd(&mut i, "a=d,d=a", b"");
+        assert_ne!(i.version(), v);
     }
 
     #[test]

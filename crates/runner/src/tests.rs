@@ -1,5 +1,6 @@
 //! Runner and client over an in-memory pipe
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use roboport_core::config::Config;
@@ -1213,13 +1214,7 @@ async fn a_thread_on_screen_is_not_archived_until_the_client_leaves() {
     let r = Runner::with_store(timer_config(), dir.0.clone());
     let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
-    let view = View {
-        conn: 77,
-        thread: sid,
-        viewport: Size::new(40, 10),
-        seen: Default::default(),
-        images: Default::default(),
-    };
+    let view = View { conn: 77, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
     r.attach(Profile::Owner, &view).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -1309,24 +1304,20 @@ async fn only_the_focused_pane_can_copy() {
 // ---- kitty images ----
 
 #[tokio::test]
-async fn images_go_to_the_client_once_and_drop_with_the_pane() {
+async fn images_go_to_the_client_once_and_drop_on_a_thread_change() {
     let dir = TmpDir::new("images");
     let r = Runner::with_store(timer_config(), dir.0.clone());
     r.set_outer_colors(OuterColors { images: Some((8, 16)), ..Default::default() });
-    // A PNG header only: 16 x 32 pixels
-    let png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAgCAYAAAA=";
+    // 16 x 32 pixels
+    let png =
+        "iVBORw0KGgoAAAANSUhEUgAAABAAAAAgCAYAAAAbifjMAAAAGElEQVR42mNgGAWjYBSMglEwCkbBKEAFAAggAAFO0dv3AAAAAElFTkSuQmCC";
     let sid = sh_thread(&r, &format!("printf '\\033_Ga=T,f=100,i=1,q=2;{png}\\033\\\\'; sleep 30"));
-    let mut view = View {
-        conn: 5,
-        thread: sid,
-        viewport: Size::new(40, 10),
-        seen: Default::default(),
-        images: Default::default(),
-    };
+    let view = View { conn: 5, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
     r.attach(Profile::Owner, &view).unwrap();
+    let mut sent = HashMap::new();
     let mut first = Vec::new();
     until("image", || {
-        first = r.render_images(&mut view);
+        first = r.render_images(&view, &mut sent);
         !first.is_empty()
     })
     .await;
@@ -1334,7 +1325,17 @@ async fn images_go_to_the_client_once_and_drop_with_the_pane() {
     assert!(
         matches!(&first[1], ServerMsg::Placements { list, .. } if list.len() == 1 && list[0].cols == 2 && list[0].rows == 2)
     );
+    let ServerMsg::ImageData(d) = &first[0] else { unreachable!() };
+    let image = d.id;
     // Nothing changed: nothing is sent again
-    assert!(r.render_images(&mut view).is_empty());
+    assert!(r.render_images(&view, &mut sent).is_empty());
+    // Another thread: the client frees the images of the first one
+    let other = sh_thread(&r, "sleep 30");
+    let view = View { conn: 5, thread: other, viewport: Size::new(40, 10), seen: Default::default() };
+    r.attach(Profile::Owner, &view).unwrap();
+    let out = r.render_images(&view, &mut sent);
+    assert!(out.iter().any(|m| matches!(m, ServerMsg::ImageDrop(ids) if ids == &[image])), "{out:?}");
+    assert!(out.iter().any(|m| matches!(m, ServerMsg::Placements { list, .. } if list.is_empty())));
+    assert!(r.render_images(&view, &mut sent).is_empty());
     r.shutdown();
 }

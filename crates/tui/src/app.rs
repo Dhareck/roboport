@@ -441,7 +441,7 @@ impl App {
                     self.pending_attach = Some(id);
                 }
             }
-            ServerMsg::ImageData(d) => self.images.on_data(d),
+            ServerMsg::ImageData(d) => self.images.on_data(&d),
             ServerMsg::Placements { pane, list } => self.images.on_placements(pane, list),
             ServerMsg::ImageDrop(ids) => self.images.on_drop(&ids),
             ServerMsg::PaneUpdate(u) => self.screens.entry(u.pane).or_default().apply(u),

@@ -450,7 +450,11 @@ A program can show images with the kitty graphics protocol, for example `kitten 
 - The keys for crops (`x`, `y`, `w`, `h`) are ignored; `z` works only with `C=1`
 - The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
 - If a program gives only the width (`c`) or only the height (`r`), roboport tells your terminal only that size, so the image keeps its exact aspect
-- A pane keeps up to 64 MiB of image data; the oldest images go first
+- Limits for each pane; the oldest images go first:
+    - up to 256 images, and up to 64 MiB of image data (each image counts as at least 4 KiB)
+    - up to 256 MiB of pixels after decode
+- A PNG can have up to 64 MiB of pixels after decode, for example 4096 x 4096
+- When you go to another thread, your terminal frees the images of the thread that you left
 - Text copy and `roboport thread capture` show an image as blank cells
 
 ## Clipboard

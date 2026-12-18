@@ -525,7 +525,7 @@ pub enum ServerMsg {
     /// Answer to ListArchive, ShowArchive and RemoveArchive
     Archive(Vec<ArchiveInfo>),
     /// Pixels of an image that a pane of the attached thread shows
-    ImageData(ImageData),
+    ImageData(std::sync::Arc<ImageData>),
     /// All image placements of a pane; they replace the ones that the client had
     Placements {
         pane: PaneId,

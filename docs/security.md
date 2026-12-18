@@ -113,6 +113,11 @@ A program can send control sequences to the terminal, so roboport does not pass 
 - Clipboard writes (OSC 52) work only from the focused pane, up to 1 MiB
 - Escape strings that are too long are cut, and an oversize screen goes in several updates
 - A pane can draw only in its own area
+- Images (kitty graphics protocol):
+    - A program can send image data only directly, never as a file or shared memory, so it cannot make roboport read a file
+    - roboport decodes each PNG with size limits, and encodes the pixels again; your terminal never decodes bytes that came from the program
+    - Each pane has limits on the number of images, the bytes and the decoded pixels
+    - A pane shows only its own images, also if a program prints the placeholder of an image of another pane
 
 A program can draw a false roboport dialog in its own pane.
 The false dialog has no power, because the keys that you push in that pane go only to that program.

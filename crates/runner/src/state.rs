@@ -241,7 +241,6 @@ pub struct View {
     pub thread: ThreadId,
     pub viewport: Size,
     pub seen: HashMap<PaneId, Seen>,
-    pub images: HashMap<PaneId, ImagesSeen>,
 }
 
 pub struct Runner {
