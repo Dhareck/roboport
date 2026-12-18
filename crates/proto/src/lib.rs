@@ -376,6 +376,12 @@ pub enum ClientMsg {
         thread: ThreadId,
         index: usize,
     },
+    /// Move a tab to a new index; the tabs between shift. The active tab stays the same tab
+    MoveTab {
+        thread: ThreadId,
+        from: usize,
+        to: usize,
+    },
     Split {
         pane: PaneId,
         dir: SplitDir,

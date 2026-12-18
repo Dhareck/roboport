@@ -196,6 +196,7 @@ impl Conn {
             ClientMsg::PasteImage { pane, png } => r.paste_image(p, pane, png)?,
             ClientMsg::NewTab { thread, command } => r.new_tab(p, thread, command)?,
             ClientMsg::SelectTab { thread, index } => r.select_tab(p, thread, index)?,
+            ClientMsg::MoveTab { thread, from, to } => r.move_tab(p, thread, from, to)?,
             ClientMsg::Split { pane, dir, command } => r.split(p, pane, dir, command)?,
             ClientMsg::ClosePane(pane) => r.close_pane(p, pane)?,
             ClientMsg::FocusPane(pane) => r.focus_pane(p, pane)?,
