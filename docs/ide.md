@@ -328,7 +328,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
 | Project row | click: fold or unfold the project | `enter` |
-| Project row | right-click: menu with fold (f) | `f` |
+| Project row | right-click: menu with fold (f) | `tab` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |
 | Sidebar edge | drag: change the width | |
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |
