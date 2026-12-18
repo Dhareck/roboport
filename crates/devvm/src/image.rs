@@ -1,4 +1,4 @@
-//! VM root filesystem: built once per (base image, setup, guest agent), then copied per session
+//! VM root filesystem: built once per (base image, setup, guest agent), then copied per thread
 
 use std::fs::File;
 use std::os::fd::AsRawFd;
@@ -122,7 +122,7 @@ fn recently_used(key_dir: &Path) -> bool {
     stamp.and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age < KEEP_USED))
 }
 
-/// Removes the disks of older builds. Sessions have their own copies, so this is safe while VMs run
+/// Removes the disks of older builds. Threads have their own copies, so this is safe while VMs run
 async fn prune(dir: &Path, keep: &str, log: &(dyn Fn(&str) + Sync)) {
     // Deleting a disk takes a while, so it runs on a blocking thread
     let (d, k) = (dir.to_path_buf(), keep.to_owned());
@@ -189,8 +189,8 @@ async fn build(cfg: &DevVm, key: &str, work: &Path, guest_id: &str, log: &(dyn F
     Ok(())
 }
 
-/// Per-session copy of the base disk; instant on btrfs and xfs
-pub fn session_disk(base: &Path, dest: &Path) -> Result<()> {
+/// Per-thread copy of the base disk; instant on btrfs and xfs
+pub fn thread_disk(base: &Path, dest: &Path) -> Result<()> {
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p)?;
     }

@@ -18,10 +18,10 @@ flowchart LR
 
 ## Phase 0: Foundation (done)
 - The runner, the protocol and the terminal emulation
-- The IDE: sidebar, tabs, splits, composer and session finder
+- The IDE: sidebar, tabs, splits, composer and thread finder
 - The CLI: `new`, `attach`, `ls`, `kill`, `capture`, `send` and `runner`
-- DevVM sessions with a network proxy, stored secrets and `fetch` of the VM branch
-- The agent API: helper sessions and requests for more access, with an approval band in the IDE
+- DevVM threads with a network proxy, stored secrets and `fetch` of the VM branch
+- The agent API: helper threads and requests for more access, with an approval band in the IDE
 - CI for tests and checks, and the documents in `docs/`
 
 ## Phase 1: Daily comfort (v1.1)
@@ -30,10 +30,10 @@ Aim: roboport is pleasant for one person on one machine.
 Done:
 - Zoom the active pane
 - Resize panes with the keyboard
-- Mouse use: drag split lines and the sidebar edge, hover hints, tab and pane buttons, session menu, mouse in popups
-- Terminal title with the number of waiting sessions and the pane title
+- Mouse use: drag split lines and the sidebar edge, hover hints, tab and pane buttons, thread menu, mouse in popups
+- Terminal title with the number of waiting threads and the pane title
 - A clear message and a one-key replacement for a runner with another protocol version
-- A question about helper sessions if you kill a parent session
+- A question about helper threads if you kill a parent thread
 - Shell completions for the CLI
 - All documents pass the style checks
 - A real DevVM test of the agent API limits (`devvm/check-agent-limits.sh`)
@@ -46,12 +46,12 @@ Gate for the release: the DevVM checks pass in a real VM.
 ## Phase 2: Trust and continuity (v1.2)
 Aim: an update or a restart does not lose work, and DevVM use feels safe.
 
-- Sessions come back after a runner restart (done)
-- A done state and an archive for sessions
-  - The archive and the restart of sessions use the same saved session record
+- Threads come back after a runner restart (done)
+- A done state and an archive for threads
+  - The archive and the restart of threads use the same saved thread record
   - Build them together
 - Review a DevVM branch before `fetch`
-- Settings for each project for DevVM sessions
+- Settings for each project for DevVM threads
 - Search in the pane scrollback
 
 ## Phase 3: Reach (v2)
@@ -60,7 +60,7 @@ The order of the points below can change.
 
 - Remote runner over SSH; the remote profile and `runner stdio` are the base
 - A read-only view of the agent's files in a DevVM
-- Raw passthrough for single-pane naked sessions
+- Raw passthrough for single-pane naked threads
 
 ## Phase 4: Platform (later)
 Aim: more ways to reach the same runner.
@@ -87,6 +87,6 @@ Aim: more ways to reach the same runner.
 - Keep one note for each release
 
 ## Risks
-- The protocol changes often, and each change needs a restart of the runner; saved sessions lower the cost of that restart
+- The protocol changes often, and each change needs a restart of the runner; saved threads lower the cost of that restart
 - DevVM depends on rootless podman and vsock, so DevVM is the hardest part to test
 - Remote and web access raise the cost of a security mistake

@@ -17,7 +17,7 @@ Cool features that are different from the rest:
 ## documentation
 - [First steps](docs/getting-started.md)
 - [The IDE](docs/ide.md)
-- [DevVM sessions](docs/devvm.md)
+- [DevVM threads](docs/devvm.md)
 - [Security model](docs/security.md)
 - [All documentation](docs/README.md)
 

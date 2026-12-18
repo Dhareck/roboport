@@ -17,7 +17,7 @@ pub struct RepoSetup {
     pub host_root: PathBuf,
     /// Directory name under the agent home
     pub dir_name: String,
-    /// Branch the session works on, in the VM and on the host
+    /// Branch the thread works on, in the VM and on the host
     pub branch: String,
     /// HTTPS URL of the origin remote
     pub origin: Option<String>,
@@ -49,7 +49,7 @@ pub struct Prepared {
     pub bundle_size: usize,
 }
 
-/// Branch names from session names: lower case, a-z 0-9 and -
+/// Branch names from thread names: lower case, a-z 0-9 and -
 pub fn branch_slug(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars().flat_map(|c| c.to_lowercase()) {
@@ -63,7 +63,7 @@ pub fn branch_slug(name: &str) -> String {
         }
     }
     let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() { "session".into() } else { out }
+    if out.is_empty() { "thread".into() } else { out }
 }
 
 /// Shell single quotes
@@ -162,7 +162,7 @@ pub async fn prepare(r: &RepoSetup, work: &Path) -> Result<Prepared> {
     Ok(Prepared { files, script, bundle_size })
 }
 
-/// Copies the session branch from the VM into the host repo. Returns the new tip, one line
+/// Copies the thread branch from the VM into the host repo. Returns the new tip, one line
 pub async fn fetch_back(vm: &VmHandle, r: &RepoSetup) -> Result<String> {
     let out_path = format!("{STAGE}/out.bundle");
     let (code, out) = vm
@@ -306,13 +306,13 @@ pub fn unfetched(meta: &Meta, host_tip: Option<&str>) -> u32 {
     }
 }
 
-/// Tip of the session branch in the host repo; reads a ref only
+/// Tip of the thread branch in the host repo; reads a ref only
 pub async fn host_tip(r: &RepoSetup) -> Option<String> {
     let rev = format!("refs/heads/{}^{{commit}}", r.branch);
     git_str(&r.host_root, &["rev-parse", "--verify", "-q", &rev]).await
 }
 
-/// Reads tip, counts, stat and diff of the session branch in the VM. `host_tip` comes from `host_tip`
+/// Reads tip, counts, stat and diff of the thread branch in the VM. `host_tip` comes from `host_tip`
 pub async fn review(vm: &VmHandle, r: &RepoSetup, host_tip: Option<&str>, with_diff: bool) -> Result<RawReview> {
     let base = r.base.get().context("the VM is not ready")?;
     let script = review_script(STAGE, &r.branch, base, host_tip, with_diff);
@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn slugs_and_urls() {
         assert_eq!(branch_slug("Fix the Login bug!"), "fix-the-login-bug");
-        assert_eq!(branch_slug("///"), "session");
+        assert_eq!(branch_slug("///"), "thread");
         assert_eq!(https_url("git@github.com:me/repo.git").as_deref(), Some("https://github.com/me/repo.git"));
         assert_eq!(https_url("ssh://git@github.com/me/repo").as_deref(), Some("https://github.com/me/repo"));
         assert_eq!(https_url("https://x.org/a").as_deref(), Some("https://x.org/a"));

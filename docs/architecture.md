@@ -22,7 +22,7 @@ flowchart LR
     proxy --> internet["allowed domains"]
 ```
 
-- The runner is the only long-lived process, and owns all sessions, terminals and VMs
+- The runner is the only long-lived process, and owns all threads, terminals and VMs
 - The IDE and the CLI are clients; they can disconnect and connect again at any time
 - The guest agent is PID 1 in each VM, and starts programs on PTYs for the runner
 
@@ -32,7 +32,7 @@ flowchart LR
 | `roboport-proto` | `crates/proto` | all message types, the frame format, the guest protocol |
 | `roboport-core` | `crates/core` | layout tree, configuration, paths, access rules, project detection, secrets |
 | `roboport-term` | `crates/term` | PTY start, terminal emulator (alacritty_terminal), key encoding, OSC and status detection |
-| `roboport-runner` | `crates/runner` | the runner: sessions, panes, rendering, socket server, daemon start |
+| `roboport-runner` | `crates/runner` | the runner: threads, panes, rendering, socket server, daemon start |
 | `roboport-tui` | `crates/tui` | the IDE and the full-screen attach view (ratatui) |
 | `roboport-devvm` | `crates/devvm` | VM start, image build, egress proxy, GitHub token swap, repo copy, config sync |
 | `roboport-guest` | `crates/guest` | the static guest agent for the VM |
@@ -44,20 +44,20 @@ flowchart LR
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
 - `HostToGuest` and `GuestToHost` in `crates/proto/src/guest.rs` are the VM protocol
 - `AgentRequest` and `AgentReply` in `crates/proto/src/agent.rs` are the agent API; they travel as bytes in `GuestToHost::Agent` and `HostToGuest::AgentReply`
-- The first client message must be `Hello`; the runner answers with its version, the profile and the number of sessions
+- The first client message must be `Hello`; the runner answers with its version, the profile and the number of threads
 - `ServerMsg::Hello`, `ServerMsg::Error` and `ClientMsg::Hello` must stay the first variants with the same fields
   - A client reads the answer to `Hello` from a runner of any version, and shows the user what to do on a version mismatch
   - A test in `crates/proto/src/lib.rs` checks the variant order
 - `PROTOCOL_VERSION` changes when the messages change
 
-## Saved sessions
-- `sessions.json` in the state folder holds 2 lists: `live`, the sessions of the running runner, and `offer`, the sessions of earlier runners
-  - Each list entry has the name, folder, harness, tab names and, for a DevVM session, the branch
-  - Helper sessions and raw commands are not in the lists
-  - One write changes both lists, so a crash never shows a session in both lists or in neither
+## Saved threads
+- `threads.json` in the state folder holds 2 lists: `live`, the threads of the running runner, and `offer`, the threads of earlier runners
+  - Each list entry has the name, folder, harness, tab names and, for a DevVM thread, the branch
+  - Helper threads and raw commands are not in the lists
+  - One write changes both lists, so a crash never shows a thread in both lists or in neither
 - The runner writes the file at most every second and only if the live list changed
 - `Saved` in `crates/runner/src/saved.rs` holds the lists under one lock; take that lock before the state lock
-- A stop writes the live list a last time and freezes it under the same lock, then ends the sessions, so the stop does not save an empty list
+- A stop writes the live list a last time and freezes it under the same lock, then ends the threads, so the stop does not save an empty list
 - A new runner moves the live list into the offer
   - An empty live list never replaces an offer
   - Equal entries show once, and the offer keeps the newest 20 entries
@@ -67,7 +67,7 @@ flowchart LR
 ## The runner
 - `Runner` in `crates/runner/src/state.rs` holds all state in one mutex
   - Lock order: the state lock first, then a pane lock
-- Each pane has a `Backend`: `Local` (a PTY on the host) or `Vm` (a program in the session VM)
+- Each pane has a `Backend`: `Local` (a PTY on the host) or `Vm` (a program in the thread VM)
 - For a local pane, a reader thread feeds the output into the emulator
 - For a VM pane, the VM event task feeds the output; the pane id is also the process id in the guest
 - After each change, the runner bumps a generation counter; each client connection then sends the changed lines only
@@ -75,9 +75,9 @@ flowchart LR
 - The server sends slow replies (for example `Fetch`) from a separate task, so the IDE stays responsive
 
 ## A DevVM start, step by step
-1. `create_session` calls `start_vm`, which returns a `VmHandle` at once; messages wait in a queue
+1. `create_thread` calls `start_vm`, which returns a `VmHandle` at once; messages wait in a queue
 2. In parallel, the VM task decrypts the secrets, makes the git bundle, and collects the sync files
-3. The VM task builds or reuses the image, then copies the image for the session (a reflink copy on btrfs)
+3. The VM task builds or reuses the image, then copies the image for the thread (a reflink copy on btrfs)
 4. podman starts Cloud Hypervisor; the runner connects to the guest agent on vsock port 1024
 5. The runner writes the files into the VM, runs the CA setup and the repo setup, and waits for their end
 6. The runner sends the queued `Exec` messages; each `Exec` gets the secret variables
@@ -110,19 +110,19 @@ sequenceDiagram
 ## The agent API path
 1. `roboport-agent` writes 1 frame to `/run/roboport/agent.sock` in the VM
 2. The guest agent sends the bytes as `GuestToHost::Agent { id, data }`, without decoding
-3. `route_vm_events` gives the bytes to `Runner::agent_request` with the session id of that VM link
+3. `route_vm_events` gives the bytes to `Runner::agent_request` with the thread id of that VM link
 4. `crates/runner/src/agent.rs` decodes with `from_payload` (16 KiB limit, no extra bytes) and checks the fields in `plan_child`
 5. `policy::widening` in `crates/core/src/policy.rs` lists the access that the parent does not have
 6. Empty list: `create_inner` starts the helper; else the runner sends `ServerMsg::Approval` to subscribed owner clients and waits for `ClientMsg::Approve`
 7. The runner sends `HostToGuest::AgentReply`; the guest agent writes the bytes back to `roboport-agent`
 
-- Each DevVM session has its own `Access` (network, secrets, GitHub); `start_vm` puts the `Access` into the VM config
+- Each DevVM thread has its own `Access` (network, secrets, GitHub); `start_vm` puts the `Access` into the VM config
 - The IDE draws the approval band in `Areas::approval`, below all other areas; see `crates/tui/src/app.rs`
 
 ## Repo copy and fetch
 - `repo::prepare` makes `git bundle create HEAD --branches --tags` and `git diff HEAD --binary` on the host
-- The VM clones the bundle, applies the patch, sets `origin` and the git identity, and makes the session branch
-- `repo::fetch_back` makes a bundle of the session branch in the VM, reads the bundle with `ReadFile`, and runs `git fetch` on the host
+- The VM clones the bundle, applies the patch, sets `origin` and the git identity, and makes the thread branch
+- `repo::fetch_back` makes a bundle of the thread branch in the VM, reads the bundle with `ReadFile`, and runs `git fetch` on the host
 - The host never runs git in a folder that the VM can write
 
 ```mermaid
@@ -134,7 +134,7 @@ sequenceDiagram
     R->>G: WriteFile (bundle and patch)
     G->>G: clone, apply patch, set origin, make branch roboport/name-id
     Note over G: the agent works and commits
-    R->>G: Exec git bundle create (session branch)
+    R->>G: Exec git bundle create (thread branch)
     G-->>R: ReadFile (bundle)
     R->>H: git fetch with fsckObjects into roboport/name-id
 ```
@@ -151,7 +151,7 @@ cargo fmt --all
 - The guest agent and `roboport-agent` must build for `x86_64-unknown-linux-musl` with static linking; `devvm/guest.Containerfile` does the build in podman
 
 ## Test with a separate runner
-Use a separate runner, so tests do not touch your own sessions:
+Use a separate runner, so tests do not touch your own threads:
 
 ```bash
 export ROBOPORT_RUNTIME_DIR=/tmp/rp-test/rt XDG_STATE_HOME=/tmp/rp-test/state

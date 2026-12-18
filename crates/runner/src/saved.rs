@@ -1,4 +1,4 @@
-//! The list of sessions that a runner writes to disk, so that a later runner can offer to restore it
+//! The list of threads that a runner writes to disk, so that a later runner can offer to restore it
 
 use std::fs;
 use std::io::Write;
@@ -19,7 +19,7 @@ pub const MAX_SCREEN_ROWS: usize = 100;
 pub const MAX_SCREEN_COLS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedSession {
+pub struct SavedThread {
     pub name: String,
     /// The user gave the name
     pub named: bool,
@@ -27,7 +27,7 @@ pub struct SavedSession {
     pub harness: Option<String>,
     /// Tab names; the first tab runs the harness or the shell
     pub tabs: Vec<String>,
-    /// A DevVM session cannot restart, only its branch is left
+    /// A DevVM thread cannot restart, only its branch is left
     pub devvm: bool,
     pub branch: Option<String>,
     /// Conversation id from a Claude hook; None when no hook reported one
@@ -35,7 +35,7 @@ pub struct SavedSession {
     pub claude_session: Option<String>,
 }
 
-impl SavedSession {
+impl SavedThread {
     pub fn info(&self, id: u64, config: &Config) -> SavedInfo {
         SavedInfo {
             id,
@@ -53,32 +53,32 @@ impl SavedSession {
     }
 }
 
-/// A session that roboport stopped after it was done
+/// A thread that roboport stopped after it was done
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveRecord {
     /// Stays the same for the life of the record; `archive restore` takes it
     pub id: u64,
-    pub session: SavedSession,
+    pub thread: SavedThread,
     /// Unix seconds
     pub archived_at: u64,
     pub done_recap: Option<String>,
-    /// Text rows, so the user can see where the session stopped. A VM could write this text,
+    /// Text rows, so the user can see where the thread stopped. A VM could write this text,
     /// so the runner cleans it before it comes here
     pub last_screen: Vec<String>,
 }
 
 impl ArchiveRecord {
     pub fn info(&self, config: &Config, with_screen: bool) -> ArchiveInfo {
-        let h = self.session.harness.as_ref().and_then(|h| config.harness.get(h));
+        let h = self.thread.harness.as_ref().and_then(|h| config.harness.get(h));
         ArchiveInfo {
             id: self.id,
-            name: self.session.name.clone(),
-            cwd: self.session.cwd.clone(),
-            harness: self.session.harness.clone(),
-            devvm: self.session.devvm,
-            branch: self.session.branch.clone(),
+            name: self.thread.name.clone(),
+            cwd: self.thread.cwd.clone(),
+            harness: self.thread.harness.clone(),
+            devvm: self.thread.devvm,
+            branch: self.thread.branch.clone(),
             archived_at: self.archived_at,
-            conversation: self.session.claude_session.is_some() && h.is_some_and(|h| !h.resume_args.is_empty()),
+            conversation: self.thread.claude_session.is_some() && h.is_some_and(|h| !h.resume_args.is_empty()),
             resumes: h.is_some_and(|h| !h.continue_args.is_empty()),
             done_recap: self.done_recap.clone(),
             last_screen: if with_screen { self.last_screen.clone() } else { Vec::new() },
@@ -99,20 +99,20 @@ pub fn trim_screen(rows: Vec<String>) -> Vec<String> {
 /// Both lists are in one file, so each change of the two lists is one atomic write
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedFile {
-    /// The sessions of the running runner
-    pub live: Vec<SavedSession>,
-    /// The sessions of earlier runners that the user can start again
-    pub offer: Vec<SavedSession>,
-    /// Sessions that roboport stopped after they were done
+    /// The threads of the running runner
+    pub live: Vec<SavedThread>,
+    /// The threads of earlier runners that the user can start again
+    pub offer: Vec<SavedThread>,
+    /// Threads that roboport stopped after they were done
     #[serde(default)]
     pub archive: Vec<ArchiveRecord>,
 }
 
 struct Inner {
     /// With ids for clients
-    offer: Vec<(u64, SavedSession)>,
+    offer: Vec<(u64, SavedThread)>,
     /// The live list in the file
-    live: Vec<SavedSession>,
+    live: Vec<SavedThread>,
     archive: Vec<ArchiveRecord>,
     /// Set at shutdown, so the empty list of a stopped runner is never saved
     frozen: bool,
@@ -128,7 +128,7 @@ pub struct Saved {
 impl Saved {
     /// Reads the file of the last runner and moves its live list into the offer
     pub fn open(dir: Option<PathBuf>) -> Self {
-        let path = dir.map(|d| d.join("sessions.json"));
+        let path = dir.map(|d| d.join("threads.json"));
         let file = path.as_deref().map(read).unwrap_or_default();
         let had_live = !file.live.is_empty();
         let offer = merge(file.offer, file.live);
@@ -161,23 +161,23 @@ impl Saved {
 
     fn write(&self, inner: &Inner) {
         if let Err(e) = self.try_write(inner) {
-            tracing::warn!("cannot save the session list: {e}");
+            tracing::warn!("cannot save the thread list: {e}");
         }
     }
 
     /// Writes the live list if it changed. The snapshot runs under the lock, so it never follows a freeze
-    pub fn save_live(&self, snapshot: impl FnOnce() -> Vec<SavedSession>) {
+    pub fn save_live(&self, snapshot: impl FnOnce() -> Vec<SavedThread>) {
         self.save_locked(&mut self.lock(), snapshot);
     }
 
     /// Saves the live list a last time and stops all later saves
-    pub fn freeze(&self, snapshot: impl FnOnce() -> Vec<SavedSession>) {
+    pub fn freeze(&self, snapshot: impl FnOnce() -> Vec<SavedThread>) {
         let mut inner = self.lock();
         self.save_locked(&mut inner, snapshot);
         inner.frozen = true;
     }
 
-    fn save_locked(&self, inner: &mut Inner, snapshot: impl FnOnce() -> Vec<SavedSession>) {
+    fn save_locked(&self, inner: &mut Inner, snapshot: impl FnOnce() -> Vec<SavedThread>) {
         if self.path.is_none() || inner.frozen {
             return;
         }
@@ -193,12 +193,12 @@ impl Saved {
     }
 
     /// Starts the picked entries with `start`; `ids` empty means all that can restart
-    /// The lock stays taken, so the file never shows a session in both lists or in neither
+    /// The lock stays taken, so the file never shows a thread in both lists or in neither
     pub fn restore(
         &self,
         ids: &[u64],
-        mut start: impl FnMut(&SavedSession) -> anyhow::Result<()>,
-        snapshot: impl FnOnce() -> Vec<SavedSession>,
+        mut start: impl FnMut(&SavedThread) -> anyhow::Result<()>,
+        snapshot: impl FnOnce() -> Vec<SavedThread>,
     ) -> Vec<String> {
         let mut inner = self.lock();
         let mut failed = Vec::new();
@@ -221,17 +221,17 @@ impl Saved {
         failed
     }
 
-    /// Adds a record and writes the file. An error means that nothing was kept: the caller must not stop the session
+    /// Adds a record and writes the file. An error means that nothing was kept: the caller must not stop the thread
     pub fn add_archive(
         &self,
-        session: SavedSession,
+        thread: SavedThread,
         done_recap: Option<String>,
         last_screen: Vec<String>,
         now: u64,
     ) -> std::io::Result<u64> {
         let mut inner = self.lock();
         let id = inner.archive.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-        inner.archive.push(ArchiveRecord { id, session, archived_at: now, done_recap, last_screen });
+        inner.archive.push(ArchiveRecord { id, thread, archived_at: now, done_recap, last_screen });
         let extra = inner.archive.len().saturating_sub(MAX_ARCHIVE);
         let dropped: Vec<ArchiveRecord> = inner.archive.drain(..extra).collect();
         if let Err(e) = self.try_write(&inner) {
@@ -254,13 +254,13 @@ impl Saved {
         self.lock().archive.iter().find(|r| r.id == id).cloned()
     }
 
-    /// Starts the session of a record. The record goes only after `start` succeeded, and the live list
-    /// is saved in the same write, so the file never shows a session in both places or in neither
+    /// Starts the thread of a record. The record goes only after `start` succeeded, and the live list
+    /// is saved in the same write, so the file never shows a thread in both places or in neither
     pub fn restore_archive<T>(
         &self,
         id: u64,
         start: impl FnOnce(&ArchiveRecord) -> anyhow::Result<T>,
-        snapshot: impl FnOnce() -> Vec<SavedSession>,
+        snapshot: impl FnOnce() -> Vec<SavedThread>,
     ) -> anyhow::Result<T> {
         let mut inner = self.lock();
         let rec = inner
@@ -298,8 +298,8 @@ impl Saved {
 }
 
 /// The new entries come after the old ones; equal entries show once and only the newest stay
-fn merge(old: Vec<SavedSession>, new: Vec<SavedSession>) -> Vec<SavedSession> {
-    let mut out: Vec<SavedSession> = Vec::new();
+fn merge(old: Vec<SavedThread>, new: Vec<SavedThread>) -> Vec<SavedThread> {
+    let mut out: Vec<SavedThread> = Vec::new();
     for s in old.into_iter().chain(new) {
         out.retain(|o| *o != s);
         out.push(s);
@@ -310,7 +310,7 @@ fn merge(old: Vec<SavedSession>, new: Vec<SavedSession>) -> Vec<SavedSession> {
 }
 
 /// A missing file gives empty lists. A broken file gives empty lists too, but it is kept as
-/// `sessions.json.broken`, because the next save would replace it and lose the archive
+/// `threads.json.broken`, because the next save would replace it and lose the archive
 fn read(path: &Path) -> SavedFile {
     let Ok(bytes) = fs::read(path) else { return SavedFile::default() };
     serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -346,8 +346,8 @@ mod tests {
         d
     }
 
-    fn sample(name: &str) -> SavedSession {
-        SavedSession {
+    fn sample(name: &str) -> SavedThread {
+        SavedThread {
             name: name.into(),
             named: true,
             cwd: "/".into(),
@@ -368,11 +368,11 @@ mod tests {
         let d = dir("rt");
         let saved = Saved::open(Some(d.clone()));
         saved.save_live(|| vec![sample("a")]);
-        let file = d.join("sessions.json");
+        let file = d.join("threads.json");
         assert_eq!(read(&file).live, vec![sample("a")]);
         let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert!(!d.join("sessions.tmp").exists());
+        assert!(!d.join("threads.tmp").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -381,7 +381,7 @@ mod tests {
         let d = dir("old");
         fs::create_dir_all(&d).unwrap();
         let old = r#"{"live":[],"offer":[{"name":"a","named":true,"cwd":"/","harness":"claude","tabs":["1"],"devvm":false,"branch":null}]}"#;
-        fs::write(d.join("sessions.json"), old).unwrap();
+        fs::write(d.join("threads.json"), old).unwrap();
         let saved = Saved::open(Some(d.clone()));
         assert_eq!(names(&saved), ["a"]);
         fs::remove_dir_all(&d).unwrap();
@@ -391,10 +391,10 @@ mod tests {
     fn broken_file_gives_empty_lists() {
         let d = dir("bad");
         fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("sessions.json"), b"{ not json").unwrap();
+        fs::write(d.join("threads.json"), b"{ not json").unwrap();
         assert!(names(&Saved::open(Some(d.clone()))).is_empty());
         // The broken bytes stay for the user
-        assert_eq!(fs::read(d.join("sessions.json.broken")).unwrap(), b"{ not json");
+        assert_eq!(fs::read(d.join("threads.json.broken")).unwrap(), b"{ not json");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -404,7 +404,7 @@ mod tests {
         Saved::open(Some(d.clone())).save_live(|| vec![sample("a")]);
         let second = Saved::open(Some(d.clone()));
         assert_eq!(names(&second), ["a"]);
-        assert!(read(&d.join("sessions.json")).live.is_empty());
+        assert!(read(&d.join("threads.json")).live.is_empty());
         // Another start with an empty live list keeps the offer
         assert_eq!(names(&Saved::open(Some(d.clone()))), ["a"]);
         // A new live list adds to the offer
@@ -419,21 +419,21 @@ mod tests {
         let saved = Saved::open(Some(d.clone()));
         saved.freeze(|| vec![sample("a")]);
         saved.save_live(|| panic!("a frozen list takes no snapshot"));
-        assert_eq!(read(&d.join("sessions.json")).live, vec![sample("a")]);
+        assert_eq!(read(&d.join("threads.json")).live, vec![sample("a")]);
         fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn restore_moves_entries_to_the_live_list_in_one_write() {
         let d = dir("restore");
-        write(&d.join("sessions.json"), &SavedFile { offer: vec![sample("a"), sample("b")], ..Default::default() })
+        write(&d.join("threads.json"), &SavedFile { offer: vec![sample("a"), sample("b")], ..Default::default() })
             .unwrap();
         let saved = Saved::open(Some(d.clone()));
         let failed =
             saved.restore(&[], |s| if s.name == "b" { anyhow::bail!("no") } else { Ok(()) }, || vec![sample("a")]);
         assert_eq!(failed, ["b: no"]);
         assert_eq!(
-            read(&d.join("sessions.json")),
+            read(&d.join("threads.json")),
             SavedFile { live: vec![sample("a")], offer: vec![sample("b")], ..Default::default() }
         );
         fs::remove_dir_all(&d).unwrap();
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(archived(&saved), [(2, "b".into()), (3, "c".into())]);
         let again = Saved::open(Some(d.clone()));
         assert_eq!(archived(&again), [(2, "b".into()), (3, "c".into())]);
-        let mode = fs::metadata(d.join("sessions.json")).unwrap().permissions().mode() & 0o777;
+        let mode = fs::metadata(d.join("threads.json")).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -496,11 +496,11 @@ mod tests {
         let r: anyhow::Result<()> = saved.restore_archive(id, |_| anyhow::bail!("no"), || vec![sample("a")]);
         assert!(r.unwrap_err().to_string().contains("no"));
         assert_eq!(archived(&saved).len(), 1);
-        assert!(read(&d.join("sessions.json")).live.is_empty());
-        let n = saved.restore_archive(id, |r| Ok(r.session.name.clone()), || vec![sample("a")]).unwrap();
+        assert!(read(&d.join("threads.json")).live.is_empty());
+        let n = saved.restore_archive(id, |r| Ok(r.thread.name.clone()), || vec![sample("a")]).unwrap();
         assert_eq!(n, "a");
-        // One write: the record is gone and the session is in the live list
-        let file = read(&d.join("sessions.json"));
+        // One write: the record is gone and the thread is in the live list
+        let file = read(&d.join("threads.json"));
         assert_eq!((file.archive.len(), file.live), (0, vec![sample("a")]));
         assert!(saved.restore_archive(id, |_| Ok(()), Vec::new).is_err());
         fs::remove_dir_all(&d).unwrap();
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn offer_drops_duplicates_and_old_entries() {
-        let old: Vec<SavedSession> = (0..MAX_OFFER).map(|i| sample(&i.to_string())).collect();
+        let old: Vec<SavedThread> = (0..MAX_OFFER).map(|i| sample(&i.to_string())).collect();
         let out = merge(old, vec![sample("0"), sample("new")]);
         assert_eq!(out.len(), MAX_OFFER);
         assert_eq!(out[out.len() - 2..], [sample("0"), sample("new")]);

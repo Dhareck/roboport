@@ -1,5 +1,5 @@
 //! Agent API in the runner: checks requests from `roboport-agent` in a DevVM.
-//! The asking session comes from the VM link that carried the request, never from the request
+//! The asking thread comes from the VM link that carried the request, never from the request
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -14,7 +14,7 @@ pub const MAX_PROMPT: usize = 8 * 1024;
 pub const MAX_DOMAINS: usize = 32;
 pub const MAX_PORTS: usize = 8;
 pub const MAX_SECRETS: usize = 16;
-/// Live sessions that one session may start
+/// Live threads that one thread may start
 pub const MAX_CHILDREN: usize = 4;
 /// Helpers of helpers of helpers, no deeper
 pub const MAX_DEPTH: u8 = 3;
@@ -50,7 +50,7 @@ impl Bucket {
     }
 }
 
-/// A checked request for a new session
+/// A checked request for a new thread
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildPlan {
     pub name: String,
@@ -183,8 +183,7 @@ fn list_or_none(items: &[String]) -> String {
 
 /// Text of the approval prompt. All of it comes from checked values
 pub fn approval_lines(parent_name: &str, parent: &Access, plan: &ChildPlan) -> (String, Vec<ApprovalLine>) {
-    let title =
-        format!("DevVM session \"{}\" asks for a new DevVM session with more access", one_line(parent_name, 40));
+    let title = format!("DevVM thread \"{}\" asks for a new DevVM thread with more access", one_line(parent_name, 40));
     let line = |text: String| ApprovalLine { wider: false, text };
     let program = match &plan.command {
         CommandSpec::Harness { name, .. } => name.clone(),
@@ -195,14 +194,14 @@ pub fn approval_lines(parent_name: &str, parent: &Access, plan: &ChildPlan) -> (
     let mut lines = vec![
         line(format!("name: {}   program: {program}", plan.name)),
         line(format!(
-            "asking session has: presets {}; domains {}; secrets {}; GitHub {}",
+            "asking thread has: presets {}; domains {}; secrets {}; GitHub {}",
             list_or_none(&parent.network.presets),
             list_or_none(&parent.network.allow),
             list_or_none(&parent.secret_env.keys().cloned().collect::<Vec<_>>()),
             if parent.github { "yes" } else { "no" }
         )),
         line(format!(
-            "new session gets: presets {}; domains {}; ports {}; secrets {}; GitHub {}",
+            "new thread gets: presets {}; domains {}; ports {}; secrets {}; GitHub {}",
             list_or_none(&net.presets),
             list_or_none(&net.allow),
             list_or_none(&ports),

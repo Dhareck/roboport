@@ -21,7 +21,7 @@ fn argv(cmd: &str) -> CommandSpec {
 }
 
 fn create(cmd: &str, isolation: Isolation) -> ClientMsg {
-    ClientMsg::CreateSession(CreateSession {
+    ClientMsg::CreateThread(CreateThread {
         name: None,
         cwd: Some("/".into()),
         command: argv(cmd),
@@ -61,7 +61,7 @@ async fn create_attach_type_and_see_output() {
         })
         .await
         .unwrap();
-    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(30, 8) }).await.unwrap();
+    c.send(&ClientMsg::Attach { thread: id, viewport: Size::new(30, 8) }).await.unwrap();
     let info = runner.list(Profile::Owner).into_iter().find(|s| s.id == id).unwrap();
     let pane = info.tabs[0].active_pane;
     for ch in "hi".chars() {
@@ -86,7 +86,7 @@ async fn pane_is_resized_to_viewport() {
         })
         .await
         .unwrap();
-    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(33, 7) }).await.unwrap();
+    c.send(&ClientMsg::Attach { thread: id, viewport: Size::new(33, 7) }).await.unwrap();
     let screen = screen_until(&mut c, |s| s.iter().any(|l| l == "7 33")).await;
     assert!(screen.iter().any(|l| l == "7 33"), "screen: {screen:?}");
     runner.shutdown();
@@ -107,8 +107,8 @@ async fn remote_profile_cannot_go_naked_or_see_naked() {
         .unwrap_err();
     assert!(err.to_string().contains("naked"), "{err}");
     let list = remote
-        .request(&ClientMsg::ListSessions, |m| match m {
-            ServerMsg::Sessions(s) => Some(s),
+        .request(&ClientMsg::ListThreads, |m| match m {
+            ServerMsg::Threads(s) => Some(s),
             _ => None,
         })
         .await
@@ -131,7 +131,7 @@ async fn profile_can_only_be_lowered() {
 }
 
 #[tokio::test]
-async fn shell_session_ends_when_command_exits() {
+async fn shell_thread_ends_when_command_exits() {
     let runner = Runner::new(Config {
         runner: roboport_core::config::Runner { keep_exited: false, ..Default::default() },
         ..Config::default()
@@ -147,7 +147,7 @@ async fn shell_session_ends_when_command_exits() {
         .unwrap();
     let removed = tokio::time::timeout(
         Duration::from_secs(5),
-        c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::SessionRemoved(x) if x == id).then_some(())),
+        c.request(&ClientMsg::Ping, |m| matches!(m, ServerMsg::ThreadRemoved(x) if x == id).then_some(())),
     )
     .await;
     assert!(removed.is_ok());
@@ -171,22 +171,22 @@ async fn remote_profile_cannot_answer_approvals() {
 #[tokio::test]
 async fn closing_an_earlier_tab_keeps_the_active_tab() {
     let runner = Runner::new(Config::default());
-    let req = CreateSession {
+    let req = CreateThread {
         name: None,
         cwd: Some("/".into()),
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
     };
-    let id = runner.create_session(Profile::Owner, req).unwrap();
+    let id = runner.create_thread(Profile::Owner, req).unwrap();
     for _ in 0..3 {
         runner.new_tab(Profile::Owner, id, Some(argv("sleep 5"))).unwrap();
     }
     runner.select_tab(Profile::Owner, id, 2).unwrap();
-    let info = runner.session_info(Profile::Owner, id).unwrap();
+    let info = runner.thread_info(Profile::Owner, id).unwrap();
     let active = info.tabs[2].id;
     runner.close_pane(Profile::Owner, info.tabs[0].active_pane).unwrap();
-    let info = runner.session_info(Profile::Owner, id).unwrap();
+    let info = runner.thread_info(Profile::Owner, id).unwrap();
     assert_eq!(info.tabs[info.active_tab].id, active);
     runner.shutdown();
 }
@@ -203,11 +203,11 @@ async fn zoom_resizes_the_pane_and_restores_it() {
         })
         .await
         .unwrap();
-    let pane = runner.session_info(Profile::Owner, id).unwrap().tabs[0].active_pane;
+    let pane = runner.thread_info(Profile::Owner, id).unwrap().tabs[0].active_pane;
     runner.split(Profile::Owner, pane, SplitDir::Horizontal, Some(argv("sleep 5"))).unwrap();
     // The split makes the new pane active, so focus the first pane again
     runner.focus_pane(Profile::Owner, pane).unwrap();
-    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(41, 8) }).await.unwrap();
+    c.send(&ClientMsg::Attach { thread: id, viewport: Size::new(41, 8) }).await.unwrap();
     let sizes = |s: &[String]| s.iter().filter(|l| l.starts_with("8 ")).cloned().collect::<Vec<_>>();
     let screen = screen_until(&mut c, |s| sizes(s) == ["8 20"]).await;
     assert_eq!(sizes(&screen), ["8 20"], "screen: {screen:?}");
@@ -215,13 +215,13 @@ async fn zoom_resizes_the_pane_and_restores_it() {
     c.send(&ClientMsg::ToggleZoom(pane)).await.unwrap();
     let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 41")).await;
     assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 41"), "screen: {screen:?}");
-    let tab = &runner.session_info(Profile::Owner, id).unwrap().tabs[0];
+    let tab = &runner.thread_info(Profile::Owner, id).unwrap().tabs[0];
     assert_eq!(tab.zoomed, Some(pane));
 
     c.send(&ClientMsg::ToggleZoom(pane)).await.unwrap();
     let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 20") && sizes(s).len() == 3).await;
     assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 20"), "screen: {screen:?}");
-    assert_eq!(runner.session_info(Profile::Owner, id).unwrap().tabs[0].zoomed, None);
+    assert_eq!(runner.thread_info(Profile::Owner, id).unwrap().tabs[0].zoomed, None);
     runner.shutdown();
 }
 
@@ -237,9 +237,9 @@ async fn resize_pane_moves_the_split_line() {
         })
         .await
         .unwrap();
-    let pane = runner.session_info(Profile::Owner, id).unwrap().tabs[0].active_pane;
+    let pane = runner.thread_info(Profile::Owner, id).unwrap().tabs[0].active_pane;
     runner.split(Profile::Owner, pane, SplitDir::Horizontal, Some(argv("sleep 5"))).unwrap();
-    c.send(&ClientMsg::Attach { session: id, viewport: Size::new(41, 8) }).await.unwrap();
+    c.send(&ClientMsg::Attach { thread: id, viewport: Size::new(41, 8) }).await.unwrap();
     let sizes = |s: &[String]| s.iter().filter(|l| l.starts_with("8 ")).cloned().collect::<Vec<_>>();
     let screen = screen_until(&mut c, |s| sizes(s) == ["8 20"]).await;
     assert_eq!(sizes(&screen), ["8 20"], "screen: {screen:?}");
@@ -249,7 +249,7 @@ async fn resize_pane_moves_the_split_line() {
     assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 23"), "screen: {screen:?}");
 
     // The split line moves back by the 2 panes next to it
-    let panes = roboport_core::layout::panes(&runner.session_info(Profile::Owner, id).unwrap().tabs[0].layout);
+    let panes = roboport_core::layout::panes(&runner.thread_info(Profile::Owner, id).unwrap().tabs[0].layout);
     c.send(&ClientMsg::ResizeSplit { first: panes[0], second: panes[1], cells: -3 }).await.unwrap();
     let screen = screen_until(&mut c, |s| sizes(s).last().is_some_and(|l| l == "8 20")).await;
     assert_eq!(sizes(&screen).last().map(String::as_str), Some("8 20"), "screen: {screen:?}");
@@ -263,14 +263,14 @@ async fn resize_pane_moves_the_split_line() {
 async fn runner_tells_an_old_client_what_it_uses() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let runner = Runner::new(Config::default());
-    let req = CreateSession {
+    let req = CreateThread {
         name: None,
         cwd: Some("/".into()),
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
     };
-    runner.create_session(Profile::Owner, req).unwrap();
+    runner.create_thread(Profile::Owner, req).unwrap();
     let (mut client, server) = tokio::io::duplex(1 << 16);
     let (srd, swr) = tokio::io::split(server);
     tokio::spawn(crate::server::serve(runner.clone(), srd, swr, Profile::Owner));
@@ -287,7 +287,7 @@ async fn runner_tells_an_old_client_what_it_uses() {
         }
     }
     match &got[0] {
-        ServerMsg::Hello { version, sessions, .. } => assert_eq!((*version, *sessions), (PROTOCOL_VERSION, 1)),
+        ServerMsg::Hello { version, threads, .. } => assert_eq!((*version, *threads), (PROTOCOL_VERSION, 1)),
         other => panic!("first message: {other:?}"),
     }
     assert!(matches!(&got[1], ServerMsg::Error(e) if e.starts_with("protocol version 3")));
@@ -312,13 +312,13 @@ async fn mismatch_from(reply: Vec<u8>) -> crate::conn::ProtocolMismatch {
 
 #[tokio::test]
 async fn client_reports_a_runner_with_another_protocol() {
-    let hello = ServerMsg::Hello { version: 3, runner_version: "0.0.9".into(), profile: Profile::Owner, sessions: 2 };
+    let hello = ServerMsg::Hello { version: 3, runner_version: "0.0.9".into(), profile: Profile::Owner, threads: 2 };
     let m = mismatch_from(encode(&hello)).await;
     assert_eq!(m.runner_protocol, Some(3));
-    assert_eq!(m.sessions, Some(2));
+    assert_eq!(m.threads, Some(2));
     let text = m.to_string();
     assert!(text.contains("protocol 3, roboport 0.0.9"), "{text}");
-    assert!(text.contains("ends 2 sessions"), "{text}");
+    assert!(text.contains("ends 2 threads"), "{text}");
     assert!(text.ends_with("Run: roboport runner stop"), "{text}");
 }
 
@@ -328,8 +328,8 @@ async fn client_reports_a_runner_too_old_to_answer() {
     let mut frame = 3u32.to_le_bytes().to_vec();
     frame.extend([250, 250, 250]);
     let m = mismatch_from(frame).await;
-    assert_eq!(m, crate::conn::ProtocolMismatch { runner_protocol: None, runner_version: None, sessions: None });
-    assert!(m.to_string().contains("ends all its sessions"));
+    assert_eq!(m, crate::conn::ProtocolMismatch { runner_protocol: None, runner_version: None, threads: None });
+    assert!(m.to_string().contains("ends all its threads"));
 }
 
 /// A stream that fails on each read
@@ -368,29 +368,29 @@ async fn error_as_first_answer_is_a_refusal() {
     assert!(err.to_string().contains("refused the connection: busy"), "{err}");
 }
 
-fn plain_session(runner: &std::sync::Arc<Runner>) -> SessionId {
-    let req = CreateSession {
+fn plain_thread(runner: &std::sync::Arc<Runner>) -> ThreadId {
+    let req = CreateThread {
         name: None,
         cwd: Some("/".into()),
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
     };
-    runner.create_session(Profile::Owner, req).unwrap()
+    runner.create_thread(Profile::Owner, req).unwrap()
 }
 
-fn ids(runner: &std::sync::Arc<Runner>) -> Vec<SessionId> {
+fn ids(runner: &std::sync::Arc<Runner>) -> Vec<ThreadId> {
     runner.list(Profile::Owner).into_iter().map(|s| s.id).collect()
 }
 
 #[tokio::test]
 async fn kill_without_helpers_keeps_them() {
     let runner = Runner::new(Config::default());
-    let parent = plain_session(&runner);
+    let parent = plain_thread(&runner);
     let child = runner.create_helper_for_test(parent, "sleep 5").unwrap();
     let grandchild = runner.create_helper_for_test(child, "sleep 5").unwrap();
-    let other = plain_session(&runner);
-    runner.kill_session(Profile::Owner, parent, false).unwrap();
+    let other = plain_thread(&runner);
+    runner.kill_thread(Profile::Owner, parent, false).unwrap();
     let left = ids(&runner);
     assert!(!left.contains(&parent));
     assert!(left.contains(&child) && left.contains(&grandchild) && left.contains(&other));
@@ -400,13 +400,13 @@ async fn kill_without_helpers_keeps_them() {
 #[tokio::test]
 async fn kill_with_helpers_kills_all_descendants() {
     let runner = Runner::new(Config::default());
-    let parent = plain_session(&runner);
+    let parent = plain_thread(&runner);
     let child = runner.create_helper_for_test(parent, "sleep 5").unwrap();
     let grandchild = runner.create_helper_for_test(child, "sleep 5").unwrap();
-    let other = plain_session(&runner);
-    runner.kill_session(Profile::Owner, parent, true).unwrap();
+    let other = plain_thread(&runner);
+    runner.kill_thread(Profile::Owner, parent, true).unwrap();
     assert_eq!(ids(&runner), [other]);
-    assert!(runner.session_info(Profile::Owner, grandchild).is_none());
+    assert!(runner.thread_info(Profile::Owner, grandchild).is_none());
     runner.shutdown();
 }
 
@@ -427,18 +427,18 @@ impl Drop for TmpDir {
     }
 }
 
-/// The file that a runner leaves with one live session
-fn save_live(dir: &TmpDir, s: crate::saved::SavedSession) {
+/// The file that a runner leaves with one live thread
+fn save_live(dir: &TmpDir, s: crate::saved::SavedThread) {
     let file = crate::saved::SavedFile { live: vec![s], ..Default::default() };
-    crate::saved::write(&dir.0.join("sessions.json"), &file).unwrap();
+    crate::saved::write(&dir.0.join("threads.json"), &file).unwrap();
 }
 
 fn offer(r: &Runner) -> Vec<SavedInfo> {
     r.saved_list(Profile::Owner).unwrap()
 }
 
-fn session_req(name: &str, command: CommandSpec) -> CreateSession {
-    CreateSession {
+fn thread_req(name: &str, command: CommandSpec) -> CreateThread {
+    CreateThread {
         name: Some(name.into()),
         cwd: Some("/".into()),
         command,
@@ -448,13 +448,13 @@ fn session_req(name: &str, command: CommandSpec) -> CreateSession {
 }
 
 #[tokio::test]
-async fn saved_sessions_survive_a_stop_and_restore() {
+async fn saved_threads_survive_a_stop_and_restore() {
     let dir = TmpDir::new("restore");
     let a = Runner::with_store(Config::default(), dir.0.clone());
-    let sid = a.create_session(Profile::Owner, session_req("alpha", CommandSpec::Shell)).unwrap();
+    let sid = a.create_thread(Profile::Owner, thread_req("alpha", CommandSpec::Shell)).unwrap();
     a.new_tab(Profile::Owner, sid, None).unwrap();
-    // A raw command and a helper session are not saved
-    plain_session(&a);
+    // A raw command and a helper thread are not saved
+    plain_thread(&a);
     a.create_helper_for_test(sid, "sleep 5").unwrap();
     a.shutdown();
     // The stopped runner must not save its empty list
@@ -472,7 +472,7 @@ async fn saved_sessions_survive_a_stop_and_restore() {
     assert!(offer(&b).is_empty());
     b.shutdown();
 
-    // The restored session was live when b stopped, so the next runner offers it once, not twice
+    // The restored thread was live when b stopped, so the next runner offers it once, not twice
     let c = Runner::with_store(Config::default(), dir.0.clone());
     assert_eq!(offer(&c).len(), 1);
     c.dismiss_saved(Profile::Owner).unwrap();
@@ -495,8 +495,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
         },
     );
     let a = Runner::with_store(config.clone(), dir.0.clone());
-    a.create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
-        .unwrap();
+    a.create_thread(Profile::Owner, thread_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None })).unwrap();
     a.shutdown();
 
     let b = Runner::with_store(config, dir.0.clone());
@@ -518,7 +517,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
 #[tokio::test]
 async fn devvm_entries_are_listed_but_never_restored() {
     let dir = TmpDir::new("lost");
-    let lost = crate::saved::SavedSession {
+    let lost = crate::saved::SavedThread {
         name: "vm1".into(),
         named: true,
         cwd: "/".into(),
@@ -548,7 +547,7 @@ async fn saved_messages_work_over_the_protocol() {
     let dir = TmpDir::new("proto");
     save_live(
         &dir,
-        crate::saved::SavedSession {
+        crate::saved::SavedThread {
             name: "s".into(),
             named: false,
             cwd: "/".into(),
@@ -560,7 +559,7 @@ async fn saved_messages_work_over_the_protocol() {
         },
     );
     let r = Runner::with_store(Config::default(), dir.0.clone());
-    // A remote client cannot see the names and folders of naked sessions
+    // A remote client cannot see the names and folders of naked threads
     let mut remote = connect(&r, Profile::Remote).await;
     let err = remote.request(&ClientMsg::ListSaved, |_| None::<()>).await.unwrap_err();
     assert!(err.to_string().contains("only the owner"), "{err}");
@@ -588,58 +587,58 @@ async fn remote_cannot_use_a_project_with_more_access() {
     let wide = dir.0.join("wide");
     std::fs::create_dir_all(&wide).unwrap();
     let runner = Runner::new(cfg);
-    let req = CreateSession {
+    let req = CreateThread {
         name: None,
         cwd: Some(wide),
         command: CommandSpec::Shell,
         isolation: Isolation::DevVm,
         size: Size::new(40, 10),
     };
-    let e = runner.create_session(Profile::Remote, req).unwrap_err().to_string();
+    let e = runner.create_thread(Profile::Remote, req).unwrap_err().to_string();
     assert!(e.contains("project wide") && e.contains("any public domain"), "{e}");
 }
 
 #[tokio::test]
-async fn review_needs_a_devvm_session() {
+async fn review_needs_a_devvm_thread() {
     let runner = Runner::new(Config::default());
-    let req = CreateSession {
+    let req = CreateThread {
         name: None,
         cwd: None,
         command: CommandSpec::Shell,
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
     };
-    let sid = runner.create_session(Profile::Owner, req).unwrap();
+    let sid = runner.create_thread(Profile::Owner, req).unwrap();
     let e = runner.review(Profile::Owner, sid).await.unwrap_err().to_string();
-    assert!(e.contains("not a DevVM session"), "{e}");
-    // A remote client cannot see a naked session at all
+    assert!(e.contains("not a DevVM thread"), "{e}");
+    // A remote client cannot see a naked thread at all
     let e = runner.review(Profile::Remote, sid).await.unwrap_err().to_string();
-    assert!(e.contains("no such session"), "{e}");
+    assert!(e.contains("no such thread"), "{e}");
     let e = runner.check_unfetched(Profile::Owner, 999).await.unwrap_err().to_string();
-    assert!(e.contains("no such session"), "{e}");
+    assert!(e.contains("no such thread"), "{e}");
     // No VM means no count, never 0
-    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().unfetched, None);
-    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().dirty, None);
+    assert_eq!(runner.thread_info(Profile::Owner, sid).unwrap().unfetched, None);
+    assert_eq!(runner.thread_info(Profile::Owner, sid).unwrap().dirty, None);
     let e = runner.check_branch(Profile::Owner, sid).await.unwrap_err().to_string();
-    assert!(e.contains("not a DevVM session"), "{e}");
+    assert!(e.contains("not a DevVM thread"), "{e}");
     runner.shutdown();
 }
 
 // ---- done mark ----
 
-fn sh_session(runner: &std::sync::Arc<Runner>, script: &str) -> SessionId {
-    let req = CreateSession {
+fn sh_thread(runner: &std::sync::Arc<Runner>, script: &str) -> ThreadId {
+    let req = CreateThread {
         name: None,
         cwd: Some("/".into()),
         command: argv(script),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
     };
-    runner.create_session(Profile::Owner, req).unwrap()
+    runner.create_thread(Profile::Owner, req).unwrap()
 }
 
-fn done_of(runner: &Runner, sid: SessionId) -> Option<DoneBy> {
-    runner.session_info(Profile::Owner, sid).unwrap().done
+fn done_of(runner: &Runner, sid: ThreadId) -> Option<DoneBy> {
+    runner.thread_info(Profile::Owner, sid).unwrap().done
 }
 
 async fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -652,8 +651,8 @@ async fn until(what: &str, mut f: impl FnMut() -> bool) {
     panic!("timeout: {what}");
 }
 
-fn first_pane(runner: &Runner, sid: SessionId) -> PaneId {
-    runner.session_info(Profile::Owner, sid).unwrap().tabs[0].panes[0].id
+fn first_pane(runner: &Runner, sid: ThreadId) -> PaneId {
+    runner.thread_info(Profile::Owner, sid).unwrap().tabs[0].panes[0].id
 }
 
 fn key(c: char) -> InputEvent {
@@ -663,24 +662,24 @@ fn key(c: char) -> InputEvent {
 #[tokio::test]
 async fn done_mark_is_set_and_removed() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "sleep 30");
+    let sid = sh_thread(&runner, "sleep 30");
     assert_eq!(done_of(&runner, sid), None);
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
     runner.mark_done(Profile::Owner, sid, false, false, None).unwrap();
     assert_eq!(done_of(&runner, sid), None);
-    // A remote client cannot see a naked session, so it cannot mark it
+    // A remote client cannot see a naked thread, so it cannot mark it
     let e = runner.mark_done(Profile::Remote, sid, true, false, None).unwrap_err().to_string();
-    assert!(e.contains("no such session"), "{e}");
+    assert!(e.contains("no such thread"), "{e}");
     runner.shutdown();
 }
 
 #[tokio::test]
 async fn an_agent_hint_never_replaces_or_removes_a_user_mark() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "sleep 30");
+    let sid = sh_thread(&runner, "sleep 30");
     runner.mark_done(Profile::Owner, sid, true, true, Some("all tests pass\x1b[2J")).unwrap();
-    let info = runner.session_info(Profile::Owner, sid).unwrap();
+    let info = runner.thread_info(Profile::Owner, sid).unwrap();
     assert_eq!((info.done, info.done_recap.as_deref()), (Some(DoneBy::Agent), Some("all tests pass[2J")));
     // The user confirms the hint
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
@@ -694,7 +693,7 @@ async fn an_agent_hint_never_replaces_or_removes_a_user_mark() {
 #[tokio::test]
 async fn keys_and_pastes_clear_the_mark_but_focus_and_wheel_do_not() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "cat");
+    let sid = sh_thread(&runner, "cat");
     let pane = first_pane(&runner, sid);
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     runner.input(Profile::Owner, pane, InputEvent::Focus(true)).unwrap();
@@ -713,29 +712,29 @@ async fn keys_and_pastes_clear_the_mark_but_focus_and_wheel_do_not() {
 async fn a_redraw_keeps_the_mark_and_new_work_clears_it() {
     let runner = Runner::new(Config::default());
     // Plain output first, then a progress report that starts work
-    let sid = sh_session(&runner, "sleep 0.6; printf 'redraw'; sleep 0.6; printf '\\033]9;4;3\\007'; sleep 30");
+    let sid = sh_thread(&runner, "sleep 0.6; printf 'redraw'; sleep 0.6; printf '\\033]9;4;3\\007'; sleep 30");
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     until("output", || runner.capture(Profile::Owner, sid).unwrap().iter().any(|l| l.contains("redraw"))).await;
     assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
     until("work starts", || done_of(&runner, sid).is_none()).await;
-    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Working);
+    assert_eq!(runner.thread_info(Profile::Owner, sid).unwrap().status, AgentStatus::Working);
     runner.shutdown();
 }
 
 #[tokio::test]
 async fn a_waiting_hook_clears_the_mark() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "sleep 0.6; printf '\\033]7701;roboport;question\\007'; sleep 30");
+    let sid = sh_thread(&runner, "sleep 0.6; printf '\\033]7701;roboport;question\\007'; sleep 30");
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     until("question", || done_of(&runner, sid).is_none()).await;
-    assert_eq!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Question);
+    assert_eq!(runner.thread_info(Profile::Owner, sid).unwrap().status, AgentStatus::Question);
     runner.shutdown();
 }
 
 #[tokio::test]
 async fn a_new_tab_clears_the_mark() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "sleep 30");
+    let sid = sh_thread(&runner, "sleep 30");
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     runner.new_tab(Profile::Owner, sid, Some(argv("sleep 30"))).unwrap();
     assert_eq!(done_of(&runner, sid), None);
@@ -745,11 +744,11 @@ async fn a_new_tab_clears_the_mark() {
 #[tokio::test]
 async fn done_hook_in_a_pane_gives_an_agent_hint_that_the_user_can_confirm() {
     let runner = Runner::new(Config::default());
-    let sid = sh_session(&runner, "sleep 0.4; printf '\\033]7701;roboport;done\\007'; sleep 30");
+    let sid = sh_thread(&runner, "sleep 0.4; printf '\\033]7701;roboport;done\\007'; sleep 30");
     until("done hint", || done_of(&runner, sid).is_some()).await;
     assert_eq!(done_of(&runner, sid), Some(DoneBy::Agent));
     // The hint stops nothing
-    assert_ne!(runner.session_info(Profile::Owner, sid).unwrap().status, AgentStatus::Exited);
+    assert_ne!(runner.thread_info(Profile::Owner, sid).unwrap().status, AgentStatus::Exited);
     runner.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     assert_eq!(done_of(&runner, sid), Some(DoneBy::User));
     runner.shutdown();
@@ -774,7 +773,7 @@ fn id_harness() -> Config {
     config
 }
 
-async fn screen_has(r: &Runner, sid: SessionId, line: &str) -> bool {
+async fn screen_has(r: &Runner, sid: ThreadId, line: &str) -> bool {
     for _ in 0..50 {
         if r.capture(Profile::Owner, sid).unwrap().iter().any(|l| l == line) {
             return true;
@@ -789,12 +788,12 @@ async fn restore_resumes_the_conversation_that_a_hook_reported() {
     let dir = TmpDir::new("resume-id");
     let a = Runner::with_store(id_harness(), dir.0.clone());
     let sid = a
-        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .create_thread(Profile::Owner, thread_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
         .unwrap();
     assert!(screen_has(&a, sid, "ARGS:").await);
     a.shutdown();
     // The id is in the saved file
-    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join("sessions.json")).unwrap()).unwrap();
+    let file: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join("threads.json")).unwrap()).unwrap();
     assert_eq!(file["live"][0]["claude_session"], CONVERSATION);
 
     let b = Runner::with_store(id_harness(), dir.0.clone());
@@ -811,7 +810,7 @@ async fn a_harness_with_no_resume_args_continues_the_last_conversation() {
     config.harness.get_mut("h").unwrap().resume_args.clear();
     let a = Runner::with_store(config.clone(), dir.0.clone());
     let sid = a
-        .create_session(Profile::Owner, session_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
+        .create_thread(Profile::Owner, thread_req("h1", CommandSpec::Harness { name: "h".into(), prompt: None }))
         .unwrap();
     assert!(screen_has(&a, sid, "ARGS:").await);
     a.shutdown();
@@ -826,31 +825,31 @@ async fn a_harness_with_no_resume_args_continues_the_last_conversation() {
 async fn a_bad_conversation_id_is_refused_before_a_process_starts() {
     let runner = Runner::new(id_harness());
     let cmd = CommandSpec::ResumeId { name: "h".into(), id: "x; touch /tmp/pwned".into() };
-    let e = runner.create_session(Profile::Owner, session_req("bad", cmd)).unwrap_err().to_string();
+    let e = runner.create_thread(Profile::Owner, thread_req("bad", cmd)).unwrap_err().to_string();
     assert!(e.contains("not a conversation id"), "{e}");
     assert!(runner.list(Profile::Owner).is_empty());
     let mut none = id_harness();
     none.harness.get_mut("h").unwrap().resume_args.clear();
     let cmd = CommandSpec::ResumeId { name: "h".into(), id: CONVERSATION.into() };
-    let e = Runner::new(none).create_session(Profile::Owner, session_req("n", cmd)).unwrap_err().to_string();
+    let e = Runner::new(none).create_thread(Profile::Owner, thread_req("n", cmd)).unwrap_err().to_string();
     assert!(e.contains("cannot resume one conversation"), "{e}");
 }
 
 // ---- archive ----
 
-fn archive_req(runner: &std::sync::Arc<Runner>, name: &str, cmd: CommandSpec) -> SessionId {
-    runner.create_session(Profile::Owner, session_req(name, cmd)).unwrap()
+fn archive_req(runner: &std::sync::Arc<Runner>, name: &str, cmd: CommandSpec) -> ThreadId {
+    runner.create_thread(Profile::Owner, thread_req(name, cmd)).unwrap()
 }
 
 #[tokio::test]
-async fn an_archived_session_is_stopped_kept_and_restored_with_its_conversation() {
+async fn an_archived_thread_is_stopped_kept_and_restored_with_its_conversation() {
     let dir = TmpDir::new("archive");
     let r = Runner::with_store(id_harness(), dir.0.clone());
     let sid = archive_req(&r, "api", CommandSpec::Harness { name: "h".into(), prompt: None });
     assert!(screen_has(&r, sid, "ARGS:").await);
     r.mark_done(Profile::Owner, sid, true, true, Some("tests pass")).unwrap();
     let id = r.archive_now(sid).unwrap();
-    assert!(r.list(Profile::Owner).is_empty(), "the session stopped");
+    assert!(r.list(Profile::Owner).is_empty(), "the thread stopped");
 
     let list = r.archive_list(Profile::Owner).unwrap();
     assert_eq!(list.len(), 1);
@@ -874,7 +873,7 @@ async fn a_failed_archive_write_stops_nothing() {
     let blocker = dir.0.join("file");
     std::fs::write(&blocker, b"x").unwrap();
     let r = Runner::with_store(Config::default(), blocker.join("sub"));
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     assert!(r.archive_now(sid).is_err());
     assert_eq!(r.list(Profile::Owner).len(), 1);
     r.shutdown();
@@ -885,7 +884,7 @@ async fn a_devvm_record_shows_the_branch_and_cannot_restart() {
     let dir = TmpDir::new("archive-vm");
     let rec = crate::saved::ArchiveRecord {
         id: 4,
-        session: crate::saved::SavedSession {
+        thread: crate::saved::SavedThread {
             name: "vm1".into(),
             named: true,
             cwd: "/".into(),
@@ -900,7 +899,7 @@ async fn a_devvm_record_shows_the_branch_and_cannot_restart() {
         last_screen: vec!["bye".into()],
     };
     crate::saved::write(
-        &dir.0.join("sessions.json"),
+        &dir.0.join("threads.json"),
         &crate::saved::SavedFile { archive: vec![rec], ..Default::default() },
     )
     .unwrap();
@@ -919,7 +918,7 @@ async fn a_devvm_record_shows_the_branch_and_cannot_restart() {
 async fn only_the_owner_uses_the_archive_over_the_protocol() {
     let dir = TmpDir::new("archive-proto");
     let r = Runner::with_store(Config::default(), dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     r.archive_now(sid).unwrap();
     let mut remote = connect(&r, Profile::Remote).await;
     for msg in
@@ -957,10 +956,10 @@ async fn tick_for(r: &std::sync::Arc<Runner>, secs: f64) {
 }
 
 #[tokio::test]
-async fn a_session_that_the_user_marked_is_archived_after_the_time() {
+async fn a_thread_that_the_user_marked_is_archived_after_the_time() {
     let dir = TmpDir::new("timer");
     let r = Runner::with_store(timer_config(), dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     // Not marked: nothing happens
     tick_for(&r, 1.3).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -980,7 +979,7 @@ async fn a_session_that_the_user_marked_is_archived_after_the_time() {
 async fn a_hint_of_the_agent_never_starts_the_timer() {
     let dir = TmpDir::new("timer-hint");
     let r = Runner::with_store(timer_config(), dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, true, Some("done")).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -989,12 +988,12 @@ async fn a_hint_of_the_agent_never_starts_the_timer() {
 }
 
 #[tokio::test]
-async fn a_session_on_screen_is_not_archived_until_the_client_leaves() {
+async fn a_thread_on_screen_is_not_archived_until_the_client_leaves() {
     let dir = TmpDir::new("timer-view");
     let r = Runner::with_store(timer_config(), dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
-    let view = View { conn: 77, session: sid, viewport: Size::new(40, 10), seen: Default::default() };
+    let view = View { conn: 77, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
     r.attach(Profile::Owner, &view).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -1008,16 +1007,16 @@ async fn a_session_on_screen_is_not_archived_until_the_client_leaves() {
 }
 
 #[tokio::test]
-async fn a_session_with_helpers_is_not_archived_and_shows_a_warning() {
+async fn a_thread_with_helpers_is_not_archived_and_shows_a_warning() {
     let dir = TmpDir::new("timer-helper");
     let r = Runner::with_store(timer_config(), dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     r.create_helper_for_test(sid, "sleep 30").unwrap();
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 2);
-    let info = r.session_info(Profile::Owner, sid).unwrap();
-    assert_eq!(info.archive_hold.as_deref(), Some("has helper sessions"));
+    let info = r.thread_info(Profile::Owner, sid).unwrap();
+    assert_eq!(info.archive_hold.as_deref(), Some("has helper threads"));
     r.shutdown();
 }
 
@@ -1025,7 +1024,7 @@ async fn a_session_with_helpers_is_not_archived_and_shows_a_warning() {
 async fn a_new_input_stops_the_archive() {
     let dir = TmpDir::new("timer-input");
     let r = Runner::with_store(timer_config(), dir.0.clone());
-    let sid = sh_session(&r, "cat");
+    let sid = sh_thread(&r, "cat");
     let pane = first_pane(&r, sid);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1041,7 +1040,7 @@ async fn the_timer_is_off_with_zero() {
     let mut c = Config::default();
     c.runner.archive_after = 0;
     let r = Runner::with_store(c, dir.0.clone());
-    let sid = plain_session(&r);
+    let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
     tick_for(&r, 1.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -1072,10 +1071,10 @@ async fn only_the_focused_pane_can_copy() {
             })
             .await
             .unwrap();
-        c.send(&ClientMsg::Attach { session: id, viewport: Size::new(40, 10) }).await.unwrap();
+        c.send(&ClientMsg::Attach { thread: id, viewport: Size::new(40, 10) }).await.unwrap();
         if background {
             // A new tab takes the focus, so the first pane is in the background
-            c.send(&ClientMsg::NewTab { session: id, command: Some(argv("sleep 5")) }).await.unwrap();
+            c.send(&ClientMsg::NewTab { thread: id, command: Some(argv("sleep 5")) }).await.unwrap();
         }
         assert_eq!(gets_clipboard(&mut c, Duration::from_secs(3)).await, expected, "background: {background}");
     }

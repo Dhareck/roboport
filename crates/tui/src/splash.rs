@@ -103,7 +103,7 @@ pub fn draw(f: &mut Frame, area: Rect, art: &Art, t: Duration, prefix: &str) {
         Line::from(""),
         Line::from(Span::styled("roboport", Style::new().fg(th().project).add_modifier(Modifier::BOLD))),
         Line::from(""),
-        Line::from(vec![key(format!("{prefix} c")), Span::raw("   start a new session")]),
+        Line::from(vec![key(format!("{prefix} c")), Span::raw("   start a new thread")]),
         Line::from(vec![key(format!("{prefix} ?")), Span::raw("   all keys")]),
     ];
     let r = Rect::new(origin_x, origin_y + fh, fw, TEXT_ROWS);
@@ -147,7 +147,7 @@ mod tests {
         let s = render(60, 24, Duration::ZERO);
         assert!(s.contains("|_|=======|_|"), "{s}");
         assert!(s.contains("roboport"));
-        assert!(s.contains("ctrl+b c   start a new session"));
+        assert!(s.contains("ctrl+b c   start a new thread"));
         assert!(s.contains("=o="));
     }
 

@@ -13,7 +13,7 @@ fn app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
     app.term_size = Size::new(100, 30);
     let info = ApprovalInfo {
         id: 7,
-        session: 1,
+        thread: 1,
         title: "asks".into(),
         lines: vec![ApprovalLine { wider: true, text: "+ domain pypi.org".into() }],
     };
@@ -26,23 +26,23 @@ fn sent(rx: &mut tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) -> Vec<ClientM
 }
 
 #[test]
-fn notification_click_shows_the_session() {
+fn notification_click_shows_the_thread() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
     app.term_size = Size::new(100, 30);
-    app.sessions.insert(2, SessionInfo { id: 2, ..Default::default() });
+    app.threads.insert(2, ThreadInfo { id: 2, ..Default::default() });
     app.on_notify_click(9);
     assert_eq!(app.attached, None);
     app.on_notify_click(2);
     assert_eq!(app.attached, Some(2));
-    assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::Attach { session: 2, .. })));
+    assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::Attach { thread: 2, .. })));
 }
 
 #[test]
 fn helpers_nest_under_their_parent() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
-    let mk = |id, parent| SessionInfo {
+    let mk = |id, parent| ThreadInfo {
         id,
         name: format!("s{id}"),
         project: Some("p".into()),
@@ -53,18 +53,18 @@ fn helpers_nest_under_their_parent() {
     };
     // 1 has helpers 2 and 4, 2 has helper 3, and the parent of 5 is gone
     for s in [mk(1, None), mk(2, Some(1)), mk(3, Some(2)), mk(4, Some(1)), mk(5, Some(9))] {
-        app.sessions.insert(s.id, s);
+        app.threads.insert(s.id, s);
     }
     let rows: Vec<String> = app
         .tree_items()
         .into_iter()
         .filter_map(|(it, lead)| match it {
-            Item::Session(id) => Some(format!("{lead}{id}")),
+            Item::Thread(id) => Some(format!("{lead}{id}")),
             _ => None,
         })
         .collect();
     assert_eq!(rows, ["├ 1", "│ ├ 2", "│ │ └ 3", "│ └ 4", "└ 5"]);
-    assert_eq!(app.ordered_sessions(), [1, 2, 3, 4, 5]);
+    assert_eq!(app.ordered_threads(), [1, 2, 3, 4, 5]);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
     term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let buf = term.backend().buffer().clone();
@@ -112,7 +112,7 @@ fn resize_keys_repeat_while_the_menu_is_open() {
     let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
     let tab =
         TabInfo { id: 1, name: "1".into(), layout: Layout::Pane(5), active_pane: 5, zoomed: None, panes: Vec::new() };
-    app.sessions.insert(1, SessionInfo { id: 1, tabs: vec![tab], ..Default::default() });
+    app.threads.insert(1, ThreadInfo { id: 1, tabs: vec![tab], ..Default::default() });
     app.attached = Some(1);
     app.prefix_pending = true;
     let shift = |c| Event::Key(CKE::new(CK::Char(c), CM::SHIFT));
@@ -180,7 +180,7 @@ fn two_tab_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
             .map(|&p| PaneInfo { id: p, title: String::new(), status: AgentStatus::Idle, exit_code: None })
             .collect(),
     };
-    app.sessions.insert(1, SessionInfo { id: 1, tabs: vec![tab(1, &[11, 12]), tab(2, &[21])], ..Default::default() });
+    app.threads.insert(1, ThreadInfo { id: 1, tabs: vec![tab(1, &[11, 12]), tab(2, &[21])], ..Default::default() });
     app.attached = Some(1);
     (app, rx)
 }
@@ -199,12 +199,12 @@ fn sample_review() -> Review {
 }
 
 #[test]
-fn review_key_works_on_devvm_sessions_only() {
+fn review_key_works_on_devvm_threads_only() {
     let (mut app, mut rx) = two_tab_app();
     app.prefix_pending = true;
     app.on_event(key(CK::Char('G')));
     assert!(sent(&mut rx).is_empty() && app.review_pending.is_none());
-    app.sessions.get_mut(&1).unwrap().isolation = Isolation::DevVm;
+    app.threads.get_mut(&1).unwrap().isolation = Isolation::DevVm;
     app.prefix_pending = true;
     app.on_event(key(CK::Char('G')));
     assert_eq!(sent(&mut rx), [ClientMsg::Review(1)]);
@@ -269,7 +269,7 @@ fn review_view_cleans_and_expands_text() {
 #[test]
 fn sidebar_tag_never_shows_unknown_as_zero() {
     use crate::ui::vm_tag;
-    let s = |iso, branch: Option<&str>, n| SessionInfo {
+    let s = |iso, branch: Option<&str>, n| ThreadInfo {
         isolation: iso,
         branch: branch.map(Into::into),
         unfetched: n,
@@ -339,7 +339,7 @@ fn search_ends_when_the_active_pane_changes() {
     let (mut app, mut rx) = two_tab_app();
     app.screens.insert(11, Default::default());
     start_search(&mut app);
-    app.sessions.get_mut(&1).unwrap().tabs[0].active_pane = 12;
+    app.threads.get_mut(&1).unwrap().tabs[0].active_pane = 12;
     app.on_event(key(CK::Char('x')));
     assert!(app.search.is_none());
     let out = sent(&mut rx);
@@ -390,7 +390,7 @@ fn tab_buttons_close_and_create_tabs() {
     app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 31, 0));
-    assert_eq!(sent(&mut rx), [ClientMsg::NewTab { session: 1, command: None }]);
+    assert_eq!(sent(&mut rx), [ClientMsg::NewTab { thread: 1, command: None }]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 41, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
 }
@@ -403,7 +403,7 @@ fn popup_buttons_act_like_keys_and_outside_clicks_close() {
     app.hits.push((Rect::new(11, 13, 8, 1), Hit::Key('y')));
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 12, 13));
     assert!(app.overlay.is_none());
-    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+    assert_eq!(sent(&mut rx), [ClientMsg::KillThread { id: 1, with_helpers: false }]);
     // Outside click closes; inside click on no button keeps the popup
     app.overlay = Some(Overlay::ConfirmKill(1));
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 20, 11));
@@ -418,10 +418,10 @@ fn popup_buttons_act_like_keys_and_outside_clicks_close() {
 }
 
 #[test]
-fn right_click_opens_the_session_menu() {
+fn right_click_opens_the_thread_menu() {
     let (mut app, mut rx) = two_tab_app();
     app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
-    assert_eq!(app.items(), [Item::Project("~".into()), Item::Session(1)]);
+    assert_eq!(app.items(), [Item::Project("~".into()), Item::Thread(1)]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
     let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
     assert_eq!(menu.id, 1);
@@ -466,7 +466,7 @@ fn pane_buttons_show_only_on_hover_and_never_overlap() {
 #[test]
 fn closing_the_last_tab_asks_first() {
     let (mut app, mut rx) = two_tab_app();
-    app.sessions.get_mut(&1).unwrap().tabs.truncate(1);
+    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
     app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
     app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
     assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
@@ -533,7 +533,7 @@ fn titled(statuses: &[AgentStatus], pane_title: &str) -> App {
             zoomed: None,
             panes: vec![pane],
         };
-        app.sessions.insert(id, SessionInfo { id, status: *st, tabs: vec![tab], ..Default::default() });
+        app.threads.insert(id, ThreadInfo { id, status: *st, tabs: vec![tab], ..Default::default() });
     }
     app
 }
@@ -572,7 +572,7 @@ fn app_with_helper() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
     for (id, parent) in [(1, None), (2, Some(1)), (3, None)] {
-        app.sessions.insert(id, SessionInfo { id, parent, ..Default::default() });
+        app.threads.insert(id, ThreadInfo { id, parent, ..Default::default() });
     }
     (app, rx)
 }
@@ -582,10 +582,10 @@ fn kill_dialog_offers_helpers() {
     let (mut app, mut rx) = app_with_helper();
     app.overlay = Some(Overlay::ConfirmKill(1));
     app.on_event(key(CK::Char('a')));
-    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: true }]);
+    assert_eq!(sent(&mut rx), [ClientMsg::KillThread { id: 1, with_helpers: true }]);
     app.overlay = Some(Overlay::ConfirmKill(1));
     app.on_event(key(CK::Char('y')));
-    assert_eq!(sent(&mut rx), [ClientMsg::KillSession { id: 1, with_helpers: false }]);
+    assert_eq!(sent(&mut rx), [ClientMsg::KillThread { id: 1, with_helpers: false }]);
     // Draw the dialog with the helper count
     app.term_size = Size::new(80, 24);
     app.overlay = Some(Overlay::ConfirmKill(1));
@@ -593,7 +593,7 @@ fn kill_dialog_offers_helpers() {
     term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let buf = term.backend().buffer().clone();
     let text: String = (0..24).flat_map(|y| (0..80).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
-    assert!(text.contains("It has 1 helper session."), "{text}");
+    assert!(text.contains("It has 1 helper thread."), "{text}");
 }
 
 #[test]
@@ -615,8 +615,8 @@ fn review_popup_draws_without_control_characters() {
     small.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
 }
 
-fn mk_done(id: u64, parent: Option<u64>, status: AgentStatus, done: Option<DoneBy>) -> SessionInfo {
-    SessionInfo {
+fn mk_done(id: u64, parent: Option<u64>, status: AgentStatus, done: Option<DoneBy>) -> ThreadInfo {
+    ThreadInfo {
         id,
         name: format!("s{id}"),
         project: Some("p".into()),
@@ -628,14 +628,14 @@ fn mk_done(id: u64, parent: Option<u64>, status: AgentStatus, done: Option<DoneB
     }
 }
 
-fn done_app(list: Vec<SessionInfo>) -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+fn done_app(list: Vec<ThreadInfo>) -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let mut cfg = Config::default();
     cfg.ui.notifications = false;
     let mut app = App::new(Mode::Ide, cfg, "/".into(), tx).unwrap();
     app.term_size = Size::new(100, 30);
     for s in list {
-        app.sessions.insert(s.id, s);
+        app.threads.insert(s.id, s);
     }
     (app, rx)
 }
@@ -644,7 +644,7 @@ fn shown(app: &App) -> Vec<String> {
     app.items()
         .into_iter()
         .filter_map(|it| match it {
-            Item::Session(id) => Some(format!("s{id}")),
+            Item::Thread(id) => Some(format!("s{id}")),
             Item::More { count, .. } => Some(format!("more{count}")),
             Item::Project(_) => None,
         })
@@ -652,18 +652,18 @@ fn shown(app: &App) -> Vec<String> {
 }
 
 #[test]
-fn a_done_session_collapses_at_once() {
+fn a_done_thread_collapses_at_once() {
     let (app, _rx) = done_app(vec![
         mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
         mk_done(2, None, AgentStatus::Idle, None),
         mk_done(3, None, AgentStatus::Exited, Some(DoneBy::Agent)),
     ]);
-    // The idle session that is not done stays: its last activity is new
+    // The idle thread that is not done stays: its last activity is new
     assert_eq!(shown(&app), ["s2", "more2"]);
 }
 
 #[test]
-fn a_done_session_stays_visible_when_it_is_attached_waits_or_has_a_busy_helper() {
+fn a_done_thread_stays_visible_when_it_is_attached_waits_or_has_a_busy_helper() {
     let (mut app, _rx) = done_app(vec![
         mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)),
         mk_done(2, None, AgentStatus::Question, Some(DoneBy::User)),
@@ -685,11 +685,11 @@ fn the_done_key_marks_confirms_and_removes() {
     ]);
     app.focus = Focus::Sidebar;
     let expect = |id: u64, done: bool, app: &mut App, rx: &mut _| {
-        let idx = app.items().iter().position(|it| *it == Item::Session(id)).unwrap();
+        let idx = app.items().iter().position(|it| *it == Item::Thread(id)).unwrap();
         app.selected = idx;
         app.on_event(key(CK::Char('D')));
-        let msg = ClientMsg::MarkDone { session: id, done, hint: false, recap: None };
-        assert_eq!(sent(rx), [msg], "session {id}");
+        let msg = ClientMsg::MarkDone { thread: id, done, hint: false, recap: None };
+        assert_eq!(sent(rx), [msg], "thread {id}");
     };
     expect(1, true, &mut app, &mut rx);
     // The key turns a hint of the agent into a mark of the user
@@ -705,12 +705,12 @@ fn the_prefix_menu_has_the_done_key() {
 }
 
 #[test]
-fn the_prefix_done_key_acts_on_the_session_on_screen() {
+fn the_prefix_done_key_acts_on_the_thread_on_screen() {
     let (mut app, mut rx) = done_app(vec![mk_done(5, None, AgentStatus::Idle, None)]);
     app.attached = Some(5);
     app.prefix_pending = true;
     app.on_event(key(CK::Char('D')));
-    assert_eq!(sent(&mut rx), [ClientMsg::MarkDone { session: 5, done: true, hint: false, recap: None }]);
+    assert_eq!(sent(&mut rx), [ClientMsg::MarkDone { thread: 5, done: true, hint: false, recap: None }]);
 }
 
 #[test]
@@ -718,17 +718,17 @@ fn a_new_recap_of_an_agent_gives_one_notice() {
     let (mut app, _rx) = done_app(vec![]);
     let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::Agent));
     s.done_recap = Some("tests pass".into());
-    app.sessions.insert(1, s.clone());
+    app.threads.insert(1, s.clone());
     assert_eq!(app.done_notice(1, None), Some(("roboport: s1".into(), "tests pass".into())));
     // The same text again: no second notice
     assert_eq!(app.done_notice(1, Some(&s)), None);
     // A mark of the user has no notice, and a mark with no recap has none
     s.done = Some(DoneBy::User);
-    app.sessions.insert(1, s.clone());
+    app.threads.insert(1, s.clone());
     assert_eq!(app.done_notice(1, None), None);
     s.done = Some(DoneBy::Agent);
     s.done_recap = None;
-    app.sessions.insert(1, s);
+    app.threads.insert(1, s);
     assert_eq!(app.done_notice(1, None), None);
 }
 
@@ -739,21 +739,21 @@ fn the_footer_note_shows_the_recap_of_the_selected_row() {
     let (mut app, _rx) = done_app(vec![s]);
     app.attached = Some(1);
     app.focus = Focus::Sidebar;
-    app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+    app.selected = app.items().iter().position(|it| *it == Item::Thread(1)).unwrap();
     assert_eq!(app.selected_note().as_deref(), Some("done: tests pass"));
     app.focus = Focus::Panes;
     assert_eq!(app.selected_note(), None);
 }
 
 #[test]
-fn a_warning_mark_and_note_show_for_a_done_session_that_would_not_be_archived() {
+fn a_warning_mark_and_note_show_for_a_done_thread_that_would_not_be_archived() {
     let mut s = mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User));
     s.archive_hold = Some("3 commits not fetched".into());
     s.done_recap = Some("tests pass".into());
     let (mut app, _rx) = done_app(vec![s, mk_done(2, None, AgentStatus::Idle, Some(DoneBy::User))]);
     app.expanded.insert("p".into());
     app.focus = Focus::Sidebar;
-    app.selected = app.items().iter().position(|it| *it == Item::Session(1)).unwrap();
+    app.selected = app.items().iter().position(|it| *it == Item::Thread(1)).unwrap();
     // The warning wins over the recap
     assert_eq!(app.selected_note().as_deref(), Some("not archived: 3 commits not fetched"));
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
@@ -767,7 +767,7 @@ fn a_warning_mark_and_note_show_for_a_done_session_that_would_not_be_archived() 
 }
 
 #[test]
-fn the_done_icon_shows_only_for_an_idle_done_session() {
+fn the_done_icon_shows_only_for_an_idle_done_thread() {
     let mut working = mk_done(2, None, AgentStatus::Working, Some(DoneBy::User));
     working.name = "busy".into();
     let (mut app, _rx) = done_app(vec![mk_done(1, None, AgentStatus::Idle, Some(DoneBy::User)), working]);
@@ -809,7 +809,7 @@ fn saved_popup_keys() {
     term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
     let buf = term.backend().buffer().clone();
     let text: String = (0..30).flat_map(|y| (0..100).map(move |x| (x, y))).map(|(x, y)| buf[(x, y)].symbol()).collect();
-    assert!(text.contains("2 sessions from before the runner stopped"), "{text}");
+    assert!(text.contains("2 threads from before the runner stopped"), "{text}");
     assert!(text.contains("(resumes)") && text.contains("lost (DevVM), branch roboport/x"), "{text}");
     // Other keys keep the popup
     app.on_event(key(CK::Char('x')));

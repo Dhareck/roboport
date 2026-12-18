@@ -1,5 +1,5 @@
 # Secrets and tokens
-DevVM sessions need tokens, for example a Claude token for the login and a GitHub token for the push.
+DevVM threads need tokens, for example a Claude token for the login and a GitHub token for the push.
 The guide shows how to store the tokens, how roboport keeps the tokens safe, and where the tokens go.
 
 ## Store the Claude token
@@ -67,7 +67,7 @@ sequenceDiagram
     C-->>You: token
     You->>S: paste the token
     S->>F: systemd-creds encrypt (TPM and host key)
-    Note over R: a DevVM session starts
+    Note over R: a DevVM thread starts
     R->>F: systemd-creds decrypt
     R->>VM: token over vsock, kept in memory only
     VM->>VM: CLAUDE_CODE_OAUTH_TOKEN for each program
@@ -77,8 +77,8 @@ sequenceDiagram
 The VM never gets the real GitHub token.
 - The VM gets a fake token in `GH_TOKEN` and `GITHUB_TOKEN`, and a git setting that uses the fake token
 - The egress proxy swaps the fake token for the real token, but only on allowed requests
-- The allowed requests are the push to the session repository, git fetches, API reads, API writes to the session repository, and GraphQL queries
-- A GraphQL request with a mutation goes without a token, because a mutation names objects by id and the proxy cannot limit it to the session repository
+- The allowed requests are the push to the thread repository, git fetches, API reads, API writes to the thread repository, and GraphQL queries
+- A GraphQL request with a mutation goes without a token, because a mutation names objects by id and the proxy cannot limit it to the thread repository
   - `gh pr create` uses a mutation, so it fails in the VM; use `gh api repos/OWNER/REPO/pulls` instead
 - All other requests go without a token
 
@@ -94,7 +94,7 @@ sequenceDiagram
     participant P as egress proxy
     participant G as github.com
     A->>P: request with the fake token
-    P->>P: check the request: push to the session repo, fetch, API read, ...
+    P->>P: check the request: push to the thread repo, fetch, API read, ...
     alt allowed request
         P->>G: same request with the real token
     else other request
@@ -111,7 +111,7 @@ roboport secret set claude
 ```
 
 - `set` replaces the old value
-- A change applies to new DevVM sessions; running VMs keep the old value
+- A change applies to new DevVM threads; running VMs keep the old value
 
 ## Rules for safe use
 - Keep the network allowlist small, because the agent can read its own Claude token and can send the token to the allowed domains

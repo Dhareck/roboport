@@ -314,7 +314,7 @@ async fn run(
     {
         // The copy is instant on btrfs and xfs, and slow on other file systems
         let dest = spec.dir.join("rootfs.img");
-        tokio::task::spawn_blocking(move || image::session_disk(&base, &dest)).await??;
+        tokio::task::spawn_blocking(move || image::thread_disk(&base, &dest)).await??;
     }
 
     log("booting the VM");
@@ -482,7 +482,7 @@ async fn run(
     let mut reader_done = false;
     let mut exited = None;
     loop {
-        // A VM that dies while nothing is sent must still end the session
+        // A VM that dies while nothing is sent must still end the thread
         let cmd = tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(cmd) => cmd,

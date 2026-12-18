@@ -2,12 +2,12 @@
 This page lists every `roboport` command.
 Run `roboport <command> --help` to see the same information in the terminal.
 
-## Session targets
-Many commands take a `TARGET` that names a session.
-roboport finds the session in the order that follows:
-1. The session id, for example `3`
-2. The full session name, for example `review`
-3. The start of one session name, for example `rev`, if no other name starts with the same text
+## Thread targets
+Many commands take a `TARGET` that names a thread.
+roboport finds the thread in the order that follows:
+1. The thread id, for example `3`
+2. The full thread name, for example `review`
+3. The start of one thread name, for example `rev`, if no other name starts with the same text
 
 roboport ignores upper and lower case in names.
 
@@ -18,14 +18,14 @@ The same rules as pseudocode:
 
 ```text
 resolve(target):
-    if target is a number and a session has that id:
-        return that session
-    if a session name equals target (case ignored):
-        return that session
-    matches = sessions whose name starts with target (case ignored)
-    if matches has 1 session:  return that session
-    if matches is empty:       error "no session matches"
-    else:                      error "matches N sessions", with their names and ids
+    if target is a number and a thread has that id:
+        return that thread
+    if a thread name equals target (case ignored):
+        return that thread
+    matches = threads whose name starts with target (case ignored)
+    if matches has 1 thread:  return that thread
+    if matches is empty:       error "no thread matches"
+    else:                      error "matches N threads", with their names and ids
 ```
 
 ## roboport
@@ -41,7 +41,7 @@ Starts the runner first, if the runner does not run.
 roboport new [OPTIONS] [PROMPT]... [-- COMMAND...]
 ```
 
-Starts a new session and attaches to the session.
+Starts a new thread and attaches to the thread.
 
 | Option | Meaning |
 |---|---|
@@ -49,10 +49,10 @@ Starts a new session and attaches to the session.
 | `-H`, `--harness NAME` | the harness preset from the configuration; the default is `claude` |
 | `-s`, `--shell` | start a plain shell instead of an agent |
 | `-- COMMAND` | start this command instead of a harness |
-| `-n`, `--name NAME` | the session name; the default comes from the prompt |
+| `-n`, `--name NAME` | the thread name; the default comes from the prompt |
 | `-C`, `--cwd DIR` | the working folder; the default is the current folder |
-| `-d`, `--detach` | do not attach; print the session id |
-| `--vm` | start the session in a DevVM |
+| `-d`, `--detach` | do not attach; print the thread id |
+| `--vm` | start the thread in a DevVM |
 
 Examples:
 
@@ -68,19 +68,19 @@ roboport new --vm -C ~/dev/api "update the dependencies"
 roboport attach [TARGET]
 ```
 
-Shows one session full screen.
-With no target, attaches to the session with the most recent activity.
+Shows one thread full screen.
+With no target, attaches to the thread with the most recent activity.
 Push the prefix key and `d` to detach.
-A client cannot attach to the session that the client runs in.
+A client cannot attach to the thread that the client runs in.
 
 ## roboport ls
 ```bash
 roboport ls
 ```
 
-Lists the sessions with id, status, project, name, parent id, idle time and title.
-The status is `done` for an idle session that is marked as done.
-The parent id is `-` for a session that you started, and the id of the parent session for a helper session.
+Lists the threads with id, status, project, name, parent id, idle time and title.
+The status is `done` for an idle thread that is marked as done.
+The parent id is `-` for a thread that you started, and the id of the parent thread for a helper thread.
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
 
@@ -89,8 +89,8 @@ If the runner does not run, the command prints `runner is not running`.
 roboport saved
 ```
 
-Lists the sessions that the last runner saved before the runner stopped.
-The list has the name, a mark and the folder of each session.
+Lists the threads that the last runner saved before the runner stopped.
+The list has the name, a mark and the folder of each thread.
 
 | Mark | Meaning |
 |---|---|
@@ -107,13 +107,13 @@ The IDE shows the same list in a popup at the start of the IDE.
 roboport restore
 ```
 
-Starts all saved sessions again, except the DevVM sessions.
+Starts all saved threads again, except the DevVM threads.
 
-- A `claude` session starts as `claude --continue` in its folder, so the conversation comes back
-- A shell session starts a shell in its folder; each extra tab starts a shell
+- A `claude` thread starts as `claude --continue` in its folder, so the conversation comes back
+- A shell thread starts a shell in its folder; each extra tab starts a shell
 - roboport does not restore the splits of a tab; each tab has 1 pane
-- A session that cannot start stays in the saved list, and the command prints the reason
-- To forget the saved sessions, push `d` in the IDE popup
+- A thread that cannot start stays in the saved list, and the command prints the reason
+- To forget the saved threads, push `d` in the IDE popup
 
 ## roboport done
 ```bash
@@ -122,12 +122,12 @@ roboport done TARGET --undo
 roboport done --recap "tests pass"
 ```
 
-Marks a session as done, so it goes into the "N more..." line at once. See [Done sessions and the archive](ide.md#done-sessions-and-the-archive).
+Marks a thread as done, so it goes into the "N more..." line at once. See [Done threads and the archive](ide.md#done-threads-and-the-archive).
 
 - With a `TARGET` (a name or an id, as for `roboport fetch`), this is your own mark
-- With no `TARGET`, the command marks the session that it runs in (it reads `$ROBOPORT_SESSION`), as a hint of the agent
-  - A hint hides the session, but it never starts the archive timer, and it cannot remove your own mark
-  - This is the command for an agent in a naked session; in a DevVM the agent uses `roboport-agent done`
+- With no `TARGET`, the command marks the thread that it runs in (it reads `$ROBOPORT_THREAD`), as a hint of the agent
+  - A hint hides the thread, but it never starts the archive timer, and it cannot remove your own mark
+  - This is the command for an agent in a naked thread; in a DevVM the agent uses `roboport-agent done`
 - `--undo` removes the mark
 - `--recap TEXT` gives a short text; roboport shows it in a notification and in the footer of the IDE
 
@@ -139,14 +139,14 @@ roboport archive restore ID
 roboport archive rm ID
 ```
 
-Works with the sessions that roboport stopped after they were done. These commands start the runner if it is not running.
+Works with the threads that roboport stopped after they were done. These commands start the runner if it is not running.
 `ID` is the number in the first column of `ls`.
 
 | Command | What it does |
 |---|---|
 | `ls` | lists the records with id, name, mark, age and folder |
 | `show ID` | shows one record: the folder, the branch, the recap of the agent and the last screen |
-| `restore ID` | starts the session again and removes the record; a failed start keeps the record |
+| `restore ID` | starts the thread again and removes the record; a failed start keeps the record |
 | `rm ID` | forgets a record |
 
 | Mark | Meaning |
@@ -155,10 +155,10 @@ Works with the sessions that roboport stopped after they were done. These comman
 | `resumes last in folder` | roboport has no conversation id; a restore continues the last conversation in the folder |
 | `fresh start` | the harness cannot continue a conversation |
 | `shell` | a shell in the folder |
-| `lost (DevVM), branch B` | the VM disk is deleted, so the session cannot start again; the branch `B` in your repo has the commits |
+| `lost (DevVM), branch B` | the VM disk is deleted, so the thread cannot start again; the branch `B` in your repo has the commits |
 
 - The archive keeps the 200 newest records
-- The records are in `sessions.json` in the state folder (mode 0600), with the list of saved sessions
+- The records are in `threads.json` in the state folder (mode 0600), with the list of saved threads
 - Only the owner of the runner can use these commands
 
 ## roboport kill
@@ -167,26 +167,26 @@ roboport kill TARGET
 roboport kill TARGET --with-helpers
 ```
 
-Stops all programs of the session and removes the session.
-For a DevVM session, roboport also stops and removes the VM.
+Stops all programs of the thread and removes the thread.
+For a DevVM thread, roboport also stops and removes the VM.
 
-- Without `--with-helpers`, the helper sessions of the session continue to run and move to the top level
-- With `--with-helpers`, roboport also kills the helper sessions that the session started, and the helper sessions of those
+- Without `--with-helpers`, the helper threads of the thread continue to run and move to the top level
+- With `--with-helpers`, roboport also kills the helper threads that the thread started, and the helper threads of those
 
 ## roboport capture
 ```bash
 roboport capture [TARGET]
 ```
 
-Prints the visible text of the active pane of a session.
-Use this command in scripts, or to see a session without attaching.
+Prints the visible text of the active pane of a thread.
+Use this command in scripts, or to see a thread without attaching.
 
 ## roboport send
 ```bash
 roboport send TARGET [TEXT] [-k KEY]...
 ```
 
-Types text into the active pane of a session, then pushes the keys.
+Types text into the active pane of a thread, then pushes the keys.
 
 ```bash
 roboport send review "run the tests"  -k enter
@@ -204,22 +204,22 @@ Key names:
 roboport fetch TARGET
 ```
 
-Copies the session branch from the VM into your repository on the host.
-The command works for DevVM sessions only.
+Copies the thread branch from the VM into your repository on the host.
+The command works for DevVM threads only.
 
-After a fetch, roboport asks the VM again. If the VM has no commits that are not fetched and no files that are not committed, and the agent is idle, roboport marks the session as done and the command prints `(marked done)`.
+After a fetch, roboport asks the VM again. If the VM has no commits that are not fetched and no files that are not committed, and the agent is idle, roboport marks the thread as done and the command prints `(marked done)`.
 
 The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
 Your working tree and your current branch do not change.
-See [DevVM sessions](devvm.md#get-the-work-back).
+See [DevVM threads](devvm.md#get-the-work-back).
 
 ## roboport diff
 ```bash
 roboport diff TARGET
 ```
 
-Shows the diff stat and the diff of the session branch against its base commit.
-The command works for DevVM sessions only. `TARGET` is a name or an id, as for `roboport fetch`.
+Shows the diff stat and the diff of the thread branch against its base commit.
+The command works for DevVM threads only. `TARGET` is a name or an id, as for `roboport fetch`.
 
 - Git runs in the VM; your machine only reads the text
 - The first lines show the branch, the base and tip commits, the number of commits and the number of commits that are not fetched
@@ -253,9 +253,9 @@ Add 1 line to the start file of your shell:
 | fish | `~/.config/fish/config.fish` | `roboport completions fish \| source` |
 
 - `roboport att` and the tab key gives `attach`
-- `roboport attach` and the tab key shows the names of your sessions; type digits to see the ids
-- The session names complete only while the runner runs; completion never starts the runner
-- The commands that take a `TARGET` complete session names: `attach`, `kill`, `capture`, `send`, `fetch`, `diff` and `done`
+- `roboport attach` and the tab key shows the names of your threads; type digits to see the ids
+- The thread names complete only while the runner runs; completion never starts the runner
+- The commands that take a `TARGET` complete thread names: `attach`, `kill`, `capture`, `send`, `fetch`, `diff` and `done`
 - `archive show`, `archive restore` and `archive rm` complete the record ids
 
 ## roboport secret
@@ -278,12 +278,12 @@ roboport devvm build [--project NAME]
 ```
 
 Builds the VM disk image now, and prints its path.
-roboport also builds the image when the first DevVM session starts.
+roboport also builds the image when the first DevVM thread starts.
 If the image exists already, the command only prints the path.
 
 - With no option, the command uses the settings of the project of the current folder, if your config has a `[project.NAME]` table for it
 - `--project NAME` uses the settings of `[project.NAME]`; the command fails if the config has no such table
-- A project with its own `setup` gets its own image, so build it with this option to have the image ready before the first session
+- A project with its own `setup` gets its own image, so build it with this option to have the image ready before the first thread
 - The shell completes `NAME` from the project tables of your config
 - See [Settings for each project](devvm.md#settings-for-each-project)
 
@@ -296,9 +296,9 @@ roboport runner stdio [--profile owner|remote]
 ```
 
 - `start` runs the runner in the foreground; normally the first `roboport` command starts the runner for you
-- `stop` stops the runner, all sessions and all VMs
+- `stop` stops the runner, all threads and all VMs
 - `status` shows if the runner runs
 - `stdio` connects standard input and output to the runner; use this command as an SSH forced command
 
-The `remote` profile cannot see or start naked sessions.
+The `remote` profile cannot see or start naked threads.
 See [Security model](security.md#remote-access).

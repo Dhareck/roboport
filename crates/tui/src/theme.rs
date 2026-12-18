@@ -8,7 +8,7 @@ use ratatui::style::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
-    /// Focus, the session on screen, headings
+    /// Focus, the thread on screen, headings
     pub accent: Color,
     /// Secondary text and lines
     pub dim: Color,
@@ -27,7 +27,7 @@ pub struct Theme {
     pub attention: Color,
     pub ok: Color,
     pub error: Color,
-    /// A session that is marked done
+    /// A thread that is marked done
     pub done: Color,
     /// Project names in the sidebar
     pub project: Color,

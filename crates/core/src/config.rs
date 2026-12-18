@@ -103,7 +103,7 @@ pub struct DevVm {
     pub sync: Vec<String>,
     /// Secret with a GitHub token; the VM gets a fake one that the proxy swaps
     pub github_secret: String,
-    /// Allow OSC 52 clipboard writes from DevVM sessions, so copy in the VM reaches your clipboard
+    /// Allow OSC 52 clipboard writes from DevVM threads, so copy in the VM reaches your clipboard
     pub clipboard_write: bool,
 }
 
@@ -165,7 +165,7 @@ pub struct Ui {
     pub prefix: String,
     pub sidebar: bool,
     pub sidebar_width: u16,
-    /// Sessions idle for longer than this many seconds collapse under "N more..."
+    /// Threads idle for longer than this many seconds collapse under "N more..."
     pub collapse_idle_after: u64,
     /// Desktop notifications when an agent waits for input
     pub notifications: bool,
@@ -226,9 +226,9 @@ pub struct Runner {
     pub scrollback: usize,
     /// Keep panes of non-shell commands open after the command exits
     pub keep_exited: bool,
-    /// Allow OSC 52 clipboard writes from naked sessions
+    /// Allow OSC 52 clipboard writes from naked threads
     pub clipboard_write: bool,
-    /// Seconds after which roboport stops a session that you marked as done, and keeps a record. 0: never
+    /// Seconds after which roboport stops a thread that you marked as done, and keeps a record. 0: never
     pub archive_after: u64,
 }
 

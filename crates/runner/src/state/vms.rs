@@ -12,7 +12,7 @@ impl Runner {
 
     pub(super) fn start_vm(
         self: &Arc<Self>,
-        sid: SessionId,
+        sid: ThreadId,
         repo: Option<RepoSetup>,
         mut config: roboport_core::config::DevVm,
         access: &Access,
@@ -42,19 +42,19 @@ impl Runner {
         Ok(handle)
     }
 
-    /// Copies the session branch from its VM into the host repo
-    pub async fn fetch(&self, profile: Profile, sid: SessionId) -> Result<String> {
+    /// Copies the thread branch from its VM into the host repo
+    pub async fn fetch(&self, profile: Profile, sid: ThreadId) -> Result<String> {
         let vm = {
             let st = self.state();
-            self.check_session(&st, profile, sid)?;
-            st.sessions[&sid].vm.clone().context("not a DevVM session")?
+            self.check_thread(&st, profile, sid)?;
+            st.threads[&sid].vm.clone().context("not a DevVM thread")?
         };
-        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let r = vm.repo.as_ref().context("this thread has no repo")?;
         let tip = repo::fetch_back(&vm, r).await?;
         // The VM branch can have a new commit since the bundle; ask the VM what is left
         self.set_stale(sid);
         let left = self.refresh_one(sid).await.ok().flatten();
-        let status = self.session_info(Profile::Owner, sid).map(|i| i.status);
+        let status = self.thread_info(Profile::Owner, sid).map(|i| i.status);
         let done = status.is_some_and(|s| review::fetch_marks_done(left, s));
         if done {
             self.set_done(sid, DoneBy::Fetch, None);
@@ -64,38 +64,38 @@ impl Runner {
     }
 
     /// The VM is gone: the count is unknown from now on
-    pub(super) fn vm_stopped(&self, sid: SessionId) {
-        if let Some(s) = self.state().sessions.get_mut(&sid) {
+    pub(super) fn vm_stopped(&self, sid: ThreadId) {
+        if let Some(s) = self.state().threads.get_mut(&sid) {
             s.review.vm_stopped = true;
             s.review.unfetched = None;
             s.review.dirty = None;
         }
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
     }
 
-    pub(super) fn set_stale(&self, sid: SessionId) {
-        if let Some(s) = self.state().sessions.get_mut(&sid) {
+    pub(super) fn set_stale(&self, sid: ThreadId) {
+        if let Some(s) = self.state().threads.get_mut(&sid) {
             s.review.stale = true;
             s.review.checked = None;
         }
     }
 
-    /// The VM of a session with a repo
-    pub(super) fn repo_vm(&self, profile: Profile, sid: SessionId) -> Result<Arc<VmHandle>> {
+    /// The VM of a thread with a repo
+    pub(super) fn repo_vm(&self, profile: Profile, sid: ThreadId) -> Result<Arc<VmHandle>> {
         let st = self.state();
-        self.check_session(&st, profile, sid)?;
-        let vm = st.sessions[&sid].vm.clone().context("not a DevVM session")?;
+        self.check_thread(&st, profile, sid)?;
+        let vm = st.threads[&sid].vm.clone().context("not a DevVM thread")?;
         if vm.repo.is_none() {
-            bail!("this session has no repo");
+            bail!("this thread has no repo");
         }
         Ok(vm)
     }
 
     /// Stores the result of a query. The count is unknown after an error
-    pub(super) fn store_unfetched(&self, sid: SessionId, count: Option<u32>, dirty: Option<u32>) {
+    pub(super) fn store_unfetched(&self, sid: ThreadId, count: Option<u32>, dirty: Option<u32>) {
         let changed = {
             let mut st = self.state();
-            let Some(s) = st.sessions.get_mut(&sid) else { return };
+            let Some(s) = st.threads.get_mut(&sid) else { return };
             let changed = s.review.unfetched != count || s.review.dirty != dirty;
             s.review.unfetched = count;
             s.review.dirty = dirty;
@@ -105,13 +105,13 @@ impl Runner {
             changed
         };
         if changed {
-            self.emit(RunnerEvent::Session(sid));
+            self.emit(RunnerEvent::Thread(sid));
         }
     }
 
-    /// Takes the slot for one query of a session. False when one runs already
-    pub(super) fn claim_review(&self, sid: SessionId) -> bool {
-        match self.state().sessions.get_mut(&sid) {
+    /// Takes the slot for one query of a thread. False when one runs already
+    pub(super) fn claim_review(&self, sid: ThreadId) -> bool {
+        match self.state().threads.get_mut(&sid) {
             Some(s) if !s.review.in_flight => {
                 s.review.in_flight = true;
                 true
@@ -120,13 +120,13 @@ impl Runner {
         }
     }
 
-    /// Reads the diff of the session branch from the VM. All text is clean
-    pub async fn review(&self, profile: Profile, sid: SessionId) -> Result<Review> {
+    /// Reads the diff of the thread branch from the VM. All text is clean
+    pub async fn review(&self, profile: Profile, sid: ThreadId) -> Result<Review> {
         let vm = self.repo_vm(profile, sid)?;
         if !self.claim_review(sid) {
-            bail!("a review is running for this session");
+            bail!("a review is running for this thread");
         }
-        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let r = vm.repo.as_ref().context("this thread has no repo")?;
         let res = async {
             let host_tip = repo::host_tip(r).await;
             let raw = tokio::time::timeout(review::REVIEW_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), true))
@@ -143,14 +143,14 @@ impl Runner {
     /// Fresh count of commits that are not in the host repo yet. Never the cached value.
     /// Only `Ok(0)` means that no commit is lost; an error means unknown.
     /// Files that are not committed are not in the count: use `check_branch` for them
-    pub async fn check_unfetched(&self, profile: Profile, sid: SessionId) -> Result<u32> {
+    pub async fn check_unfetched(&self, profile: Profile, sid: ThreadId) -> Result<u32> {
         Ok(self.check_branch(profile, sid).await?.unfetched)
     }
 
-    /// Fresh state of the session branch in the VM: commits not fetched, and files not committed
-    pub async fn check_branch(&self, profile: Profile, sid: SessionId) -> Result<BranchState> {
+    /// Fresh state of the thread branch in the VM: commits not fetched, and files not committed
+    pub async fn check_branch(&self, profile: Profile, sid: ThreadId) -> Result<BranchState> {
         let vm = self.repo_vm(profile, sid)?;
-        let r = vm.repo.as_ref().context("this session has no repo")?;
+        let r = vm.repo.as_ref().context("this thread has no repo")?;
         let host_tip = repo::host_tip(r).await;
         let raw = tokio::time::timeout(review::QUERY_TIMEOUT, repo::review(&vm, r, host_tip.as_deref(), false))
             .await
@@ -161,8 +161,8 @@ impl Runner {
         })
     }
 
-    /// Updates the cached count of one session. None when another query runs for it
-    pub(super) async fn refresh_one(&self, sid: SessionId) -> Result<Option<BranchState>> {
+    /// Updates the cached count of one thread. None when another query runs for it
+    pub(super) async fn refresh_one(&self, sid: ThreadId) -> Result<Option<BranchState>> {
         if !self.claim_review(sid) {
             return Ok(None);
         }
@@ -171,13 +171,13 @@ impl Runner {
         res.map(Some)
     }
 
-    /// The daemon calls this every second. It starts at most one query, and only for a session that
+    /// The daemon calls this every second. It starts at most one query, and only for a thread that
     /// is due (see `review::needs_refresh`): no fast poll
     pub fn refresh_reviews(self: &Arc<Self>) {
         let due = {
             let st = self.state();
             let ide = self.ides.load(Ordering::Relaxed) > 0;
-            st.sessions
+            st.threads
                 .values()
                 .find(|s| s.vm.as_ref().is_some_and(|v| v.repo.is_some()) && s.review.due(true, ide))
                 .map(|s| s.id)
@@ -198,7 +198,7 @@ pub(super) fn vm_note(text: &str) -> Vec<u8> {
 
 pub(super) async fn route_vm_events(
     runner: std::sync::Weak<Runner>,
-    sid: SessionId,
+    sid: ThreadId,
     mut rx: mpsc::UnboundedReceiver<VmEvent>,
 ) {
     let mut ready = false;
@@ -206,36 +206,36 @@ pub(super) async fn route_vm_events(
         let Some(r) = runner.upgrade() else { return };
         match ev {
             VmEvent::Log(line) if !ready => {
-                for p in r.session_panes(sid) {
+                for p in r.thread_panes(sid) {
                     r.feed(&p, &vm_note(&line));
                 }
             }
             VmEvent::Log(_) => {}
             VmEvent::Ready => ready = true,
             VmEvent::Output { id, data } => {
-                if let Some(p) = r.session_pane(sid, id) {
+                if let Some(p) = r.thread_pane(sid, id) {
                     r.feed(&p, &data);
                 }
             }
             VmEvent::Exited { id, code } => {
-                if let Some(p) = r.session_pane(sid, id) {
+                if let Some(p) = r.thread_pane(sid, id) {
                     tokio::task::spawn_blocking(move || r.finish_pane(&p, code));
                 }
             }
             VmEvent::Error { id, msg } => {
-                tracing::warn!(session = sid, "guest: {msg}");
-                if let Some(p) = id.and_then(|id| r.session_pane(sid, id)) {
+                tracing::warn!(thread = sid, "guest: {msg}");
+                if let Some(p) = id.and_then(|id| r.thread_pane(sid, id)) {
                     r.feed(&p, &vm_note(&msg));
                 }
             }
             VmEvent::Agent { id, data } => r.agent_request(sid, id, &data),
             VmEvent::Proxy(e) => {
                 let verdict = if e.allowed { "allow" } else { "deny" };
-                tracing::info!(session = sid, "egress {verdict} {}:{} {}", e.host, e.port, e.reason);
+                tracing::info!(thread = sid, "egress {verdict} {}:{} {}", e.host, e.port, e.reason);
             }
             VmEvent::Stopped(why) => {
                 r.vm_stopped(sid);
-                for p in r.session_panes(sid) {
+                for p in r.thread_panes(sid) {
                     r.feed(&p, &vm_note(&format!("VM stopped: {why}")));
                     let r2 = Arc::clone(&r);
                     tokio::task::spawn_blocking(move || r2.finish_pane(&p, -1));

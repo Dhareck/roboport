@@ -1,4 +1,4 @@
-//! Shell completion: the `completions` command and session names for TARGET arguments
+//! Shell completion: the `completions` command and thread names for TARGET arguments
 
 use std::ffi::OsStr;
 use std::time::Duration;
@@ -7,7 +7,7 @@ use anyhow::Result;
 use clap::ValueEnum;
 use clap_complete::CompletionCandidate;
 use clap_complete::env::Shells;
-use roboport_proto::{ClientMsg, ServerMsg, SessionInfo};
+use roboport_proto::{ClientMsg, ServerMsg, ThreadInfo};
 use roboport_runner::conn::{self, Connection};
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -30,11 +30,11 @@ pub fn registration(shell: Shell, out: &mut dyn std::io::Write) -> Result<()> {
     Ok(())
 }
 
-/// Names and ids of the sessions that start with `prefix`, with the status as help
-fn filter_sessions(sessions: &[SessionInfo], prefix: &str) -> Vec<(String, String)> {
+/// Names and ids of the threads that start with `prefix`, with the status as help
+fn filter_threads(threads: &[ThreadInfo], prefix: &str) -> Vec<(String, String)> {
     let p = prefix.to_lowercase();
     let mut out = Vec::new();
-    for s in sessions {
+    for s in threads {
         let help = crate::status_word(s).to_owned();
         let id = s.id.to_string();
         if s.name.to_lowercase().starts_with(&p) {
@@ -48,8 +48,8 @@ fn filter_sessions(sessions: &[SessionInfo], prefix: &str) -> Vec<(String, Strin
     out
 }
 
-/// Sessions of a running runner. Empty when no runner runs; this never starts a runner
-fn running_sessions() -> Vec<SessionInfo> {
+/// Threads of a running runner. Empty when no runner runs; this never starts a runner
+fn running_threads() -> Vec<ThreadInfo> {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
         return Vec::new();
     };
@@ -57,8 +57,8 @@ fn running_sessions() -> Vec<SessionInfo> {
         let stream = conn::try_connect_local().await?;
         let (rd, wr) = stream.into_split();
         let mut c = Connection::from_stream(rd, wr, "completion").await.ok()?;
-        c.request(&ClientMsg::ListSessions, |m| match m {
-            ServerMsg::Sessions(s) => Some(s),
+        c.request(&ClientMsg::ListThreads, |m| match m {
+            ServerMsg::Threads(s) => Some(s),
             _ => None,
         })
         .await
@@ -93,9 +93,9 @@ pub fn archive_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
         .collect()
 }
 
-pub fn session_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
+pub fn thread_candidates(current: &OsStr) -> Vec<CompletionCandidate> {
     let prefix = current.to_string_lossy();
-    filter_sessions(&running_sessions(), &prefix)
+    filter_threads(&running_threads(), &prefix)
         .into_iter()
         .map(|(value, help)| CompletionCandidate::new(value).help(Some(help.into())))
         .collect()
@@ -121,8 +121,8 @@ mod tests {
     use super::*;
     use roboport_proto::AgentStatus;
 
-    fn s(id: u64, name: &str) -> SessionInfo {
-        SessionInfo { id, name: name.into(), status: AgentStatus::Working, ..Default::default() }
+    fn s(id: u64, name: &str) -> ThreadInfo {
+        ThreadInfo { id, name: name.into(), status: AgentStatus::Working, ..Default::default() }
     }
 
     #[test]
@@ -134,17 +134,17 @@ mod tests {
     #[test]
     fn names_match_by_prefix_and_ignore_case() {
         let list = [s(1, "Review"), s(2, "rebuild"), s(3, "deploy")];
-        let names: Vec<String> = filter_sessions(&list, "RE").into_iter().map(|(n, _)| n).collect();
+        let names: Vec<String> = filter_threads(&list, "RE").into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["Review", "rebuild"]);
-        assert!(filter_sessions(&list, "zzz").is_empty());
+        assert!(filter_threads(&list, "zzz").is_empty());
         // No prefix: all names, and no ids
-        assert_eq!(filter_sessions(&list, "").len(), 3);
+        assert_eq!(filter_threads(&list, "").len(), 3);
     }
 
     #[test]
     fn ids_show_when_digits_are_typed() {
         let list = [s(12, "review"), s(3, "deploy")];
-        let got = filter_sessions(&list, "1");
+        let got = filter_threads(&list, "1");
         assert_eq!(got, [("12".to_owned(), "working, review".to_owned())]);
     }
 

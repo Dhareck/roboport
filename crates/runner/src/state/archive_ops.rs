@@ -1,13 +1,13 @@
-//! Saved sessions, the archive and its timer
+//! Saved threads, the archive and its timer
 
 use super::*;
 
 impl Runner {
-    // ---- saved sessions ----
+    // ---- saved threads ----
 
     /// The conversation id that a hook reported, from the first pane that has one.
-    /// A DevVM session has no use for it: its disk is gone after a stop
-    pub(super) fn conversation_id(&self, st: &State, s: &Session) -> Option<String> {
+    /// A DevVM thread has no use for it: its disk is gone after a stop
+    pub(super) fn conversation_id(&self, st: &State, s: &Thread) -> Option<String> {
         if s.isolation == Isolation::DevVm {
             return None;
         }
@@ -17,17 +17,17 @@ impl Runner {
             .find_map(|id| st.panes.get(&id).and_then(|p| p.lock().term.claude_session().map(str::to_owned)))
     }
 
-    pub(super) fn snapshot(&self) -> Vec<SavedSession> {
+    pub(super) fn snapshot(&self) -> Vec<SavedThread> {
         let st = self.state();
-        st.sessions
+        st.threads
             .values()
             .filter(|s| s.parent.is_none() && (s.restartable || s.isolation == Isolation::DevVm))
             .map(|s| self.saved_of(&st, s))
             .collect()
     }
 
-    pub(super) fn saved_of(&self, st: &State, s: &Session) -> SavedSession {
-        SavedSession {
+    pub(super) fn saved_of(&self, st: &State, s: &Thread) -> SavedThread {
+        SavedThread {
             name: s.name.clone(),
             named: s.named,
             cwd: s.cwd.clone(),
@@ -39,23 +39,23 @@ impl Runner {
         }
     }
 
-    /// Writes the session list if it changed; the daemon calls this every second
+    /// Writes the thread list if it changed; the daemon calls this every second
     pub fn save_if_changed(&self) {
         self.saved.save_live(|| self.snapshot());
     }
 
-    /// The offer has names and folders of naked sessions, so only the owner can read it
+    /// The offer has names and folders of naked threads, so only the owner can read it
     pub fn saved_list(&self, profile: Profile) -> Result<Vec<SavedInfo>> {
         if profile != Profile::Owner {
-            bail!("only the owner can list saved sessions");
+            bail!("only the owner can list saved threads");
         }
         Ok(self.saved.list(&self.config))
     }
 
-    /// Starts saved sessions again; `ids` empty means all that can restart
+    /// Starts saved threads again; `ids` empty means all that can restart
     pub fn restore_saved(self: &Arc<Self>, profile: Profile, ids: &[u64]) -> Result<()> {
         if profile != Profile::Owner {
-            bail!("only the owner can restore sessions");
+            bail!("only the owner can restore threads");
         }
         let failed = self.saved.restore(ids, |s| self.restore_one(s).map(|_| ()), || self.snapshot());
         if !failed.is_empty() {
@@ -69,7 +69,7 @@ impl Runner {
         self.config.harness.get(harness).is_some_and(|h| !h.resume_args.is_empty())
     }
 
-    pub(super) fn restore_one(self: &Arc<Self>, s: &SavedSession) -> Result<SessionId> {
+    pub(super) fn restore_one(self: &Arc<Self>, s: &SavedThread) -> Result<ThreadId> {
         let command = match (&s.harness, &s.claude_session) {
             (Some(name), Some(id)) if self.can_resume_id(name) => {
                 CommandSpec::ResumeId { name: name.clone(), id: id.clone() }
@@ -77,9 +77,9 @@ impl Runner {
             (Some(name), _) => CommandSpec::Resume { name: name.clone() },
             (None, _) => CommandSpec::Shell,
         };
-        let sid = self.create_session(
+        let sid = self.create_thread(
             Profile::Owner,
-            CreateSession {
+            CreateThread {
                 name: s.named.then(|| s.name.clone()),
                 cwd: Some(s.cwd.clone()),
                 command,
@@ -91,22 +91,22 @@ impl Runner {
             self.new_tab(Profile::Owner, sid, None)?;
         }
         let mut st = self.state();
-        let session = st.sessions.get_mut(&sid).context("session is gone")?;
-        for (tab, name) in session.tabs.iter_mut().zip(&s.tabs) {
+        let thread = st.threads.get_mut(&sid).context("thread is gone")?;
+        for (tab, name) in thread.tabs.iter_mut().zip(&s.tabs) {
             tab.name = name.clone();
         }
-        session.active_tab = 0;
+        thread.active_tab = 0;
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         Ok(sid)
     }
 
     // ---- archive ----
 
-    /// The records hold names and folders of naked sessions, so only the owner can use them
+    /// The records hold names and folders of naked threads, so only the owner can use them
     pub(super) fn owner_only(profile: Profile, what: &str) -> Result<()> {
         if profile != Profile::Owner {
-            bail!("only the owner can {what} archived sessions");
+            bail!("only the owner can {what} archived threads");
         }
         Ok(())
     }
@@ -122,21 +122,21 @@ impl Runner {
         Ok(rec.info(&self.config, true))
     }
 
-    /// Starts the session of a record again. A DevVM record cannot start: its disk is gone
-    pub fn archive_restore(self: &Arc<Self>, profile: Profile, id: u64) -> Result<SessionId> {
+    /// Starts the thread of a record again. A DevVM record cannot start: its disk is gone
+    pub fn archive_restore(self: &Arc<Self>, profile: Profile, id: u64) -> Result<ThreadId> {
         Self::owner_only(profile, "restore")?;
         self.saved.restore_archive(
             id,
             |rec| {
-                if rec.session.devvm {
-                    match &rec.session.branch {
+                if rec.thread.devvm {
+                    match &rec.thread.branch {
                         Some(b) => {
                             bail!("lost (DevVM): the VM disk is deleted; the branch {b} in your repo has the commits")
                         }
-                        None => bail!("lost (DevVM): the VM disk is deleted and the session had no branch"),
+                        None => bail!("lost (DevVM): the VM disk is deleted and the thread had no branch"),
                     }
                 }
-                self.restore_one(&rec.session)
+                self.restore_one(&rec.thread)
             },
             || self.snapshot(),
         )
@@ -150,17 +150,17 @@ impl Runner {
         Ok(self.saved.archive_list(&self.config, false))
     }
 
-    /// Keeps a record of the session, then stops it. This does not check any rule: the caller must
-    /// have checked that the session is done and that nothing is lost. A failed write stops nothing
-    pub(crate) fn archive_now(&self, sid: SessionId) -> Result<u64> {
+    /// Keeps a record of the thread, then stops it. This does not check any rule: the caller must
+    /// have checked that the thread is done and that nothing is lost. A failed write stops nothing
+    pub(crate) fn archive_now(&self, sid: ThreadId) -> Result<u64> {
         let (saved, recap) = {
             let st = self.state();
-            let s = st.sessions.get(&sid).context("no such session")?;
+            let s = st.threads.get(&sid).context("no such thread")?;
             (self.saved_of(&st, s), s.done.as_ref().and_then(|d| d.recap.clone()))
         };
         let screen = saved::trim_screen(self.capture(Profile::Owner, sid).unwrap_or_default());
         let id = self.saved.add_archive(saved, recap, screen, now()).context("cannot write the archive record")?;
-        if let Err(e) = self.kill_session(Profile::Owner, sid, false) {
+        if let Err(e) = self.kill_thread(Profile::Owner, sid, false) {
             self.saved.remove_archive(id);
             return Err(e);
         }
@@ -169,8 +169,8 @@ impl Runner {
 
     // ---- archive timer ----
 
-    /// What the archive rules need to know about a session. `attached` is read only when asked
-    pub(super) fn facts(&self, st: &State, s: &Session, with_attached: bool) -> Facts {
+    /// What the archive rules need to know about a thread. `attached` is read only when asked
+    pub(super) fn facts(&self, st: &State, s: &Thread, with_attached: bool) -> Facts {
         let attached =
             with_attached && self.viewers.lock().unwrap_or_else(|e| e.into_inner()).values().any(|v| *v == s.id);
         let mut status = AgentStatus::Idle;
@@ -186,22 +186,22 @@ impl Runner {
             confirmed_done_at: s.done.as_ref().filter(|d| d.by.confirmed()).map(|d| d.at),
             attached,
             status,
-            helpers: st.sessions.values().filter(|c| c.parent == Some(s.id)).count(),
+            helpers: st.threads.values().filter(|c| c.parent == Some(s.id)).count(),
             is_helper: s.parent.is_some(),
             devvm: s.isolation == Isolation::DevVm,
             has_repo: s.vm.as_ref().is_some_and(|v| v.repo.is_some()),
         }
     }
 
-    pub(super) fn step_now(&self, sid: SessionId) -> Step {
+    pub(super) fn step_now(&self, sid: ThreadId) -> Step {
         let st = self.state();
-        match st.sessions.get(&sid) {
+        match st.threads.get(&sid) {
             Some(s) => archive::decide(&self.facts(&st, s, true), now(), self.config.runner.archive_after),
             None => Step::Wait,
         }
     }
 
-    /// The daemon calls this every second. It starts at most one archive job, and a session that was not
+    /// The daemon calls this every second. It starts at most one archive job, and a thread that was not
     /// safe is asked again after a minute only
     pub fn archive_tick(self: &Arc<Self>) {
         let after = self.config.runner.archive_after;
@@ -211,7 +211,7 @@ impl Runner {
         let due = {
             let mut st = self.state();
             let t = Instant::now();
-            let found = st.sessions.values().find_map(|s| {
+            let found = st.threads.values().find_map(|s| {
                 if s.archiving || s.archive_next.is_some_and(|n| n > t) {
                     return None;
                 }
@@ -221,7 +221,7 @@ impl Runner {
                 }
             });
             if let Some((sid, _)) = found {
-                st.sessions.get_mut(&sid).unwrap().archiving = true;
+                st.threads.get_mut(&sid).unwrap().archiving = true;
             }
             found
         };
@@ -230,9 +230,9 @@ impl Runner {
             tokio::spawn(async move {
                 let res = r.archive_job(sid, step).await;
                 if let Err(e) = &res {
-                    tracing::info!(session = sid, "not archived: {e}");
+                    tracing::info!(thread = sid, "not archived: {e}");
                 }
-                if let Some(s) = r.state().sessions.get_mut(&sid) {
+                if let Some(s) = r.state().threads.get_mut(&sid) {
                     s.archiving = false;
                     s.archive_next = res.is_err().then(|| Instant::now() + archive::RETRY_AFTER);
                 }
@@ -240,7 +240,7 @@ impl Runner {
         }
     }
 
-    pub(super) async fn archive_job(self: &Arc<Self>, sid: SessionId, step: Step) -> Result<()> {
+    pub(super) async fn archive_job(self: &Arc<Self>, sid: ThreadId, step: Step) -> Result<()> {
         if step == Step::CheckBranch {
             let res = self.check_branch(Profile::Owner, sid).await;
             let (u, d) = (res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
@@ -250,17 +250,17 @@ impl Runner {
         }
         // Nothing may have changed while the VM answered
         if self.step_now(sid) == Step::Wait {
-            bail!("the session changed");
+            bail!("the thread changed");
         }
         let r = Arc::clone(self);
         let id = tokio::task::spawn_blocking(move || r.archive_now(sid)).await??;
-        tracing::info!(session = sid, record = id, "archived a done session");
+        tracing::info!(thread = sid, record = id, "archived a done thread");
         Ok(())
     }
 
     pub fn dismiss_saved(&self, profile: Profile) -> Result<()> {
         if profile != Profile::Owner {
-            bail!("only the owner can dismiss saved sessions");
+            bail!("only the owner can dismiss saved threads");
         }
         self.saved.dismiss();
         Ok(())

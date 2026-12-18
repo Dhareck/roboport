@@ -1,21 +1,21 @@
-//! Sessions: create, kill, rename, tabs, splits and the done mark
+//! Threads: create, kill, rename, tabs, splits and the done mark
 
 use super::*;
 
 impl Runner {
     // ---- commands ----
 
-    pub fn create_session(self: &Arc<Self>, profile: Profile, req: CreateSession) -> Result<SessionId> {
+    pub fn create_thread(self: &Arc<Self>, profile: Profile, req: CreateThread) -> Result<ThreadId> {
         policy::may_create(profile, req.isolation).map_err(anyhow::Error::msg)?;
         self.create_inner(req, profile, None)
     }
 
     pub(super) fn create_inner(
         self: &Arc<Self>,
-        req: CreateSession,
+        req: CreateThread,
         profile: Profile,
         child: Option<ChildCtx>,
-    ) -> Result<SessionId> {
+    ) -> Result<ThreadId> {
         let cwd = req
             .cwd
             .filter(|d| d.is_dir())
@@ -72,7 +72,7 @@ impl Runner {
                 origin: repo::origin_url(&root),
                 base: Default::default(),
                 host_root: root,
-                // Session ids start again at 1 with each runner, and a fetch replaces the host branch
+                // Thread ids start again at 1 with each runner, and a fetch replaces the host branch
                 branch: format!("roboport/{}-{sid}-{:04x}", repo::branch_slug(&name), rand_u32() & 0xffff),
             });
             branch = repo.as_ref().map(|r| r.branch.clone());
@@ -91,9 +91,9 @@ impl Runner {
         };
         let mut st = self.state();
         st.panes.insert(pid, pane);
-        st.sessions.insert(
+        st.threads.insert(
             sid,
-            Session {
+            Thread {
                 id: sid,
                 name: roboport_term::sanitize(&name),
                 named,
@@ -126,25 +126,25 @@ impl Runner {
             },
         );
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(sid)
     }
 
-    /// Kill a session, and with `with_helpers` all sessions that it started, and theirs
-    pub fn kill_session(&self, profile: Profile, id: SessionId, with_helpers: bool) -> Result<()> {
+    /// Kill a thread, and with `with_helpers` all threads that it started, and theirs
+    pub fn kill_thread(&self, profile: Profile, id: ThreadId, with_helpers: bool) -> Result<()> {
         let panes: Vec<PaneId> = {
             let st = self.state();
-            self.check_session(&st, profile, id)?;
+            self.check_thread(&st, profile, id)?;
             let ids = if with_helpers {
-                roboport_proto::with_helpers(id, st.sessions.values().map(|s| (s.id, s.parent)))
+                roboport_proto::with_helpers(id, st.threads.values().map(|s| (s.id, s.parent)))
             } else {
                 vec![id]
             };
             for helper in &ids[1..] {
-                self.check_session(&st, profile, *helper)?;
+                self.check_thread(&st, profile, *helper)?;
             }
-            ids.iter().flat_map(|s| st.sessions[s].tabs.iter().flat_map(|t| layout::panes(&t.layout))).collect()
+            ids.iter().flat_map(|s| st.threads[s].tabs.iter().flat_map(|t| layout::panes(&t.layout))).collect()
         };
         for p in panes {
             self.remove_pane(p);
@@ -152,18 +152,11 @@ impl Runner {
         Ok(())
     }
 
-    /// Marks a session as done, or removes the mark. `hint` is true when an agent in the session asks
-    pub fn mark_done(
-        &self,
-        profile: Profile,
-        id: SessionId,
-        done: bool,
-        hint: bool,
-        recap: Option<&str>,
-    ) -> Result<()> {
+    /// Marks a thread as done, or removes the mark. `hint` is true when an agent in the thread asks
+    pub fn mark_done(&self, profile: Profile, id: ThreadId, done: bool, hint: bool, recap: Option<&str>) -> Result<()> {
         {
             let st = self.state();
-            self.check_session(&st, profile, id)?;
+            self.check_thread(&st, profile, id)?;
         }
         if done {
             self.set_done(id, if hint { DoneBy::Agent } else { DoneBy::User }, recap);
@@ -174,11 +167,11 @@ impl Runner {
     }
 
     /// Sets the mark. The runner checks the text, because a VM can send anything
-    pub(crate) fn set_done(&self, id: SessionId, by: DoneBy, recap: Option<&str>) {
+    pub(crate) fn set_done(&self, id: ThreadId, by: DoneBy, recap: Option<&str>) {
         let recap = done::clean_recap(recap);
         let (name, notify) = {
             let mut st = self.state();
-            let Some(s) = st.sessions.get_mut(&id) else { return };
+            let Some(s) = st.threads.get_mut(&id) else { return };
             let old = s.done.as_ref().and_then(|d| d.recap.clone());
             let new = match done::mark(s.done.as_ref(), by, recap, now()) {
                 Marked::Ignored => return,
@@ -191,32 +184,32 @@ impl Runner {
             if !changed {
                 return;
             }
-            let name = notify.then(|| (self.info(&st, &st.sessions[&id]).name, text));
+            let name = notify.then(|| (self.info(&st, &st.threads[&id]).name, text));
             (name, notify)
         };
         if notify && let Some((name, Some(text))) = name {
             self.notify_done(&name, &text);
         }
-        self.emit(RunnerEvent::Session(id));
+        self.emit(RunnerEvent::Thread(id));
         self.bump();
     }
 
-    pub(super) fn remove_done(&self, id: SessionId, hint: bool) {
-        let changed = match self.state().sessions.get_mut(&id) {
+    pub(super) fn remove_done(&self, id: ThreadId, hint: bool) {
+        let changed = match self.state().threads.get_mut(&id) {
             Some(s) if s.done.as_ref().is_some_and(|d| done::may_remove(d, hint)) => s.done.take().is_some(),
             _ => false,
         };
         if changed {
-            self.emit(RunnerEvent::Session(id));
+            self.emit(RunnerEvent::Thread(id));
             self.bump();
         }
     }
 
     /// New work or new input ends the done state
-    pub(super) fn clear_done(&self, id: SessionId) {
-        let changed = self.state().sessions.get_mut(&id).is_some_and(|s| s.done.take().is_some());
+    pub(super) fn clear_done(&self, id: ThreadId) {
+        let changed = self.state().threads.get_mut(&id).is_some_and(|s| s.done.take().is_some());
         if changed {
-            self.emit(RunnerEvent::Session(id));
+            self.emit(RunnerEvent::Thread(id));
         }
     }
 
@@ -228,27 +221,27 @@ impl Runner {
         desktop_notify(&format!("roboport: {name}"), recap);
     }
 
-    pub fn rename(&self, profile: Profile, id: SessionId, name: &str) -> Result<()> {
+    pub fn rename(&self, profile: Profile, id: ThreadId, name: &str) -> Result<()> {
         let mut st = self.state();
-        self.check_session(&st, profile, id)?;
+        self.check_thread(&st, profile, id)?;
         let name = roboport_term::sanitize(name.trim());
         if name.is_empty() {
             bail!("empty name");
         }
-        let s = st.sessions.get_mut(&id).unwrap();
+        let s = st.threads.get_mut(&id).unwrap();
         s.name = name;
         s.named = true;
         drop(st);
-        self.emit(RunnerEvent::Session(id));
+        self.emit(RunnerEvent::Thread(id));
         Ok(())
     }
 
-    pub fn new_tab(self: &Arc<Self>, profile: Profile, sid: SessionId, cmd: Option<CommandSpec>) -> Result<()> {
+    pub fn new_tab(self: &Arc<Self>, profile: Profile, sid: ThreadId, cmd: Option<CommandSpec>) -> Result<()> {
         let (tid, pid, cmd, cwd, size, vm) = {
             let mut st = self.state();
-            self.check_session(&st, profile, sid)?;
+            self.check_thread(&st, profile, sid)?;
             let (tid, pid) = (st.next(), st.next());
-            let s = &st.sessions[&sid];
+            let s = &st.threads[&sid];
             let size = s
                 .tabs
                 .get(s.active_tab)
@@ -260,13 +253,13 @@ impl Runner {
         let pane = self.spawn_pane(sid, pid, &cmd, &cwd, size, vm.as_ref())?;
         let mut st = self.state();
         st.panes.insert(pid, pane);
-        let Some(s) = st.sessions.get_mut(&sid) else { bail!("session is gone") };
+        let Some(s) = st.threads.get_mut(&sid) else { bail!("thread is gone") };
         let n = s.tabs.len() + 1;
         s.tabs.push(Tab { id: tid, name: n.to_string(), layout: Layout::Pane(pid), active_pane: pid, zoomed: None });
         s.active_tab = s.tabs.len() - 1;
         drop(st);
         self.clear_done(sid);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -281,9 +274,9 @@ impl Runner {
         let (sid, pid, cmd, cwd, size, vm) = {
             let mut st = self.state();
             let (sid, _) = st.find_pane(target).context("no such pane")?;
-            self.check_session(&st, profile, sid)?;
+            self.check_thread(&st, profile, sid)?;
             let pid = st.next();
-            let s = &st.sessions[&sid];
+            let s = &st.threads[&sid];
             let size = st.panes[&target].lock().term.vt().size();
             let half = match dir {
                 SplitDir::Horizontal => Size::new(size.cols / 2, size.rows),
@@ -295,14 +288,14 @@ impl Runner {
         let mut st = self.state();
         st.panes.insert(pid, pane);
         let (sid2, tab_idx) = st.find_pane(target).context("pane is gone")?;
-        let tab = &mut st.sessions.get_mut(&sid2).unwrap().tabs[tab_idx];
+        let tab = &mut st.threads.get_mut(&sid2).unwrap().tabs[tab_idx];
         layout::split(&mut tab.layout, target, dir, pid);
         tab.active_pane = pid;
         // The new pane must be visible
         tab.zoomed = None;
         drop(st);
         self.clear_done(sid);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -313,15 +306,15 @@ impl Runner {
         Ok(())
     }
 
-    pub fn select_tab(&self, profile: Profile, sid: SessionId, index: usize) -> Result<()> {
+    pub fn select_tab(&self, profile: Profile, sid: ThreadId, index: usize) -> Result<()> {
         let mut st = self.state();
-        self.check_session(&st, profile, sid)?;
-        let s = st.sessions.get_mut(&sid).unwrap();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
         if index < s.tabs.len() {
             s.active_tab = index;
         }
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -329,8 +322,8 @@ impl Runner {
     pub fn focus_pane(&self, profile: Profile, pane: PaneId) -> Result<()> {
         let mut st = self.state();
         let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
-        self.check_session(&st, profile, sid)?;
-        let s = st.sessions.get_mut(&sid).unwrap();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
         s.active_tab = tab_idx;
         let tab = &mut s.tabs[tab_idx];
         tab.active_pane = pane;
@@ -339,7 +332,7 @@ impl Runner {
             tab.zoomed = Some(pane);
         }
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -347,11 +340,11 @@ impl Runner {
     pub fn toggle_zoom(&self, profile: Profile, pane: PaneId) -> Result<()> {
         let mut st = self.state();
         let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
-        self.check_session(&st, profile, sid)?;
-        let tab = &mut st.sessions.get_mut(&sid).unwrap().tabs[tab_idx];
+        self.check_thread(&st, profile, sid)?;
+        let tab = &mut st.threads.get_mut(&sid).unwrap().tabs[tab_idx];
         tab.zoomed = if tab.zoomed.is_some() { None } else { Some(pane) };
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -359,8 +352,8 @@ impl Runner {
     pub fn resize_pane(&self, profile: Profile, pane: PaneId, dir: SplitDir, cells: i16) -> Result<()> {
         let mut st = self.state();
         let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;
-        self.check_session(&st, profile, sid)?;
-        let s = st.sessions.get_mut(&sid).unwrap();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
         let area = Rect::new(0, 0, s.viewport.cols, s.viewport.rows);
         let tab = &mut s.tabs[tab_idx];
         if tab.zoomed.is_some() {
@@ -370,7 +363,7 @@ impl Runner {
             bail!("no split line to move");
         }
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }
@@ -378,8 +371,8 @@ impl Runner {
     pub fn resize_split(&self, profile: Profile, first: PaneId, second: PaneId, cells: i16) -> Result<()> {
         let mut st = self.state();
         let (sid, tab_idx) = st.find_pane(first).context("no such pane")?;
-        self.check_session(&st, profile, sid)?;
-        let s = st.sessions.get_mut(&sid).unwrap();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
         let area = Rect::new(0, 0, s.viewport.cols, s.viewport.rows);
         let tab = &mut s.tabs[tab_idx];
         if tab.zoomed.is_some() {
@@ -389,7 +382,7 @@ impl Runner {
             bail!("no split line to move");
         }
         drop(st);
-        self.emit(RunnerEvent::Session(sid));
+        self.emit(RunnerEvent::Thread(sid));
         self.bump();
         Ok(())
     }

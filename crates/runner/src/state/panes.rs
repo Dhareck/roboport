@@ -43,7 +43,7 @@ impl Runner {
 
     pub(super) fn spawn_pane(
         self: &Arc<Self>,
-        session: SessionId,
+        thread: ThreadId,
         id: PaneId,
         cmd: &CommandSpec,
         cwd: &Path,
@@ -54,7 +54,7 @@ impl Runner {
         let mut env = if vm.is_some() { vm::guest_env() } else { Vec::new() };
         env.extend(extra);
         env.push(("ROBOPORT".into(), "1".into()));
-        env.push(("ROBOPORT_SESSION".into(), session.to_string()));
+        env.push(("ROBOPORT_THREAD".into(), thread.to_string()));
         env.push(("ROBOPORT_PANE".into(), id.to_string()));
         let size = Size::new(size.cols.max(2), size.rows.max(1)).clamped();
         let (backend, reader) = match vm {
@@ -82,7 +82,7 @@ impl Runner {
         term.set_outer_colors(*self.outer.lock().unwrap());
         let pane = Arc::new(Pane {
             id,
-            session,
+            thread,
             inner: Mutex::new(PaneInner {
                 term,
                 backend,
@@ -125,13 +125,13 @@ impl Runner {
             let before = p.title().to_owned();
             p.refresh_fg();
             if p.title() != before {
-                changed.push(pane.session);
+                changed.push(pane.thread);
             }
         }
         changed.sort_unstable();
         changed.dedup();
         for sid in changed {
-            self.emit(RunnerEvent::Session(sid));
+            self.emit(RunnerEvent::Thread(sid));
         }
     }
 
@@ -155,11 +155,11 @@ impl Runner {
             let new_work = (after.0 == AgentStatus::Working && before.0 != AgentStatus::Working) || became_waiting;
             (events, before != after, became_waiting.then_some(after.0), turn_ended, new_work)
         };
-        if turn_ended && let Some(s) = self.state().sessions.get_mut(&pane.session) {
+        if turn_ended && let Some(s) = self.state().threads.get_mut(&pane.thread) {
             s.review.stale = true;
         }
         if new_work {
-            self.clear_done(pane.session);
+            self.clear_done(pane.thread);
         }
         pane.last_activity.store(now(), Ordering::Relaxed);
         if let Some(status) = waiting {
@@ -169,32 +169,32 @@ impl Runner {
                 }
                 _ => None,
             });
-            self.notify_waiting(pane.session, status, text);
+            self.notify_waiting(pane.thread, status, text);
         }
         for ev in events {
             match ev {
                 TermEvent::Notify { title, body } => {
-                    self.emit(RunnerEvent::Notify { session: pane.session, pane: pane.id, title, body })
+                    self.emit(RunnerEvent::Notify { thread: pane.thread, pane: pane.id, title, body })
                 }
                 // Only the focused pane may copy: a pane in the background or in another tab cannot change the clipboard
                 TermEvent::ClipboardStore(text) if self.is_active_pane(pane) => {
-                    self.emit(RunnerEvent::Clipboard { session: pane.session, text })
+                    self.emit(RunnerEvent::Clipboard { thread: pane.thread, text })
                 }
                 TermEvent::ClipboardStore(_) => {}
-                TermEvent::Done => self.set_done(pane.session, DoneBy::Agent, None),
+                TermEvent::Done => self.set_done(pane.thread, DoneBy::Agent, None),
                 TermEvent::PtyWrite(_) => {}
             }
         }
         if changed {
-            self.emit(RunnerEvent::Session(pane.session));
+            self.emit(RunnerEvent::Thread(pane.thread));
         }
         self.bump();
     }
 
-    /// The focused pane of the shown tab of its session
+    /// The focused pane of the shown tab of its thread
     pub(super) fn is_active_pane(&self, pane: &Pane) -> bool {
         let st = self.state();
-        st.sessions.get(&pane.session).and_then(|s| s.tabs.get(s.active_tab)).is_some_and(|t| t.active_pane == pane.id)
+        st.threads.get(&pane.thread).and_then(|s| s.tabs.get(s.active_tab)).is_some_and(|t| t.active_pane == pane.id)
     }
 
     pub(super) fn pane_exited(&self, pane: &Arc<Pane>) {
@@ -231,12 +231,12 @@ impl Runner {
         if is_shell || !self.config.runner.keep_exited {
             self.remove_pane(pane.id);
         } else {
-            self.emit(RunnerEvent::Session(pane.session));
+            self.emit(RunnerEvent::Thread(pane.thread));
             self.bump();
         }
     }
 
-    /// Remove a pane from its tab; drops empty tabs and sessions
+    /// Remove a pane from its tab; drops empty tabs and threads
     pub(super) fn remove_pane(&self, pane_id: PaneId) {
         let mut st = self.state();
         let Some(pane) = st.panes.remove(&pane_id) else {
@@ -250,31 +250,31 @@ impl Runner {
         let Some((sid, tab_idx)) = st.find_pane(pane_id) else {
             return;
         };
-        let session = st.sessions.get_mut(&sid).unwrap();
-        let tab = session.tabs.remove(tab_idx);
+        let thread = st.threads.get_mut(&sid).unwrap();
+        let tab = thread.tabs.remove(tab_idx);
         let zoomed = tab.zoomed.filter(|z| *z != pane_id);
         match layout::remove(tab.layout, pane_id) {
             Some(new_layout) => {
                 let active = if tab.active_pane == pane_id { layout::panes(&new_layout)[0] } else { tab.active_pane };
-                session.tabs.insert(
+                thread.tabs.insert(
                     tab_idx,
                     Tab { id: tab.id, name: tab.name, layout: new_layout, active_pane: active, zoomed },
                 );
             }
             None => {
                 // Tabs after the removed one move one place to the left
-                if tab_idx < session.active_tab {
-                    session.active_tab -= 1;
+                if tab_idx < thread.active_tab {
+                    thread.active_tab -= 1;
                 }
-                if session.active_tab >= session.tabs.len() {
-                    session.active_tab = session.tabs.len().saturating_sub(1);
+                if thread.active_tab >= thread.tabs.len() {
+                    thread.active_tab = thread.tabs.len().saturating_sub(1);
                 }
             }
         }
-        if session.tabs.is_empty() {
-            let removed = st.sessions.remove(&sid);
+        if thread.tabs.is_empty() {
+            let removed = st.threads.remove(&sid);
             let stale: Vec<u64> =
-                st.approvals.iter().filter(|(_, a)| a.info.session == sid).map(|(id, _)| *id).collect();
+                st.approvals.iter().filter(|(_, a)| a.info.thread == sid).map(|(id, _)| *id).collect();
             for id in stale {
                 st.approvals.remove(&id);
                 self.emit(RunnerEvent::ApprovalDone(id));
@@ -284,7 +284,7 @@ impl Runner {
             }
             self.emit(RunnerEvent::Removed(sid));
         } else {
-            self.emit(RunnerEvent::Session(sid));
+            self.emit(RunnerEvent::Thread(sid));
         }
         drop(st);
         self.bump();
@@ -294,7 +294,7 @@ impl Runner {
         let pane = self.pane_checked(profile, pane)?;
         // Keys and pastes are new input; focus reports and the mouse wheel are not
         if matches!(ev, InputEvent::Key(_) | InputEvent::Paste(_)) {
-            self.clear_done(pane.session);
+            self.clear_done(pane.thread);
         }
         let changed = {
             let mut p = pane.lock();
@@ -307,7 +307,7 @@ impl Runner {
             before != p.term.status()
         };
         if changed {
-            self.emit(RunnerEvent::Session(pane.session));
+            self.emit(RunnerEvent::Thread(pane.thread));
         }
         self.bump();
         Ok(())
@@ -362,11 +362,11 @@ impl Runner {
         self.with_term(profile, pane, |t| t.search_end())
     }
 
-    pub fn capture(&self, profile: Profile, sid: SessionId) -> Result<Vec<String>> {
+    pub fn capture(&self, profile: Profile, sid: ThreadId) -> Result<Vec<String>> {
         let st = self.state();
-        self.check_session(&st, profile, sid)?;
-        let s = &st.sessions[&sid];
-        let tab = s.tabs.get(s.active_tab).context("session has no tab")?;
+        self.check_thread(&st, profile, sid)?;
+        let s = &st.threads[&sid];
+        let tab = s.tabs.get(s.active_tab).context("thread has no tab")?;
         let pane = st.panes.get(&tab.active_pane).context("no active pane")?;
         let p = pane.lock();
         let vt = p.term.vt();

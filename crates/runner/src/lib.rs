@@ -1,4 +1,4 @@
-//! The runner owns sessions and PTYs. Clients (IDE, CLI) attach over a socket or an SSH pipe
+//! The runner owns threads and PTYs. Clients (IDE, CLI) attach over a socket or an SSH pipe
 
 mod agent;
 mod archive;

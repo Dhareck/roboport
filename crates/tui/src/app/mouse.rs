@@ -51,7 +51,7 @@ impl App {
                 MouseEventKind::Down(CMB::Left) => self.activate_item(i),
                 MouseEventKind::Down(CMB::Right) => self.open_menu(i, (m.column, m.row)),
                 MouseEventKind::Down(CMB::Middle) => {
-                    if let Some(Item::Session(id)) = self.items().get(i) {
+                    if let Some(Item::Thread(id)) = self.items().get(i) {
                         self.overlay = Some(Overlay::ConfirmKill(*id));
                     }
                 }
@@ -90,7 +90,7 @@ impl App {
             },
             Some(Hit::NewTab) => {
                 if let (MouseEventKind::Down(CMB::Left), Some(id)) = (m.kind, self.attached) {
-                    self.send(ClientMsg::NewTab { session: id, command: None });
+                    self.send(ClientMsg::NewTab { thread: id, command: None });
                 }
             }
             Some(Hit::PaneButton(a)) => {
@@ -142,7 +142,7 @@ impl App {
     }
 
     pub(super) fn open_menu(&mut self, idx: usize, at: (u16, u16)) {
-        let Some(Item::Session(id)) = self.items().get(idx).cloned() else { return };
+        let Some(Item::Thread(id)) = self.items().get(idx).cloned() else { return };
         self.selected = idx;
         let mut items = vec![("open", 'o'), ("rename", 'r'), ("kill", 'x')];
         if self.descendants(id) > 0 {
@@ -151,9 +151,9 @@ impl App {
         self.overlay = Some(Overlay::Menu(Menu { id, at, selected: 0, items }));
     }
 
-    /// Close a tab. The last tab ends the session, so that asks first
+    /// Close a tab. The last tab ends the thread, so that asks first
     pub(super) fn close_tab(&mut self, index: usize) {
-        let Some(s) = self.session() else { return };
+        let Some(s) = self.thread() else { return };
         let Some(tab) = s.tabs.get(index) else { return };
         if s.tabs.len() == 1 {
             self.overlay = Some(Overlay::ConfirmKill(s.id));
@@ -172,7 +172,7 @@ impl App {
             PaneAction::SplitDown => self.send(ClientMsg::Split { pane, dir: SplitDir::Vertical, command: None }),
             PaneAction::Zoom => self.send(ClientMsg::ToggleZoom(pane)),
             PaneAction::Close => {
-                let last = self.session().is_some_and(|s| s.tabs.len() == 1 && s.tabs[0].panes.len() <= 1);
+                let last = self.thread().is_some_and(|s| s.tabs.len() == 1 && s.tabs[0].panes.len() <= 1);
                 match self.attached {
                     Some(id) if last => self.overlay = Some(Overlay::ConfirmKill(id)),
                     _ => self.send(ClientMsg::ClosePane(pane)),

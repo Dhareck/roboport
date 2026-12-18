@@ -30,7 +30,7 @@ use futures_util::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use roboport_core::config::Config;
-use roboport_proto::{ClientMsg, CursorShape, SessionId, Size};
+use roboport_proto::{ClientMsg, CursorShape, Size, ThreadId};
 use roboport_runner::conn::Connection;
 use tokio::sync::mpsc;
 
@@ -40,15 +40,15 @@ use crate::overlay::Overlay;
 pub struct Options {
     pub config: Config,
     pub cwd: PathBuf,
-    /// Attach mode: only this session, no sidebar
-    pub attach: Option<SessionId>,
+    /// Attach mode: only this thread, no sidebar
+    pub attach: Option<ThreadId>,
     pub open_composer: bool,
 }
 
 pub enum Outcome {
     Quit,
     Detached,
-    SessionEnded,
+    ThreadEnded,
 }
 
 struct TermGuard {
@@ -297,7 +297,7 @@ pub async fn run(conn: Connection, opts: Options) -> Result<Outcome> {
             Effect::None => {}
         }
         if app.ended {
-            break Outcome::SessionEnded;
+            break Outcome::ThreadEnded;
         }
         if app.dirty {
             app.dirty = false;

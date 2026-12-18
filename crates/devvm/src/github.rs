@@ -101,7 +101,7 @@ pub fn token_allowed(host: &str, method: &str, target: &str, repos: &[String]) -
     }
 }
 
-/// A GraphQL mutation can change any object by its node id, so the proxy cannot limit it to the session
+/// A GraphQL mutation can change any object by its node id, so the proxy cannot limit it to the thread
 /// repository. Only a request with queries gets the token
 pub fn graphql_is_read_only(body: &[u8]) -> bool {
     // A derived struct refuses a repeated `query` key, so the proxy and GitHub cannot read different queries

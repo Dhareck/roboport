@@ -43,7 +43,7 @@ fn modifier(f: u16) -> Modifier {
 
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
-/// `done`: the session is marked done; the icon shows only while the agent is idle
+/// `done`: the thread is marked done; the icon shows only while the agent is idle
 fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>, done: bool) -> Span<'static> {
     match s {
         AgentStatus::Working => {
@@ -133,19 +133,19 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let r = centered(full, 50, 3);
             app.popup = Some(r);
             f.render_widget(Clear, r);
-            let block = popup_block(" Rename session ");
+            let block = popup_block(" Rename thread ");
             let inner = block.inner(r);
             f.render_widget(block, r);
             f.render_widget(Paragraph::new(buf.text.as_str()), inner);
             f.set_cursor_position(Position::new(inner.x + buf.cursor_pos().1, inner.y));
         }
         Some(Overlay::ConfirmKill(id)) => {
-            let name = app.sessions.get(id).map(|s| s.name.clone()).unwrap_or_default();
+            let name = app.threads.get(id).map(|s| s.name.clone()).unwrap_or_default();
             let helpers = app.descendants(*id);
-            let mut text = vec![Line::from(format!("Kill session '{name}'?"))];
+            let mut text = vec![Line::from(format!("Kill thread '{name}'?"))];
             let mut buttons = vec![("[y] kill", 'y')];
             if helpers > 0 {
-                let noun = if helpers == 1 { "helper session" } else { "helper sessions" };
+                let noun = if helpers == 1 { "helper thread" } else { "helper threads" };
                 text.push(Line::from(format!("It has {helpers} {noun}.")));
                 buttons = vec![("[y] this one", 'y'), ("[a] with helpers", 'a')];
             }
@@ -158,7 +158,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         }
         Some(Overlay::Saved(list)) => {
             let n = list.len();
-            let noun = if n == 1 { "session" } else { "sessions" };
+            let noun = if n == 1 { "thread" } else { "threads" };
             let mut text = vec![Line::from(format!("{n} {noun} from before the runner stopped:"))];
             for s in list.iter().take(8) {
                 let line: String = roboport_proto::text::clean_inline(&format!("  {}  ({})", s.name, s.mark()));
@@ -171,7 +171,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let r = centered(full, 70, text.len() as u16 + 3);
             app.popup = Some(r);
             f.render_widget(Clear, r);
-            f.render_widget(Paragraph::new(text).block(popup_block(" Saved sessions ")), r);
+            f.render_widget(Paragraph::new(text).block(popup_block(" Saved threads ")), r);
             let buttons = [("[r] restore", 'r'), ("[d] dismiss", 'd'), ("[Esc] decide later", '\x1b')];
             button_row(f, app, Rect::new(r.x + 1, r.y + r.height - 2, r.width - 2, 1), &buttons);
         }
@@ -283,8 +283,8 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 3, w, h)
 }
 
-/// Tag of a DevVM session in the sidebar: `vm`, `vm:3` (3 commits not fetched), `vm:?` (unknown)
-pub fn vm_tag(s: &roboport_proto::SessionInfo) -> String {
+/// Tag of a DevVM thread in the sidebar: `vm`, `vm:3` (3 commits not fetched), `vm:?` (unknown)
+pub fn vm_tag(s: &roboport_proto::ThreadInfo) -> String {
     if s.isolation != Isolation::DevVm {
         return String::new();
     }
@@ -319,8 +319,8 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
             Item::Project(p) => {
                 Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().project).add_modifier(Modifier::BOLD)))
             }
-            Item::Session(id) => {
-                let Some(s) = app.sessions.get(id) else {
+            Item::Thread(id) => {
+                let Some(s) = app.threads.get(id) else {
                     continue;
                 };
                 let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
@@ -329,16 +329,16 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
                     if current { Style::new().fg(th().accent).add_modifier(Modifier::BOLD) } else { Style::new() };
                 let vm = vm_tag(s);
                 let vm = vm.as_str();
-                // A folded parent shows the number of hidden helper sessions
+                // A folded parent shows the number of hidden helper threads
                 let folded =
                     if app.folded.contains(id) { format!(" +{}", app.descendants(*id)) } else { String::new() };
                 let lead = branch.width() as u16;
-                // A warning mark shows when roboport would not archive this done session
+                // A warning mark shows when roboport would not archive this done thread
                 let warn = if s.archive_hold.is_some() { " !" } else { "" };
                 let name_w =
                     area.width.saturating_sub(4 + lead + (vm.len() + folded.len() + warn.len()) as u16) as usize;
                 let name: String = truncate(&s.name, name_w);
-                // A bar at the left edge marks the session on screen
+                // A bar at the left edge marks the thread on screen
                 let edge = if current { Span::styled("▌", Style::new().fg(th().accent)) } else { Span::raw(" ") };
                 Line::from(vec![
                     edge,
@@ -361,7 +361,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
             line_style = line_style.bg(th().selection_bg).fg(th().selection_fg);
         } else if app.hover == Some(Hit::Sidebar(idx)) {
             line_style = line_style.fg(th().accent).add_modifier(Modifier::BOLD);
-        } else if matches!(item, Item::Session(id) if Some(*id) == app.attached) {
+        } else if matches!(item, Item::Thread(id) if Some(*id) == app.attached) {
             line_style = line_style.add_modifier(Modifier::BOLD);
         }
         f.render_widget(Paragraph::new(line).style(line_style), line_area);
@@ -369,7 +369,7 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
     }
     if items.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled(" no sessions", Style::new().fg(th().dim)))),
+            Paragraph::new(Line::from(Span::styled(" no threads", Style::new().fg(th().dim)))),
             Rect::new(area.x, area.y, area.width, 1),
         );
     }
@@ -391,7 +391,7 @@ fn truncate(s: &str, w: usize) -> String {
 }
 
 fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
-    let Some(s) = app.session() else { return };
+    let Some(s) = app.thread() else { return };
     let mut x = area.x;
     let mut hits = Vec::new();
     let mut spans = Vec::new();
@@ -471,7 +471,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
-    let Some(s) = app.session().cloned() else {
+    let Some(s) = app.thread().cloned() else {
         if let Some(art) = crate::splash::pick(area) {
             crate::splash::draw(f, area, art, app.started.elapsed(), &app.prefix.label());
             return;
@@ -480,7 +480,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             Line::from(""),
             Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),
             Line::from(""),
-            Line::from(format!("{} c   start a new session", app.prefix.label())),
+            Line::from(format!("{} c   start a new thread", app.prefix.label())),
             Line::from(format!("{} ?   all keys", app.prefix.label())),
         ];
         let r = centered(area, 40, 6);
@@ -800,10 +800,10 @@ fn draw_help(f: &mut Frame, app: &mut App, full: Rect) {
     lines.push(Line::from(Span::styled("Direct keys:", Style::new().add_modifier(Modifier::BOLD))));
     for (k, l) in [
         ("alt+h/j/k/l", "focus pane (left of the first pane: sidebar)"),
-        ("alt+n / alt+p", "next / previous session"),
+        ("alt+n / alt+p", "next / previous thread"),
         ("alt+1..9", "select tab"),
         ("sidebar", "j/k move, enter open, r rename, x kill, D done, c new, / find"),
-        ("mouse", "click, drag lines and sidebar edge, right-click a session"),
+        ("mouse", "click, drag lines and sidebar edge, right-click a thread"),
     ] {
         lines.push(Line::from(format!("  {k:<14} {l}")));
     }
@@ -862,7 +862,7 @@ fn draw_composer(f: &mut Frame, app: &mut App, full: Rect) {
     let r = centered(full, w, h);
     let mut new_hits = Vec::new();
     f.render_widget(Clear, r);
-    let block = popup_block(" New session ");
+    let block = popup_block(" New thread ");
     let inner = block.inner(r);
     f.render_widget(block, r);
 
@@ -977,12 +977,12 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
     let Some(Overlay::Picker(p)) = &app.overlay else {
         return;
     };
-    let list = overlay::filter(app.sessions.values(), &p.query.text);
+    let list = overlay::filter(app.threads.values(), &p.query.text);
     let h = (list.len() as u16 + 4).clamp(6, full.height.saturating_sub(4).max(6));
     let r = centered(full, 70, h);
     app.popup = Some(r);
     f.render_widget(Clear, r);
-    let block = popup_block(" Find session ");
+    let block = popup_block(" Find thread ");
     let inner = block.inner(r);
     f.render_widget(block, r);
     f.render_widget(
@@ -1002,7 +1002,7 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
         let exit = s.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.exit_code);
         let mut spans =
             vec![status_glyph(app, s.status, exit, s.done.is_some()), Span::raw(" "), Span::raw(overlay::label(s))];
-        if let Some(parent) = s.parent.and_then(|p| app.sessions.get(&p)) {
+        if let Some(parent) = s.parent.and_then(|p| app.threads.get(&p)) {
             spans.push(Span::styled(format!("  in {}", parent.name), Style::new().fg(th().dim)));
         }
         if let Some(topic) = roboport_proto::title_topic(&s.title).filter(|t| *t != s.name) {

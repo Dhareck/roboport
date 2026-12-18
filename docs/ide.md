@@ -1,29 +1,29 @@
 # The IDE
 The IDE is the full-screen view of roboport; the command `roboport` with no arguments opens the IDE.
-The IDE shows all sessions in a sidebar, and the active session in panes on the right.
-After you close the IDE, all sessions continue to run in the runner.
+The IDE shows all threads in a sidebar, and the active thread in panes on the right.
+After you close the IDE, all threads continue to run in the runner.
 
 ## Screen parts
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](img/ide-screen.svg)
 
-- **Sidebar** (left): projects, and the sessions of each project, with a status icon
-- **Tab bar** (top right): the tabs of the active session, each with a status icon
+- **Sidebar** (left): projects, and the threads of each project, with a status icon
+- **Tab bar** (top right): the tabs of the active thread, each with a status icon
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
 - **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the roboport name and version
 - **Approval band** (bottom, full width): shows only when an agent in a DevVM asks for more access; see [Approvals](#approvals)
 
 The sidebar:
-- groups sessions by project, which is the name of the git repository of the session folder
-- shows `vm` after the name of a DevVM session
+- groups threads by project, which is the name of the git repository of the thread folder
+- shows `vm` after the name of a DevVM thread
   - `vm:3` means that the VM branch has 3 commits that are not in your repo yet
   - `vm:?` means that roboport does not know the number, for example when the VM is stopped; `?` never means 0
-  - `vm` alone means that all commits are fetched, or that the session has no repo
+  - `vm` alone means that all commits are fetched, or that the thread has no repo
   - the number refreshes when the agent finishes a turn, after a fetch, and about every minute
-- shows a mark before the name of a helper session that an agent started
-- shows ` !` after the name of a done session that roboport would not archive; select the session and the footer tells why (see [Done sessions and the archive](#done-sessions-and-the-archive))
-- names a session that has no name from you after the title of its first tab:
-  - an agent session shows the topic from the agent title, for example `fix-parser`
-  - a shell session shows the program that runs, for example `nvim`, and `shell` at the prompt
+- shows a mark before the name of a helper thread that an agent started
+- shows ` !` after the name of a done thread that roboport would not archive; select the thread and the footer tells why (see [Done threads and the archive](#done-threads-and-the-archive))
+- names a thread that has no name from you after the title of its first tab:
+  - an agent thread shows the topic from the agent title, for example `fix-parser`
+  - a shell thread shows the program that runs, for example `nvim`, and `shell` at the prompt
 - keeps a name that you set with rename or `-n`
 
 ## Status icons
@@ -33,16 +33,16 @@ The sidebar:
 - `◆` (orange): Claude waits for you to approve a plan
 - `?` (blue): Claude asks you a question
 - `●` (yellow): the agent needs your input for another reason, for example a bell or a notification
-- `◉` (blue, theme color `done`): the session is marked as done and the agent is idle
+- `◉` (blue, theme color `done`): the thread is marked as done and the agent is idle
 - `✓` (green): the program stopped with exit code 0
 - `✗` (red): the program stopped with an error
 
 The orange and blue icons need the Claude Code hooks of the `claude` harness (see `claude_hooks` in the [configuration](config.md)).
 Other agents show the yellow icon.
 
-Idle sessions that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
+Idle threads that have had no activity for 1 hour go into a "N more..." line at the bottom of their project.
 Change the time with `collapse_idle_after` in the [configuration](config.md).
-A session that is marked as done goes into the line at once, with no wait.
+A thread that is marked as done goes into the line at once, with no wait.
 
 The status changes as the agent works:
 
@@ -56,7 +56,7 @@ stateDiagram-v2
     state "Archived (record only)" as Archived
     state "Exited OK (green check)" as ExitedOK
     state "Exited with error (red x)" as ExitedError
-    [*] --> Working: the session starts
+    [*] --> Working: the thread starts
     Working --> Waiting: the agent asks a question
     Waiting --> Working: you answer
     Working --> Idle: the agent stops work
@@ -92,7 +92,7 @@ flowchart LR
 ### Commands after the prefix key
 | Key | Action |
 |---|---|
-| `c` | open the composer to start a new session |
+| `c` | open the composer to start a new thread |
 | `t` | open a new tab with a shell |
 | `v` or `%` | split the pane to the right |
 | `s` or `-` | split the pane down |
@@ -102,22 +102,22 @@ flowchart LR
 | `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `Esc` ends it |
 | `[` and `]` | go to the previous or next tab |
 | `1` to `9` | go to tab 1 to 9 |
-| `n` and `p` | go to the next or previous session |
-| `f` or `w` | find a session by name (fuzzy search) |
-| `r` | rename the session |
-| `X` | kill the session (asks first) |
-| `D` | mark the session as done, or remove the mark (see [Done sessions and the archive](#done-sessions-and-the-archive)) |
-| `G` | DevVM only: show the diff of the session branch (see [Review before fetch](#review-before-fetch)) |
-| `g` | DevVM only: copy the session branch into your repo |
+| `n` and `p` | go to the next or previous thread |
+| `f` or `w` | find a thread by name (fuzzy search) |
+| `r` | rename the thread |
+| `X` | kill the thread (asks first) |
+| `D` | mark the thread as done, or remove the mark (see [Done threads and the archive](#done-threads-and-the-archive)) |
+| `G` | DevVM only: show the diff of the thread branch (see [Review before fetch](#review-before-fetch)) |
+| `g` | DevVM only: copy the thread branch into your repo |
 | `PgUp` or `u`, `PgDn` | scroll the pane up or down |
 | `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) |
 | `b` | show or hide the sidebar |
 | `e` | move to the sidebar |
-| `q` or `d` | close the IDE; sessions continue to run |
+| `q` or `d` | close the IDE; threads continue to run |
 | `?` | show the help |
 
 ## Review before fetch
-Push the prefix key and `G` to look at the work of a DevVM session before you fetch it.
+Push the prefix key and `G` to look at the work of a DevVM thread before you fetch it.
 The popup shows:
 - the branch name, and the base and tip commits
 - the number of commits, and how many are not fetched yet
@@ -137,55 +137,55 @@ The popup shows:
 - The runner removes terminal escape sequences and characters that hide text before the text reaches the IDE; the popup shows how many characters it removed
 - A diff larger than 512 KiB is cut at a whole line, and the popup says so
 
-## Done sessions and the archive
-A done session is a session whose work is finished.
-roboport hides a done session in the "N more..." line, and later it can stop the session and keep a record.
+## Done threads and the archive
+A done thread is a thread whose work is finished.
+roboport hides a done thread in the "N more..." line, and later it can stop the thread and keep a record.
 
-### Mark a session as done
+### Mark a thread as done
 | Who | How |
 |---|---|
 | you | push the prefix key and `D`, or `D` in the sidebar, or `roboport done NAME` |
 | the agent | `roboport-agent done` in a DevVM, or `roboport done` on the host (see [Agent API](agent-api.md#tell-roboport-that-the-work-is-done)) |
-| roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM sessions](devvm.md#get-the-work-back)) |
+| roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
 
-- The `D` key on a done session removes the mark; on a session that the agent marked, it confirms the mark
-- A mark of the agent is a hint only: it hides the session, but it never starts the archive timer
-- The mark ends when you type or paste into the session, or when you open a new tab or split
+- The `D` key on a done thread removes the mark; on a thread that the agent marked, it confirms the mark
+- A mark of the agent is a hint only: it hides the thread, but it never starts the archive timer
+- The mark ends when you type or paste into the thread, or when you open a new tab or split
 - The mark ends when the agent starts to work, or waits for you again (a spinner in the title, progress, a bell, a notification or a hook)
 - Plain output does not end the mark, so a program that redraws a status line does not undo it
-- A session on screen, a working session and a waiting session stay in the sidebar, also when they are done
-- If the agent gives a recap with its mark, roboport shows a notification with the recap; select the session to see the recap in the footer
+- A thread on screen, a working thread and a waiting thread stay in the sidebar, also when they are done
+- If the agent gives a recap with its mark, roboport shows a notification with the recap; select the thread to see the recap in the footer
 
 ### The archive
-After `archive_after` seconds (default 1 day, see [configuration](config.md)), roboport stops a session that you marked as done and keeps a record.
+After `archive_after` seconds (default 1 day, see [configuration](config.md)), roboport stops a thread that you marked as done and keeps a record.
 The record has the name, the folder, the harness, the branch, the last screen and the Claude conversation id.
 
 roboport never archives:
-- a session with a mark of the agent only
-- a session that you look at, that works, or that waits for you
-- a session that has helper sessions, and a helper session
-- a DevVM session that has commits that are not fetched, or files that are not committed (the VM disk is deleted when the session stops)
-- a DevVM session that has no repo, because its files are only in the VM
-- a DevVM session when roboport cannot read the VM
+- a thread with a mark of the agent only
+- a thread that you look at, that works, or that waits for you
+- a thread that has helper threads, and a helper thread
+- a DevVM thread that has commits that are not fetched, or files that are not committed (the VM disk is deleted when the thread stops)
+- a DevVM thread that has no repo, because its files are only in the VM
+- a DevVM thread when roboport cannot read the VM
 
 In these DevVM cases the sidebar shows ` !` after the name, and the footer shows the reason, for example `not archived: 3 commits not fetched`.
-Run `roboport fetch` to take the work; the fetch marks the session as done again, and the timer starts then.
+Run `roboport fetch` to take the work; the fetch marks the thread as done again, and the timer starts then.
 
-Stopping a session ends all its tabs and all programs in them, for example a dev server in a shell tab.
+Stopping a thread ends all its tabs and all programs in them, for example a dev server in a shell tab.
 
 Use the archive with the command line: `roboport archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-archive)).
 The IDE has no archive list.
 
 ```mermaid
 flowchart TD
-    done["session marked as done"] --> who{"mark of you or of a fetch?"}
+    done["thread marked as done"] --> who{"mark of you or of a fetch?"}
     who -- "no, the agent" --> stay["hidden only, no archive"]
     who -- yes --> time{"archive_after passed?"}
     time -- no --> wait["wait"]
     time -- yes --> busy{"on screen, busy, waiting, or has helpers?"}
     busy -- yes --> wait
-    busy -- no --> vm{"DevVM session?"}
-    vm -- no --> save["write the record, stop the session"]
+    busy -- no --> vm{"DevVM thread?"}
+    vm -- no --> save["write the record, stop the thread"]
     vm -- yes --> clean{"all commits fetched, no uncommitted files?"}
     clean -- yes --> save
     clean -- no --> warn["warning ! in the sidebar, ask again in 1 minute"]
@@ -213,7 +213,7 @@ Notes:
 ## Keys without the prefix
 - `alt+h`, `alt+j`, `alt+k`, `alt+l`: move to the next pane in that direction
   - From the leftmost pane, `alt+h` moves to the sidebar
-- `alt+n` and `alt+p`: go to the next or previous session
+- `alt+n` and `alt+p`: go to the next or previous thread
 - `alt+1` to `alt+9`: go to tab 1 to 9
 
 All other keys go to the program in the active pane.
@@ -225,16 +225,16 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 |---|---|
 | `j` or `down` | select the next line |
 | `k` or `up` | select the previous line |
-| `enter` or `o` | open the selected session, or open a "N more..." line |
+| `enter` or `o` | open the selected thread, or open a "N more..." line |
 | `l`, `right` or `esc` | go back to the panes |
 | `c` or `n` | open the composer |
-| `space` or `tab` | fold or unfold the helper sessions of the selected session |
-| `r` | rename the selected session |
-| `x` or `d` | kill the selected session (asks first) |
-| `D` | mark the selected session as done, or remove the mark |
-| `/` | find a session by name |
+| `space` or `tab` | fold or unfold the helper threads of the selected thread |
+| `r` | rename the selected thread |
+| `x` or `d` | kill the selected thread (asks first) |
+| `D` | mark the selected thread as done, or remove the mark |
+| `/` | find a thread by name |
 
-A helper session that an agent starts with the [agent API](agent-api.md) shows under its parent session, with tree lines:
+A helper thread that an agent starts with the [agent API](agent-api.md) shows under its parent thread, with tree lines:
 
 ```text
  roboport
@@ -244,16 +244,16 @@ A helper session that an agent starts with the [agent API](agent-api.md) shows u
  └ shell
 ```
 
-- A folded parent shows the number of hidden helper sessions after its name, for example `fix-login +2`
-- A tree goes into the "N more..." line only if all sessions in the tree are idle
-- If you kill a parent session, the kill dialog shows how many helper sessions the parent has
-  - `y` kills only this session; the helper sessions move to the top level of the project
-  - `a` kills this session and all its helper sessions
+- A folded parent shows the number of hidden helper threads after its name, for example `fix-login +2`
+- A tree goes into the "N more..." line only if all threads in the tree are idle
+- If you kill a parent thread, the kill dialog shows how many helper threads the parent has
+  - `y` kills only this thread; the helper threads move to the top level of the project
+  - `a` kills this thread and all its helper threads
   - Any other key cancels
-- The session finder shows the parent name after the name of a helper session
+- The thread finder shows the parent name after the name of a helper thread
 
 ## The composer
-The composer starts a new session.
+The composer starts a new thread.
 Open the composer with the prefix key and `c`.
 
 The composer has 5 fields:
@@ -261,7 +261,7 @@ The composer has 5 fields:
 - **Harness**: the agent program, for example `claude`, or `shell` for a plain shell
 - **Isolation**: `naked` (on your machine) or `devvm` (in a VM)
 - **Dir**: the working folder; the default is the current folder
-- **Name**: the session name; the default comes from the first words of the prompt, and later from the agent title
+- **Name**: the thread name; the default comes from the first words of the prompt, and later from the agent title
 
 | Key | Action |
 |---|---|
@@ -270,7 +270,7 @@ The composer has 5 fields:
 | `left` and `right` (or `h`, `l`, `space`) | change the Harness or Isolation value |
 | `shift+enter` or `alt+enter` | start a new line in the prompt |
 | `ctrl+g` | write the prompt in your `$EDITOR` |
-| `enter` | start the session |
+| `enter` | start the thread |
 | `esc` | close the composer |
 
 ### Find a project folder
@@ -282,15 +282,15 @@ The Dir field then finds their subfolders by fuzzy match, for example `robo` fin
    - The first key replaces the default folder
    - A list of matching folders opens below the field
 3. Push `up` or `down` (or `ctrl+p`, `ctrl+n`) to select a folder
-4. Push `tab` to put the folder in the field, or push `enter` to start the session in the folder
+4. Push `tab` to put the folder in the field, or push `enter` to start the thread in the folder
 
 You can also type a full path, for example `~/dev/roboport`.
 
 The `ctrl+g` editor file is in your private runtime folder, with mode 0600.
 
-## The session finder
+## The thread finder
 Open the finder with the prefix key and `f`.
-Type a part of the session or project name, then push `enter`.
+Type a part of the thread or project name, then push `enter`.
 Push `up` or `down` to select a line.
 You can also use `ctrl+p` and `ctrl+n`.
 
@@ -301,9 +301,9 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 
 | Where | Mouse action | Key |
 |---|---|---|
-| Sidebar row | click: open the session or fold a project | `enter` |
+| Sidebar row | click: open the thread or fold a project | `enter` |
 | Sidebar row | right-click: menu with open, rename, kill and fold | `r`, `x`, `space` |
-| Sidebar row | middle-click: kill the session (asks first) | `x` |
+| Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
 | Sidebar edge | drag: change the width | |
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |
@@ -315,13 +315,13 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
 | Popup | click outside: close (not the composer, so your text stays) | `esc` |
 | Popup buttons | click: same as the key on the button | |
-| Session finder | click a row: open; wheel or hover: select | `enter`, `up`, `down` |
+| Thread finder | click a row: open; wheel or hover: select | `enter`, `up`, `down` |
 | Composer | click a field to select it; click a choice to change it | `tab`, `left`, `right` |
 
 Notes:
 - The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
-- Closing the last tab or the last pane asks first, because that kills the session.
+- Closing the last tab or the last pane asks first, because that kills the thread.
 - The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
 - While the approval band shows, the mouse does nothing, so no click can approve a request.
 - With `mouse` off, the IDE does not capture the mouse, and the terminal does the selection.
@@ -339,13 +339,13 @@ If the sidebar is hidden, the message shows at the bottom right of the panes.
 roboport also sends a desktop notification with `notify-send`, if `notifications` is on.
 
 - The notification text gives the reason, for example "asks a question" or "needs a permission decision"
-- roboport sends no notification for the session that you look at
-- When an agent marks its session as done and gives a recap, roboport sends a notification with the recap text; a mark with no recap sends none
-- You can click the notification to show its session in the IDE (see below)
+- roboport sends no notification for the thread that you look at
+- When an agent marks its thread as done and gives a recap, roboport sends a notification with the recap text; a mark with no recap sends none
+- You can click the notification to show its thread in the IDE (see below)
 - While an IDE is open, the IDE sends the notifications
 - While no IDE is open, the runner sends the notifications, so agents that work in the background can still call you
 
-A click on a notification from the IDE shows its session in the IDE.
+A click on a notification from the IDE shows its thread in the IDE.
 
 - The click runs the action `default` of the notification, with the text "Open"
 - Your notification daemon must run `default` on a click, and your `notify-send` must be version 0.8 or newer
@@ -369,9 +369,9 @@ A click on a notification from the IDE shows its session in the IDE.
 ## Terminal title
 The IDE sets the title of the terminal window or tab, if `set_title` is on.
 
-- The title is `roboport`, then the number of waiting sessions in brackets, then the title of the active pane
+- The title is `roboport`, then the number of waiting threads in brackets, then the title of the active pane
 - Example: `roboport (2 waiting) - fix the login bug`
-- The title changes when a session starts or stops to wait, or when the pane title changes
+- The title changes when a thread starts or stops to wait, or when the pane title changes
 - After you close the IDE, the terminal gets its old title back
 - roboport removes control characters from the pane title and cuts the title at 60 characters
 - The title shows in the IDE only; `roboport attach` does not set the title
@@ -379,10 +379,10 @@ The IDE sets the title of the terminal window or tab, if `set_title` is on.
 Some terminals do not restore the old title.
 
 ## Approvals
-An agent in a DevVM can ask for a helper session with more access than its own (see [Agent API](agent-api.md)).
+An agent in a DevVM can ask for a helper thread with more access than its own (see [Agent API](agent-api.md)).
 Then the IDE shows the approval band at the bottom of the screen:
 - The band is separate from all panes, so only the IDE can draw the band or change its text
-- Lines that start with `+` show the access that the asking session does not have
+- Lines that start with `+` show the access that the asking thread does not have
 - All other parts of the screen are dim, and all keys go to the band
 - `y` approves; `n` or `Esc` denies; the keys work 1 second after the band shows
 - With no answer in 5 minutes, roboport denies the request
@@ -395,7 +395,7 @@ A program can show links (OSC 8), for example `ls --hyperlink` or links in Claud
 - To open a link, push `ctrl` and click the link; roboport opens the link with `xdg-open`
 
 ## Clipboard
-Copy and paste work in naked sessions and in DevVM sessions.
+Copy and paste work in naked threads and in DevVM threads.
 
 - A program can copy text to your clipboard (OSC 52), for example `/copy` in Claude
     - The sidebar footer shows "copied N characters" after each copy
@@ -416,7 +416,7 @@ Read the text before you paste text that an agent copied.
 To block copies from DevVMs, set `clipboard_write = false` in the `[devvm]` table of the [configuration](config.md#devvm).
 
 ## Full-screen attach
-`roboport attach` shows one session full screen, with no sidebar.
+`roboport attach` shows one thread full screen, with no sidebar.
 The prefix keys work in the same way.
 Push the prefix key and `d` to detach.
 
