@@ -402,6 +402,26 @@ A program can show links (OSC 8), for example `ls --hyperlink` or links in Claud
 - If you point at a link, your terminal shows the real address, so check the address before you open the link
 - To open a link, push `ctrl` and click the link; roboport opens the link with `xdg-open`
 
+## Images
+A program can show images with the kitty graphics protocol, for example `kitten icat`, `chafa -f kitty` or `yazi`.
+
+- Your real terminal must support kitty images, for example kitty, ghostty or WezTerm
+    - roboport asks your terminal when the IDE starts
+    - If your terminal has no support, programs in the panes get no answer to their image query, so they use text
+    - Inside tmux or a similar program the query gets no answer, so images are off
+- An image scrolls with the text, is cut at the edge of the pane, and goes away when the program clears the cells
+- Images are under the text; a popup that has a background covers them, and roboport hides all images while a popup or the prefix help is open
+- These parts of the protocol work:
+    - direct data (`t=d`) in PNG, RGB and RGBA format, also in chunks
+    - transmit (`a=t`), transmit and show (`a=T`), show (`a=p`), query (`a=q`) and delete (`a=d`, with `a`, `A`, `i` and `I`)
+    - the size keys `c` and `r`, and the cursor key `C`
+- These parts do not work: files and shared memory (`t=f`, `t=t`, `t=s`), compression, animation and unicode placeholders (`U=1`)
+    - roboport answers with an error, so the program can use another way
+- The keys for crops (`x`, `y`, `w`, `h`) and z-index are ignored
+- The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
+- A pane keeps up to 64 MiB of image data; the oldest images go first
+- Text copy and `roboport capture` show an image as blank cells
+
 ## Clipboard
 Copy and paste work in naked threads and in DevVM threads.
 

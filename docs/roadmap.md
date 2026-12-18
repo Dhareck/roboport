@@ -62,6 +62,7 @@ Done:
 - Rename "sessions" to "threads" in the code and the documents
 - Swap tabs with the keyboard
 - Drag tabs to rearrange them
+- Support for the kitty image protocol
 
 Open:
 - Fold projects in the sidebar
@@ -69,7 +70,6 @@ Open:
 - A plus button to make a new thread in a project
 - Attach a thread to a project
 - Support for other harnesses: Pi, OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer
-- Support for the kitty image protocol
 
 ## Phase 4: Reach (v2)
 Aim: roboport is useful on more than one machine.

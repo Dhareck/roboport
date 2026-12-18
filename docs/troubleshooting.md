@@ -26,6 +26,12 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - Use a terminal with true color
 - Start the IDE again, so roboport asks your terminal for its colors again
 
+### Images do not show
+- Use a terminal with the kitty graphics protocol, for example kitty, ghostty or WezTerm
+- Start the IDE again, so roboport asks your terminal for image support again
+- Do not use tmux or screen between the terminal and roboport; they block the query
+- See [Images](ide.md#images) for the parts of the protocol that roboport supports
+
 ### `shift+enter` does not reach `claude`
 - Use a terminal with the kitty keyboard protocol, for example kitty, ghostty, foot or WezTerm
 
