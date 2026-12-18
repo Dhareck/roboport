@@ -294,6 +294,23 @@ impl App {
 
     pub fn open_composer(&mut self) {
         let dir = self.thread().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
+        self.composer_at(dir);
+    }
+
+    /// Open the composer at the folder of the most recently active thread of a sidebar project.
+    /// The name is the group key of `tree_items`: the git repo name, or `~` without a repo
+    pub fn open_composer_for_project(&mut self, project: &str) {
+        let dir = self
+            .threads
+            .values()
+            .filter(|s| s.project.clone().unwrap_or_else(|| "~".into()) == project)
+            .max_by_key(|s| s.last_activity)
+            .map(|s| s.cwd.clone())
+            .unwrap_or_else(|| self.cwd.clone());
+        self.composer_at(dir);
+    }
+
+    fn composer_at(&mut self, dir: PathBuf) {
         self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));
     }
 

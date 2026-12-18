@@ -566,6 +566,89 @@ fn right_click_opens_the_thread_menu() {
     assert!(sent(&mut rx).is_empty());
 }
 
+fn project_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/".into(), tx).unwrap();
+    app.term_size = Size::new(100, 30);
+    let mk = |id, act, cwd: &str| ThreadInfo {
+        id,
+        name: format!("s{id}"),
+        project: Some("web".into()),
+        cwd: cwd.into(),
+        status: AgentStatus::Working,
+        last_activity: act,
+        ..Default::default()
+    };
+    app.threads.insert(1, mk(1, 10, "/tmp/old"));
+    app.threads.insert(2, mk(2, 20, "/tmp/new"));
+    (app, rx)
+}
+
+#[test]
+fn project_plus_shows_on_hover_and_opens_the_composer() {
+    let (mut app, _rx) = project_app();
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    let at = |term: &ratatui::Terminal<ratatui::backend::TestBackend>, x: u16, y: u16| {
+        term.backend().buffer()[ratatui::layout::Position::new(x, y)].symbol().to_string()
+    };
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let w = app.sidebar_width;
+    // No plus until the pointer is on the row
+    assert_eq!(at(&term, w - 1, 0), " ");
+    // Hover the name: the plus shows at the right corner
+    app.on_event(mouse(MouseEventKind::Moved, 3, 0));
+    assert_eq!(app.hover, Some(Hit::Sidebar(0)));
+    assert_eq!(app.pointer(), "pointer");
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert_eq!(at(&term, w - 1, 0), "+");
+    // Hover the plus cell itself: the plus stays, and the footer hints at the action
+    app.on_event(mouse(MouseEventKind::Moved, w - 1, 0));
+    assert_eq!(app.hover, Some(Hit::ProjectPlus(0)));
+    assert_eq!(app.pointer(), "pointer");
+    term.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    assert_eq!(at(&term, w - 1, 0), "+");
+    let footer: String = (0..w).map(|x| at(&term, x, 29)).collect();
+    assert!(footer.contains("new thread"), "{footer}");
+    // Click the plus: the composer opens at the folder of the most recent thread
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), w - 1, 0));
+    let Some(Overlay::Composer(c)) = &app.overlay else { panic!("no composer") };
+    assert_eq!(c.dir.text, "/tmp/new");
+    // Click the name: it folds the project, and no composer opens
+    app.overlay = None;
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
+    assert!(app.overlay.is_none());
+    assert!(app.expanded.contains("web"));
+}
+
+#[test]
+fn project_composer_picks_the_most_recent_thread_folder() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::new(Mode::Ide, Config::default(), "/start".into(), tx).unwrap();
+    let mk = |id, project: Option<String>, cwd: &str, act| ThreadInfo {
+        id,
+        name: format!("s{id}"),
+        project,
+        cwd: cwd.into(),
+        last_activity: act,
+        ..Default::default()
+    };
+    app.threads.insert(1, mk(1, Some("web".into()), "/tmp/old", 10));
+    app.threads.insert(2, mk(2, Some("web".into()), "/tmp/new", 20));
+    app.threads.insert(3, mk(3, None, "/home", 30));
+    let dir = |app: &App| match &app.overlay {
+        Some(Overlay::Composer(c)) => c.dir.text.clone(),
+        _ => panic!("no composer"),
+    };
+    app.open_composer_for_project("web");
+    assert_eq!(dir(&app), "/tmp/new");
+    // Threads without a git repo group under "~"
+    app.open_composer_for_project("~");
+    assert_eq!(dir(&app), "/home");
+    // A project without threads falls back to the start folder
+    app.open_composer_for_project("gone");
+    assert_eq!(dir(&app), "/start");
+}
+
 fn draw_hits(app: &mut App, w: u16) -> Vec<(Rect, Hit)> {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, 20)).unwrap();
     app.term_size = Size::new(w, 20);

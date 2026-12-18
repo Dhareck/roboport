@@ -317,7 +317,19 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let branch = tree[idx].1.as_str();
         let line = match item {
             Item::Project(p) => {
-                Line::from(Span::styled(format!(" {p}"), Style::new().fg(th().project).add_modifier(Modifier::BOLD)))
+                // The plus at the right corner shows while the pointer is on the row
+                let plus = app.hover == Some(Hit::Sidebar(idx)) || app.hover == Some(Hit::ProjectPlus(idx));
+                let name = truncate(p, area.width.saturating_sub(2) as usize);
+                let pad = area.width.saturating_sub(name.width() as u16 + 2);
+                let mut spans =
+                    vec![Span::styled(format!(" {name}"), Style::new().fg(th().project).add_modifier(Modifier::BOLD))];
+                spans.push(Span::raw(" ".repeat(pad as usize)));
+                if plus {
+                    spans.push(Span::styled("+", Style::new().fg(th().accent).add_modifier(Modifier::BOLD)));
+                } else {
+                    spans.push(Span::raw(" "));
+                }
+                Line::from(spans)
             }
             Item::Thread(id) => {
                 let Some(s) = app.threads.get(id) else {
@@ -359,12 +371,17 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
         let mut line_style = Style::new();
         if idx == app.selected && sidebar_focused {
             line_style = line_style.bg(th().selection_bg).fg(th().selection_fg);
-        } else if app.hover == Some(Hit::Sidebar(idx)) {
+        } else if app.hover == Some(Hit::Sidebar(idx)) || app.hover == Some(Hit::ProjectPlus(idx)) {
             line_style = line_style.fg(th().accent).add_modifier(Modifier::BOLD);
         } else if matches!(item, Item::Thread(id) if Some(*id) == app.attached) {
             line_style = line_style.add_modifier(Modifier::BOLD);
         }
         f.render_widget(Paragraph::new(line).style(line_style), line_area);
+        if matches!(item, Item::Project(_)) {
+            // The hit area stays, so the pointer can find the hidden plus
+            let plus = Rect::new(area.x + area.width - 1, y, 1, 1);
+            app.hits.push((plus, Hit::ProjectPlus(idx)));
+        }
         app.hits.push((line_area, Hit::Sidebar(idx)));
     }
     if items.is_empty() {
@@ -765,6 +782,7 @@ fn hint(h: Hit) -> Option<&'static str> {
         Hit::Sidebar(_) => Some("click: open"),
         Hit::Tab(_) => Some("click: open tab, middle-click: close"),
         Hit::NewTab => Some("click: new tab"),
+        Hit::ProjectPlus(_) => Some("click: new thread in the project"),
         Hit::PaneButton(PaneAction::SplitRight) => Some("split right"),
         Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),
         Hit::PaneButton(PaneAction::Zoom) => Some("zoom pane"),

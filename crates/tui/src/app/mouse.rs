@@ -96,6 +96,13 @@ impl App {
                     self.send(ClientMsg::NewTab { thread: id, command: None });
                 }
             }
+            Some(Hit::ProjectPlus(idx)) => {
+                if let (MouseEventKind::Down(CMB::Left), Some(Item::Project(p))) =
+                    (m.kind, self.items().get(idx).cloned())
+                {
+                    self.open_composer_for_project(&p);
+                }
+            }
             Some(Hit::PaneButton(a)) => {
                 if let MouseEventKind::Down(CMB::Left) = m.kind {
                     self.pane_action(a);
@@ -144,7 +151,14 @@ impl App {
             Some(Hit::SidebarEdge) => "ew-resize",
             Some(Hit::Split { vertical: true, .. }) => "ew-resize",
             Some(Hit::Split { vertical: false, .. }) => "ns-resize",
-            Some(Hit::SidebarHandle | Hit::Tab(_) | Hit::Sidebar(_) | Hit::NewTab | Hit::PaneButton(_)) => "pointer",
+            Some(
+                Hit::SidebarHandle
+                | Hit::Tab(_)
+                | Hit::Sidebar(_)
+                | Hit::NewTab
+                | Hit::PaneButton(_)
+                | Hit::ProjectPlus(_),
+            ) => "pointer",
             _ => "",
         }
     }
