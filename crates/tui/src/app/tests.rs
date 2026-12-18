@@ -1189,3 +1189,47 @@ fn escape_denies() {
     app.on_server(ServerMsg::ApprovalDone(7));
     assert!(app.areas(Rect::new(0, 0, 100, 30)).approval.is_none());
 }
+
+/// Select the sidebar row of an item
+fn select(app: &mut App, it: &Item) {
+    app.focus = Focus::Sidebar;
+    // Show the quiet threads too
+    app.expanded.insert("~".into());
+    app.selected = app.items().iter().position(|i| i == it).unwrap();
+}
+
+#[test]
+fn sidebar_keys_are_the_menu_keys() {
+    let (mut app, mut rx) = app_with_helper();
+    select(&mut app, &Item::Thread(1));
+    app.on_event(key(CK::Char('d')));
+    assert!(matches!(sent(&mut rx)[..], [ClientMsg::MarkDone { thread: 1, done: true, .. }]));
+    assert!(app.overlay.is_none(), "d marks done, it does not kill");
+    app.on_event(key(CK::Char('a')));
+    assert_eq!(sent(&mut rx), [ClientMsg::ArchiveThread(1)]);
+    app.on_event(key(CK::Char('x')));
+    assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
+    app.overlay = None;
+    app.on_event(key(CK::Char('r')));
+    assert!(matches!(app.overlay, Some(Overlay::Rename(1, _))));
+    app.overlay = None;
+    app.on_event(key(CK::Char('f')));
+    assert!(app.folded.contains(&1));
+    // A thread without helpers has no fold entry, so f does nothing
+    select(&mut app, &Item::Thread(3));
+    app.on_event(key(CK::Char('f')));
+    assert!(!app.folded.contains(&3));
+    app.on_event(key(CK::Char('o')));
+    assert_eq!(app.attached, Some(3));
+}
+
+#[test]
+fn f_folds_a_project_from_the_sidebar() {
+    let (mut app, _rx) = app_with_helper();
+    select(&mut app, &Item::Project("~".into()));
+    app.on_event(key(CK::Char('f')));
+    assert!(app.folded_projects.contains("~"));
+    // Project rows have no thread actions
+    app.on_event(key(CK::Char('x')));
+    assert!(app.overlay.is_none());
+}
