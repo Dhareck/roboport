@@ -185,7 +185,7 @@ pi has no plan mode, so a pi thread never shows the plan icon.
 OSC 7501 does not tell roboport the id of the pi session.
 With `hooks = "pi"`, roboport adds a small pi extension: `pi -e <file>`.
 The extension writes only the session id to the pane, so that roboport can restore the exact session of a thread with `pi --session <id>`.
-roboport writes the file in a new temporary folder when the thread starts.
+roboport writes the file to `~/.cache/roboport/pi/roboport.js` (or `$XDG_CACHE_HOME/roboport/pi/roboport.js`) when the thread starts, on the host or in the VM.
 Your own pi extensions continue to load.
 
 Any program can send OSC 7501, also a program that is not a harness; see [Status icons](ide.md#status-icons).
