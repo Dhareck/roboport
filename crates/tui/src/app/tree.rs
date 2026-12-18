@@ -93,6 +93,16 @@ impl App {
         let mut out = Vec::new();
         for (project, list) in groups {
             out.push((Item::Project(project.clone()), String::new()));
+            if self.folded_projects.contains(&project) {
+                // A folded project shows only the attached thread when it is in this project
+                let shown = self.attached.filter(|a| {
+                    self.threads.get(a).is_some_and(|s| s.project.clone().unwrap_or_else(|| "~".into()) == project)
+                });
+                if let Some(a) = shown {
+                    out.push((Item::Thread(a), "└ ".into()));
+                }
+                continue;
+            }
             let expanded = self.expanded.contains(&project);
             // A tree is quiet only if every thread in the tree is quiet
             let (shown, hidden): (Vec<_>, Vec<_>) =
@@ -107,6 +117,14 @@ impl App {
             }
         }
         out
+    }
+
+    /// Rows a folded project hides: all its threads, minus the attached one when it shows
+    pub fn hidden_in_project(&self, p: &str) -> usize {
+        let in_project = |s: &ThreadInfo| s.project.clone().unwrap_or_else(|| "~".into()) == p;
+        let n = self.threads.values().filter(|s| in_project(s)).count();
+        let shown = self.attached.is_some_and(|a| self.threads.get(&a).is_some_and(in_project));
+        n.saturating_sub(usize::from(shown))
     }
 
     pub(super) fn push_tree(
@@ -148,12 +166,22 @@ impl App {
     }
 
     pub(super) fn toggle_fold(&mut self) {
-        if let Some(Item::Thread(id)) = self.items().get(self.selected).cloned()
-            && self.descendants(id) > 0
-            && !self.folded.remove(&id)
-        {
-            self.folded.insert(id);
+        match self.items().get(self.selected).cloned() {
+            Some(Item::Project(p)) => self.toggle_project(&p),
+            Some(Item::Thread(id)) if self.descendants(id) > 0 && !self.folded.remove(&id) => {
+                self.folded.insert(id);
+            }
+            _ => {}
         }
+    }
+
+    /// Fold or unfold a project; unfolding returns to the normal quiet view
+    pub(super) fn toggle_project(&mut self, p: &str) {
+        if self.folded_projects.remove(p) {
+            return;
+        }
+        self.folded_projects.insert(p.to_owned());
+        self.expanded.remove(p);
     }
 
     pub(super) fn cycle_thread(&mut self, delta: isize) {
@@ -167,15 +195,13 @@ impl App {
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {
-        let items = self.items();
-        let selectable: Vec<usize> =
-            items.iter().enumerate().filter(|(_, it)| !matches!(it, Item::Project(_))).map(|(i, _)| i).collect();
-        if selectable.is_empty() {
+        let n = self.items().len() as isize;
+        if n == 0 {
             return;
         }
-        let cur = selectable.iter().position(|&i| i == self.selected).unwrap_or(0) as isize;
-        let n = selectable.len() as isize;
-        self.selected = selectable[((cur + delta).clamp(0, n - 1)) as usize];
+        // A selection no longer in the tree starts from the first row
+        let cur = (self.selected as isize).clamp(0, n - 1);
+        self.selected = (cur + delta).clamp(0, n - 1) as usize;
     }
 
     pub(super) fn activate_item(&mut self, idx: usize) {
@@ -188,10 +214,10 @@ impl App {
             Some(Item::More { project, .. }) => {
                 self.expanded.insert(project);
             }
-            Some(Item::Project(p)) if !self.expanded.remove(&p) => {
-                self.expanded.insert(p);
+            Some(Item::Project(p)) => {
+                self.selected = idx;
+                self.toggle_project(&p);
             }
-            Some(Item::Project(_)) => {}
             None => {}
         }
     }

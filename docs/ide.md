@@ -239,12 +239,12 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 
 | Key | Action |
 |---|---|
-| `j` or `down` | select the next line |
-| `k` or `up` | select the previous line |
-| `enter` or `o` | open the selected thread, or open a "N more..." line |
+| `j` or `down` | select the next line, project rows included |
+| `k` or `up` | select the previous line, project rows included |
+| `enter` or `o` | open the selected thread, or open a "N more..." line, or fold a project |
 | `l`, `right` or `esc` | go back to the panes |
 | `c` or `n` | open the composer |
-| `space` or `tab` | fold or unfold the helper threads of the selected thread |
+| `space` or `tab` | fold or unfold the selected project, or the helper threads of the selected thread |
 | `r` | rename the selected thread |
 | `x` or `d` | kill the selected thread (asks first) |
 | `D` | mark the selected thread as done, or remove the mark |
@@ -263,6 +263,9 @@ A thread is a helper thread when:
  └ shell
 ```
 
+- Projects fold with the `▾` arrow when open and `▸` when folded
+- A folded project shows `+N` after its name: the number of thread rows it hides
+- A folded project still shows the open thread, and only that one
 - A folded parent shows the number of hidden helper threads after its name, for example `fix-login +2`
 - A tree goes into the "N more..." line only if all threads in the tree are idle
 - If you kill a parent thread, the kill dialog shows how many helper threads the parent has
@@ -320,10 +323,12 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 
 | Where | Mouse action | Key |
 |---|---|---|
-| Sidebar row | click: open the thread or fold a project | `enter` |
+| Sidebar row | click: open the thread | `enter` |
 | Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `D`, `x`, `space` |
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
+| Project row | click: fold or unfold the project | `enter` |
+| Project row | right-click: menu with fold (f) | `tab` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |
 | Sidebar edge | drag: change the width | |
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |

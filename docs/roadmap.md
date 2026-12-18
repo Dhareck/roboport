@@ -65,9 +65,9 @@ Done:
 - Support for the pi harness, with its status from OSC 7501
 - A plus button to make a new thread in a project
 - Support for the kitty image protocol
+- Fold projects in the sidebar
 
 Open:
-- Fold projects in the sidebar
 - One-key actions when the sidebar has focus, with the prefix `e`
 - Attach a thread to a project
 - Support for other harnesses: OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer

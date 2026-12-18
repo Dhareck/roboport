@@ -140,6 +140,8 @@ pub struct App {
     pub expanded: HashSet<String>,
     /// Parent threads with their helper threads folded away
     pub folded: HashSet<ThreadId>,
+    /// Projects with their thread rows folded away
+    pub folded_projects: HashSet<String>,
     pub prefix_pending: bool,
     /// Thread of a review request that waits for its answer
     pub review_pending: Option<ThreadId>,
@@ -209,6 +211,7 @@ impl App {
             selected: 0,
             expanded: HashSet::new(),
             folded: HashSet::new(),
+            folded_projects: HashSet::new(),
             prefix_pending: false,
             review_pending: None,
             search: None,
