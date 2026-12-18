@@ -266,6 +266,8 @@ A thread is a helper thread when:
 - an agent starts it with the [agent API](agent-api.md)
 - you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-thread-new))
 
+A helper thread in another project than its parent shows at the top level of its own project.
+
 ```text
  roboport
  ├ fix-login ⠋

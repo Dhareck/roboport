@@ -617,6 +617,20 @@ fn project_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
 }
 
 #[test]
+fn a_child_in_another_project_is_a_root_of_its_own_project() {
+    let (mut app, _rx) = project_app();
+    let mut child = app.threads[&2].clone();
+    child.project = Some("api".into());
+    child.parent = Some(1);
+    app.threads.insert(2, child);
+    assert_eq!(
+        app.items(),
+        [Item::Project("api".into()), Item::Thread(2), Item::Project("web".into()), Item::Thread(1)]
+    );
+    assert_eq!(app.hidden_in_project("api"), 1);
+}
+
+#[test]
 fn project_plus_shows_on_hover_and_opens_the_composer() {
     let (mut app, _rx) = project_app();
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
