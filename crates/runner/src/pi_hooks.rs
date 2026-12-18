@@ -18,7 +18,7 @@ pub const EXTENSION: &str = r#"export default function (pi) {
 }
 "#;
 
-const SCRIPT: &str = r#"d=$(mktemp -d) && printf %s "$1" > "$d/roboport.js" && c=$2 && shift 2 && exec "$c" -e "$d/roboport.js" "$@""#;
+const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: '$2' is not installed. For a DevVM thread, add pi to the [devvm] setup script; see 'pi in a DevVM' in docs/devvm.md" >&2; exit 127; }; d=$(mktemp -d) && printf %s "$1" > "$d/roboport.js" && c=$2 && shift 2 && exec "$c" -e "$d/roboport.js" "$@""#;
 
 /// `pi ARGS` -> `sh -c SCRIPT sh EXTENSION pi ARGS`, which runs `pi -e FILE ARGS`
 pub fn wrap(argv: Vec<String>) -> Vec<String> {
@@ -50,6 +50,15 @@ mod tests {
         assert!(args[1].ends_with("/roboport.js"), "{args:?}");
         assert_eq!(&args[2..], ["ARG:--continue", "ARG:fix the tests"]);
         assert_eq!(file, EXTENSION);
+    }
+
+    #[test]
+    fn a_missing_program_gives_a_clear_error() {
+        let argv = wrap(vec!["roboport-no-such-pi".into()]);
+        let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+        assert_eq!(out.status.code(), Some(127));
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("'roboport-no-such-pi' is not installed") && err.contains("docs/devvm.md"), "{err}");
     }
 
     /// Loads the extension in node with a fake `pi` and returns what it wrote for a session id
