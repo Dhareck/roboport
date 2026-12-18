@@ -18,12 +18,25 @@ pub const EXTENSION: &str = r#"export default function (pi) {
 }
 "#;
 
-const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: '$2' is not installed. For a DevVM thread, add pi to the [devvm] setup script; see 'pi in a DevVM' in docs/devvm.md" >&2; exit 127; }; d=$(mktemp -d) && printf %s "$1" > "$d/roboport.js" && c=$2 && shift 2 && exec "$c" -e "$d/roboport.js" "$@""#;
+/// `$1` is the extension, `$2` the program, `$3` the message when the program is missing
+const SCRIPT: &str = r#"command -v "$2" >/dev/null || { echo "roboport: $3" >&2; exit 127; }; d=$(mktemp -d) && printf %s "$1" > "$d/roboport.js" && c=$2 && shift 3 && exec "$c" -e "$d/roboport.js" "$@""#;
 
-/// `pi ARGS` -> `sh -c SCRIPT sh EXTENSION pi ARGS`, which runs `pi -e FILE ARGS`
-pub fn wrap(argv: Vec<String>) -> Vec<String> {
+fn missing(program: &str, in_vm: bool) -> String {
+    if in_vm {
+        format!("'{program}' is not installed in the VM. Add pi to the [devvm] setup script; see 'pi in a DevVM' in docs/devvm.md")
+    } else {
+        format!("'{program}' is not on your PATH. Install pi; a shell function or an alias named '{program}' is not used")
+    }
+}
+
+/// `pi ARGS` -> `sh -c SCRIPT sh EXTENSION pi MESSAGE ARGS`, which runs `pi -e FILE ARGS`
+pub fn wrap(argv: Vec<String>, in_vm: bool) -> Vec<String> {
+    let mut it = argv.into_iter();
+    let program = it.next().unwrap_or_default();
     let mut out: Vec<String> = ["/bin/sh", "-c", SCRIPT, "sh", EXTENSION].map(String::from).into();
-    out.extend(argv);
+    out.push(missing(&program, in_vm));
+    out.insert(5, program);
+    out.extend(it);
     out
 }
 
@@ -38,7 +51,7 @@ mod tests {
         let fake = std::env::temp_dir().join(format!("roboport-fake-pi-{}", std::process::id()));
         std::fs::write(&fake, "#!/bin/sh\nfor a in \"$@\"; do echo \"ARG:$a\"; done; cat \"$2\"\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let mut argv = wrap(vec![fake.to_string_lossy().into_owned(), "--continue".into()]);
+        let mut argv = wrap(vec![fake.to_string_lossy().into_owned(), "--continue".into()], false);
         argv.push("fix the tests".into());
         let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
         std::fs::remove_file(&fake).unwrap();
@@ -53,12 +66,17 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_program_gives_a_clear_error() {
-        let argv = wrap(vec!["roboport-no-such-pi".into()]);
-        let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
-        assert_eq!(out.status.code(), Some(127));
-        let err = String::from_utf8(out.stderr).unwrap();
-        assert!(err.contains("'roboport-no-such-pi' is not installed") && err.contains("docs/devvm.md"), "{err}");
+    fn a_missing_program_gives_a_message_for_the_place() {
+        let run = |in_vm| {
+            let argv = wrap(vec!["roboport-no-such-pi".into()], in_vm);
+            let out = Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+            assert_eq!(out.status.code(), Some(127));
+            String::from_utf8(out.stderr).unwrap()
+        };
+        let host = run(false);
+        assert!(host.contains("'roboport-no-such-pi' is not on your PATH") && host.contains("shell function"), "{host}");
+        let vm = run(true);
+        assert!(vm.contains("not installed in the VM") && vm.contains("docs/devvm.md"), "{vm}");
     }
 
     /// Loads the extension in node with a fake `pi` and returns what it wrote for a session id

@@ -16,18 +16,18 @@ impl Runner {
             CommandSpec::Shell => (vec![self.config.shell()], Vec::new(), true),
             CommandSpec::Argv(argv) if !argv.is_empty() => (argv.clone(), Vec::new(), false),
             CommandSpec::Argv(_) => bail!("empty command"),
-            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), Resume::No)?,
-            CommandSpec::Resume { name } => self.resolve_harness(name, None, Resume::Last)?,
-            CommandSpec::ResumeId { name, id } => self.resolve_harness(name, None, Resume::Id(id))?,
+            CommandSpec::Harness { name, prompt } => self.resolve_harness(name, prompt.as_deref(), Resume::No, in_vm)?,
+            CommandSpec::Resume { name } => self.resolve_harness(name, None, Resume::Last, in_vm)?,
+            CommandSpec::ResumeId { name, id } => self.resolve_harness(name, None, Resume::Id(id), in_vm)?,
         })
     }
 
-    pub(super) fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: Resume) -> Result<Resolved> {
+    pub(super) fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: Resume, in_vm: bool) -> Result<Resolved> {
         let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
         let mut argv = h.command.clone();
         argv = match h.hooks() {
             Some(Hooks::Claude) => crate::claude_hooks::wrap(argv),
-            Some(Hooks::Pi) => crate::pi_hooks::wrap(argv),
+            Some(Hooks::Pi) => crate::pi_hooks::wrap(argv, in_vm),
             None => argv,
         };
         match resume {

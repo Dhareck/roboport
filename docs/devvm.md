@@ -305,6 +305,7 @@ su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 ## pi in a DevVM
 The default image has no pi.
 A pi thread in a VM without pi stops with a message that names this section.
+On your machine, a pi thread without a `pi` program on your `PATH` stops with a message too; a shell function or an alias named `pi` does not count.
 pi needs Node.js 22.19 or later.
 Add Node.js and pi to `setup`, for example:
 
