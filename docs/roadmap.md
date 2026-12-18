@@ -7,8 +7,9 @@ The order of the later phases can change.
 flowchart LR
     p0["Phase 0<br/>Foundation"] --> p1["Phase 1<br/>Daily comfort<br/>(v1.1)"]
     p1 --> p2["Phase 2<br/>Trust and continuity<br/>(v1.2)"]
-    p2 --> p3["Phase 3<br/>Reach<br/>(v2)"]
-    p3 --> p4["Phase 4<br/>Platform<br/>(later)"]
+    p2 --> p3["Phase 3<br/>Sidebar and tabs<br/>(v1.3)"]
+    p3 --> p4["Phase 4<br/>Reach<br/>(v2)"]
+    p4 --> p5["Phase 5<br/>Platform<br/>(later)"]
 ```
 
 ## Aim
@@ -54,7 +55,21 @@ Aim: an update or a restart does not lose work, and DevVM use feels safe.
 - Settings for each project for DevVM threads
 - Search in the pane scrollback
 
-## Phase 3: Reach (v2)
+## Phase 3: Sidebar and tabs (v1.3)
+Aim: it is fast to move between projects, threads and tabs.
+
+Done:
+- Rename "sessions" to "threads" in the code and the documents
+
+Open:
+- Fold projects in the sidebar
+- One-key actions when the sidebar has focus, with the prefix `e`
+- A plus button to make a new thread in a project
+- Attach a thread to a project
+- Swap tabs with the keyboard
+- Drag tabs to rearrange them
+
+## Phase 4: Reach (v2)
 Aim: roboport is useful on more than one machine.
 The order of the points below can change.
 
@@ -62,7 +77,7 @@ The order of the points below can change.
 - A read-only view of the agent's files in a DevVM
 - Raw passthrough for single-pane naked threads
 
-## Phase 4: Platform (later)
+## Phase 5: Platform (later)
 Aim: more ways to reach the same runner.
 
 - A libghostty-vt backend, if the present terminal emulation limits the user
