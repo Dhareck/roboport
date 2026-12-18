@@ -11,6 +11,8 @@ pub fn query() -> OuterColors {
     for i in 0..16 {
         q.push_str(&format!("\x1b]4;{i};?\x1b\\"));
     }
+    // A 1 pixel image: a terminal with kitty images answers with OK
+    q.push_str("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
     // Primary device attributes: every terminal answers, so it marks the end
     q.push_str("\x1b[c");
     let mut out = std::io::stdout();
@@ -18,7 +20,24 @@ pub fn query() -> OuterColors {
         return OuterColors::default();
     }
     let reply = read_until_da(Duration::from_millis(300));
-    parse(&reply)
+    let mut colors = parse(&reply);
+    if has_images(&reply) {
+        colors.images = Some(cell_pixels());
+    }
+    colors
+}
+
+/// The terminal answered the image query with OK
+pub fn has_images(reply: &str) -> bool {
+    reply.contains("\x1b_Gi=31;OK")
+}
+
+/// Pixels of one cell. A terminal that does not say gets a common size
+fn cell_pixels() -> (u16, u16) {
+    match crossterm::terminal::window_size() {
+        Ok(w) if w.width > 0 && w.height > 0 && w.columns > 0 && w.rows > 0 => (w.width / w.columns, w.height / w.rows),
+        _ => (8, 16),
+    }
 }
 
 fn read_until_da(timeout: Duration) -> String {
@@ -101,5 +120,8 @@ mod tests {
         assert_eq!(c.bg, Some(Rgb { r: 0x12, g: 0x34, b: 0x56 }));
         assert_eq!(c.palette[3], Some(Rgb { r: 0xaa, g: 0xbb, b: 0xcc }));
         assert_eq!(c.palette[0], None);
+        assert!(!has_images(r));
+        assert!(has_images("\x1b_Gi=31;OK\x1b\\\x1b[?62c"));
+        assert!(!has_images("\x1b_Gi=31;ENOTSUPPORTED:no\x1b\\"));
     }
 }

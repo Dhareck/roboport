@@ -1,6 +1,6 @@
 //! Threads, tabs and panes. Lock order: `Runner::state` before `Pane::inner`
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -228,11 +228,20 @@ pub struct Seen {
     search: Option<SearchInfo>,
 }
 
+/// What a connection has already got of the images of one pane
+#[derive(Default)]
+pub struct ImagesSeen {
+    version: u64,
+    /// Image ids that the client has
+    sent: HashSet<u32>,
+}
+
 pub struct View {
     pub conn: u64,
     pub thread: ThreadId,
     pub viewport: Size,
     pub seen: HashMap<PaneId, Seen>,
+    pub images: HashMap<PaneId, ImagesSeen>,
 }
 
 pub struct Runner {

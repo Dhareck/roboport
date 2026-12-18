@@ -1788,6 +1788,7 @@ version = "1.2.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "base64 0.22.1",
  "portable-pty",
  "roboport-proto",
 ]

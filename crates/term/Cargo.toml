@@ -9,3 +9,4 @@ roboport-proto.workspace = true
 alacritty_terminal = "0.26"
 portable-pty = "0.9"
 anyhow = "1"
+base64 = "0.22"

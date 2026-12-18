@@ -173,7 +173,13 @@ impl Conn {
             ClientMsg::KillThread { id, with_helpers } => r.kill_thread(p, id, with_helpers)?,
             ClientMsg::RenameThread { id, name } => r.rename(p, id, &name)?,
             ClientMsg::Attach { thread, viewport } => {
-                let view = View { conn: self.id, thread, viewport: viewport.clamped(), seen: HashMap::new() };
+                let view = View {
+                    conn: self.id,
+                    thread,
+                    viewport: viewport.clamped(),
+                    seen: HashMap::new(),
+                    images: HashMap::new(),
+                };
                 r.attach(p, &view)?;
                 if let Some(info) = r.thread_info(p, thread) {
                     self.out.push(ServerMsg::ThreadUpdated(info));
@@ -301,6 +307,7 @@ impl Conn {
 
     fn render(&mut self) {
         let Some(view) = &mut self.view else { return };
+        self.out.extend(self.runner.render_images(view));
         match self.runner.render(view) {
             Some(updates) => self.out.extend(updates.into_iter().map(ServerMsg::PaneUpdate)),
             None => {

@@ -50,6 +50,33 @@ flowchart LR
   - A test in `crates/proto/src/lib.rs` checks the variant order
 - `PROTOCOL_VERSION` changes when the messages change
 
+## Images
+The emulator (alacritty_terminal) has no kitty graphics, so `roboport-term` does the work in 3 steps.
+
+```mermaid
+flowchart LR
+    P[program] -- "APC G ..." --> S[ApcScanner]
+    S -- other bytes --> E[emulator]
+    S -- command --> I[Images store]
+    I -- "placeholder text" --> E
+    I -- reply --> P
+    R[runner render] -- "ImageData, Placements" --> C[client]
+    E -- cells --> R
+    C -- "kitty commands" --> T[real terminal]
+```
+
+- `ApcScanner` in `crates/term/src/kitty.rs` takes the APC commands out of the output; the emulator never sees them
+- `Images` keeps the pixels (PNG or raw) and a list of placements, and handles the commands
+- A shown image is a block of placeholder cells in the grid: the char U+10EEEE, the placement id as the fg color, and 4 combining marks for the row and column inside the image (`crates/proto/src/image.rs`)
+    - The emulator treats the cells as text, so scrolling, clearing, resize and the alternate screen work with no extra code
+    - An old placement that the cells no longer show costs nothing
+- A placement with `C=1` has no cells: `ImagePlacement.at` holds its screen position and `z` its z-index, and the client draws it over the pane
+- Images are on only when a client says that its terminal supports them: `OuterColors.images` holds the cell size in pixels
+    - Without it, `Images` ignores all commands and sends no reply
+- The runner sends `ServerMsg::ImageData` once for each image and connection, `ServerMsg::Placements` when the list of a pane changes, and `ServerMsg::ImageDrop` when images leave the store
+- The client (`crates/tui/src/images.rs`) finds the placeholder cells after each frame, joins them into blocks, and gives the real terminal one placement for each block, with a crop of the image
+    - The client uses a negative z-index, so text and cell backgrounds are over the image
+
 ## Saved threads
 - `threads.json` in the state folder holds 2 lists: `live`, the threads of the running runner, and `offer`, the threads of earlier runners
   - Each list entry has the name, folder, harness, tab names and, for a DevVM thread, the branch

@@ -742,6 +742,14 @@ fn draw_screen(
                 out.set_symbol(" ");
                 continue;
             }
+            if cell.ch == roboport_proto::image::PLACEHOLDER {
+                // The image is drawn under the cell by the real terminal
+                out.set_symbol(" ");
+                out.fg = color(proto::Color::Default);
+                out.bg = color(cell.bg);
+                out.modifier = Modifier::empty();
+                continue;
+            }
             if cell.flags & flags::WIDE != 0 && col as u16 + 1 >= r.width {
                 // A wide char cut at the pane edge would spill into the neighbor
                 out.set_symbol(" ");

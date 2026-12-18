@@ -127,6 +127,7 @@ pub struct App {
     /// Thread to attach once it appears (after create)
     pub pending_attach: Option<ThreadId>,
     pub screens: HashMap<PaneId, PaneScreen>,
+    pub images: crate::images::Images,
     pub viewport: Size,
     pub term_size: Size,
     pub sidebar_visible: bool,
@@ -201,6 +202,7 @@ impl App {
             attached: None,
             pending_attach: None,
             screens: HashMap::new(),
+            images: Default::default(),
             viewport: Size::default(),
             term_size: Size::default(),
             focus: Focus::Panes,
@@ -337,6 +339,19 @@ impl App {
         self.dirty = true;
     }
 
+    /// Blocks of cells that show an image now; none while a popup can cover the panes
+    pub fn image_spots(&self) -> Vec<crate::images::Spot> {
+        if self.overlay.is_some() || self.prefix_pending || !self.approvals.is_empty() {
+            return Vec::new();
+        }
+        let panes: Vec<(PaneId, Rect)> = self
+            .hits
+            .iter()
+            .filter_map(|(_, h)| if let Hit::Pane(id, r) = h { Some((*id, *r)) } else { None })
+            .collect();
+        self.images.spots(&self.screens, &panes)
+    }
+
     // ---- server messages ----
 
     pub fn on_server(&mut self, msg: ServerMsg) {
@@ -398,6 +413,9 @@ impl App {
                     self.pending_attach = Some(id);
                 }
             }
+            ServerMsg::ImageData(d) => self.images.on_data(d),
+            ServerMsg::Placements { pane, list } => self.images.on_placements(pane, list),
+            ServerMsg::ImageDrop(ids) => self.images.on_drop(&ids),
             ServerMsg::PaneUpdate(u) => self.screens.entry(u.pane).or_default().apply(u),
             ServerMsg::Notify { thread, title, body, .. } => {
                 let text = if body.trim().is_empty() { title } else { body };
