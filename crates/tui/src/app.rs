@@ -83,8 +83,18 @@ pub enum PaneAction {
 /// A mouse drag that started on a part of the IDE
 #[derive(Clone, Copy, Debug)]
 pub enum Drag {
-    Split { first: PaneId, second: PaneId, vertical: bool, last: (u16, u16) },
+    Split {
+        first: PaneId,
+        second: PaneId,
+        vertical: bool,
+        last: (u16, u16),
+    },
     Sidebar,
+    /// A tab that moves to the index `to` when the button goes up
+    Tab {
+        from: usize,
+        to: usize,
+    },
 }
 
 /// The scrollback search of a pane

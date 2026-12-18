@@ -82,7 +82,10 @@ impl App {
                 }
             }
             Some(Hit::Tab(i)) => match m.kind {
-                MouseEventKind::Down(CMB::Left) => self.select_tab(i),
+                MouseEventKind::Down(CMB::Left) => {
+                    self.select_tab(i);
+                    self.drag = Some(Drag::Tab { from: i, to: i });
+                }
                 MouseEventKind::Down(CMB::Middle) => self.close_tab(i),
                 MouseEventKind::ScrollUp => self.step_tab(-1),
                 MouseEventKind::ScrollDown => self.step_tab(1),
@@ -132,6 +135,11 @@ impl App {
 
     /// Pointer shape for the outer terminal (OSC 22); empty means the default
     pub fn pointer(&self) -> &'static str {
+        if let Some(Drag::Tab { from, to }) = self.drag
+            && from != to
+        {
+            return "grabbing";
+        }
         match self.hover {
             Some(Hit::SidebarEdge) => "ew-resize",
             Some(Hit::Split { vertical: true, .. }) => "ew-resize",
@@ -202,6 +210,9 @@ impl App {
                 _ => false,
             };
         }
+        if let Some(Drag::Tab { from, to }) = self.drag {
+            return self.on_tab_drag(m, from, to);
+        }
         let Some(Drag::Split { first, second, vertical, last }) = self.drag else {
             return false;
         };
@@ -216,6 +227,41 @@ impl App {
             }
             MouseEventKind::Up(_) => {
                 self.drag = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Drag of a tab: the tab under the pointer is the target, and the move happens on release
+    fn on_tab_drag(&mut self, m: CME, from: usize, to: usize) -> bool {
+        let count = self.thread().map_or(0, |s| s.tabs.len());
+        if from >= count || to >= count {
+            self.drag = None;
+            return false;
+        }
+        match m.kind {
+            MouseEventKind::Drag(CMB::Left) => {
+                let tabs =
+                    || self.hits.iter().filter_map(|(r, h)| if let Hit::Tab(i) = h { Some((*r, *i)) } else { None });
+                let target = tabs()
+                    .find(|(r, _)| m.column >= r.x && m.column < r.x + r.width)
+                    .map(|(_, i)| i)
+                    .or_else(|| {
+                        // Off the tabs: the nearest end
+                        let first = tabs().min_by_key(|(r, _)| r.x)?;
+                        let last = tabs().max_by_key(|(r, _)| r.x)?;
+                        Some(if m.column < first.0.x { first.1 } else { last.1 })
+                    })
+                    .map_or(to, |i| i.min(count - 1));
+                self.drag = Some(Drag::Tab { from, to: target });
+                true
+            }
+            MouseEventKind::Up(_) => {
+                self.drag = None;
+                if from != to {
+                    self.move_tab(from, to);
+                }
                 true
             }
             _ => false,

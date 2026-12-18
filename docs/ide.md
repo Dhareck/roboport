@@ -316,7 +316,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |
 | Strip at the left (sidebar hidden) | click: show the sidebar | prefix `b` |
 | Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
-| Tab | click: open; middle-click: close; wheel: next or previous tab | prefix `[` `]` |
+| Tab | click: open; middle-click: close; wheel: next or previous tab; drag: move the tab (a mark shows the place; the move happens when you release the button) | prefix `[` `]`, prefix `{` `}` to move |
 | Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | prefix `t` |
 | `...` at the right end of the tab bar | point at it to show `[|]` `[-]` `[z]` `[x]`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
@@ -328,6 +328,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 Notes:
 - The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
+- When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; a drag past the end of the tab bar moves the tab to the first or last place
 - Closing the last tab or the last pane asks first, because that kills the thread.
 - The width and the hidden state of the sidebar are kept in `ui.toml` in the state folder (see [configuration](config.md)).
 - While the approval band shows, the mouse does nothing, so no click can approve a request.

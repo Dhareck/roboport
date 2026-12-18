@@ -421,6 +421,82 @@ fn tab_buttons_close_and_create_tabs() {
     assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
 }
 
+fn three_tab_bar() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (mut app, rx) = two_tab_app();
+    let t = app.threads.get_mut(&1).unwrap().tabs[1].clone();
+    app.threads.get_mut(&1).unwrap().tabs.push(TabInfo { id: 3, ..t });
+    for i in 0..3 {
+        app.hits.push((Rect::new(i as u16 * 10, 0, 10, 1), Hit::Tab(i)));
+    }
+    (app, rx)
+}
+
+#[test]
+fn dragging_a_tab_moves_it_on_release() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::SelectTab { thread: 1, index: 0 }]);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 15, 0));
+    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 1 })));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 25, 0));
+    assert_eq!(app.pointer(), "grabbing");
+    // Nothing moves before the release
+    assert!(sent(&mut rx).is_empty());
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 25, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 2 }]);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn a_tab_drag_off_the_bar_goes_to_the_nearest_end() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    sent(&mut rx);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 80, 9));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 80, 9));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 1, to: 2 }]);
+}
+
+#[test]
+fn a_click_on_a_tab_does_not_move_it() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 15, 0));
+    // A drag back to the first place also moves nothing
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 25, 0));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 15, 0));
+    assert_eq!(
+        sent(&mut rx),
+        [ClientMsg::SelectTab { thread: 1, index: 1 }, ClientMsg::SelectTab { thread: 1, index: 1 }]
+    );
+}
+
+#[test]
+fn a_tab_drag_ends_when_the_tab_is_gone() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 25, 0));
+    sent(&mut rx);
+    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 3, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 3, 0));
+    assert!(app.drag.is_none());
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn the_drop_mark_shows_in_the_tab_bar() {
+    let (mut app, _rx) = three_tab_bar();
+    app.drag = Some(Drag::Tab { from: 0, to: 2 });
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    app.term_size = Size::new(80, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let row: String = (0..80).map(|x| t.backend().buffer()[(x, 0)].symbol().to_owned()).collect();
+    assert_eq!(row.matches('|').count(), 1, "{row}");
+}
+
 #[test]
 fn popup_buttons_act_like_keys_and_outside_clicks_close() {
     let (mut app, mut rx) = two_tab_app();
