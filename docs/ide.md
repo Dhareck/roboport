@@ -189,6 +189,9 @@ Stopping a thread ends all its tabs and all programs in them, for example a dev 
 Use the archive with the command line: `roboport archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-archive)).
 The IDE has no archive list.
 
+The right-click menu of a sidebar thread can archive a thread now and then (`a`), without a done mark.
+Roboport still refuses a thread that has helper threads, and a DevVM thread with commits that are not fetched or files that are not committed.
+
 ```mermaid
 flowchart TD
     done["thread marked as done"] --> who{"mark of you or of a fetch?"}
@@ -318,7 +321,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Where | Mouse action | Key |
 |---|---|---|
 | Sidebar row | click: open the thread or fold a project | `enter` |
-| Sidebar row | right-click: menu with open, rename, kill and fold | `r`, `x`, `space` |
+| Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `D`, `x`, `space` |
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |

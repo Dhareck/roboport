@@ -166,11 +166,27 @@ impl App {
     pub(super) fn open_menu(&mut self, idx: usize, at: (u16, u16)) {
         let Some(Item::Thread(id)) = self.items().get(idx).cloned() else { return };
         self.selected = idx;
-        let mut items = vec![("open", 'o'), ("rename", 'r'), ("kill", 'x')];
+        // Same rule as toggle_done: a mark of the user or of roboport can be removed
+        let done = self.threads.get(&id).is_some_and(|s| matches!(s.done, Some(DoneBy::User | DoneBy::Fetch)));
+        let mut items = vec![
+            MenuItem { label: "open", key: 'o', action: MenuAction::Open },
+            MenuItem { label: "rename", key: 'r', action: MenuAction::Rename },
+            MenuItem {
+                label: if done { "remove done mark" } else { "mark done" },
+                key: 'd',
+                action: MenuAction::ToggleDone,
+            },
+            MenuItem { label: "archive", key: 'a', action: MenuAction::Archive },
+            MenuItem { label: "delete", key: 'x', action: MenuAction::Delete },
+        ];
         if self.descendants(id) > 0 {
-            items.push((if self.folded.contains(&id) { "unfold helpers" } else { "fold helpers" }, 'f'));
+            items.push(MenuItem {
+                label: if self.folded.contains(&id) { "unfold helpers" } else { "fold helpers" },
+                key: 'f',
+                action: MenuAction::ToggleFold,
+            });
         }
-        self.overlay = Some(Overlay::Menu(Menu { id, at, selected: 0, items }));
+        self.overlay = Some(Overlay::Menu(Menu { target: MenuTarget::Thread(id), at, selected: 0, items }));
     }
 
     /// Close a tab. The last tab ends the thread, so that asks first

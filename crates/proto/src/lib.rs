@@ -471,6 +471,9 @@ pub enum ClientMsg {
     RestoreArchive(u64),
     /// Forget an archive record
     RemoveArchive(u64),
+    /// Archive a thread now, without a done mark or the timer; owner profile only.
+    /// The answer is `Archive` with the list of records
+    ArchiveThread(ThreadId),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -564,6 +567,14 @@ mod done_tests {
     #[test]
     fn mark_done_round_trip() {
         let m = ClientMsg::MarkDone { thread: 3, done: true, hint: true, recap: Some("ok".into()) };
+        let mut dec = FrameDecoder::new();
+        dec.push(&encode(&m));
+        assert_eq!(dec.next_msg::<ClientMsg>().unwrap(), Some(m));
+    }
+
+    #[test]
+    fn archive_thread_round_trip() {
+        let m = ClientMsg::ArchiveThread(3);
         let mut dec = FrameDecoder::new();
         dec.push(&encode(&m));
         assert_eq!(dec.next_msg::<ClientMsg>().unwrap(), Some(m));
