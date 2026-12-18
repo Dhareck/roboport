@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use base64::Engine;
 use base64::engine::DecodePaddingMode;
-use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig};
 use roboport_proto::image::{PLACEHOLDER, marks};
 use roboport_proto::{ImageData, ImageFormat, ImagePlacement, Size};
 
@@ -254,8 +254,6 @@ pub struct Images {
     version: u64,
     /// Pixels per cell of the real terminal; None: images are off
     cell: Option<(u16, u16)>,
-    /// Image ids that left the store, for the clients to free
-    freed: Vec<u32>,
 }
 
 impl Images {
@@ -387,7 +385,6 @@ impl Images {
         if let Some(i) = self.images.iter().position(|i| i.data.id == id) {
             self.bytes -= self.images.remove(i).data.data.len();
             self.placed.retain(|p| p.info.image != id);
-            self.freed.push(id);
             self.version += 1;
         }
     }
@@ -455,11 +452,6 @@ impl Images {
         }
         self.version += 1;
         Outcome::default()
-    }
-
-    /// Ids of images that the store dropped since the last call
-    pub fn take_freed(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.freed)
     }
 
     fn ok(&self, ctl: &Control) -> Outcome {
@@ -564,6 +556,9 @@ fn placeholder_text(p: &ImagePlacement, size: Size, cursor: (u16, u16), no_move:
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
     use super::*;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
@@ -701,7 +696,6 @@ mod tests {
         assert_eq!(i.image_ids().len(), 1);
         cmd(&mut i, "a=d,d=I,i=7", b"");
         assert!(i.image_ids().is_empty());
-        assert_eq!(i.take_freed().len(), 1);
     }
 
     #[test]
@@ -721,7 +715,6 @@ mod tests {
             cmd(&mut i, &format!("a=t,i={},f=24,s=2048,v=1365,q=2", n + 1), &big[..2048 * 1365 * 3]);
         }
         assert!(i.image_ids().len() < 10);
-        assert!(!i.take_freed().is_empty());
     }
 
     #[test]

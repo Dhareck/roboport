@@ -1090,7 +1090,13 @@ async fn a_thread_on_screen_is_not_archived_until_the_client_leaves() {
     let r = Runner::with_store(timer_config(), dir.0.clone());
     let sid = plain_thread(&r);
     r.mark_done(Profile::Owner, sid, true, false, None).unwrap();
-    let view = View { conn: 77, thread: sid, viewport: Size::new(40, 10), seen: Default::default() };
+    let view = View {
+        conn: 77,
+        thread: sid,
+        viewport: Size::new(40, 10),
+        seen: Default::default(),
+        images: Default::default(),
+    };
     r.attach(Profile::Owner, &view).unwrap();
     tick_for(&r, 2.5).await;
     assert_eq!(r.list(Profile::Owner).len(), 1);
@@ -1175,4 +1181,37 @@ async fn only_the_focused_pane_can_copy() {
         }
         assert_eq!(gets_clipboard(&mut c, Duration::from_secs(3)).await, expected, "background: {background}");
     }
+}
+
+// ---- kitty images ----
+
+#[tokio::test]
+async fn images_go_to_the_client_once_and_drop_with_the_pane() {
+    let dir = TmpDir::new("images");
+    let r = Runner::with_store(timer_config(), dir.0.clone());
+    r.set_outer_colors(OuterColors { images: Some((8, 16)), ..Default::default() });
+    // A PNG header only: 16 x 32 pixels
+    let png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAgCAYAAAA=";
+    let sid = sh_thread(&r, &format!("printf '\\033_Ga=T,f=100,i=1,q=2;{png}\\033\\\\'; sleep 30"));
+    let mut view = View {
+        conn: 5,
+        thread: sid,
+        viewport: Size::new(40, 10),
+        seen: Default::default(),
+        images: Default::default(),
+    };
+    r.attach(Profile::Owner, &view).unwrap();
+    let mut first = Vec::new();
+    until("image", || {
+        first = r.render_images(&mut view);
+        !first.is_empty()
+    })
+    .await;
+    assert!(matches!(&first[0], ServerMsg::ImageData(d) if d.width == 16 && d.height == 32));
+    assert!(
+        matches!(&first[1], ServerMsg::Placements { list, .. } if list.len() == 1 && list[0].cols == 2 && list[0].rows == 2)
+    );
+    // Nothing changed: nothing is sent again
+    assert!(r.render_images(&mut view).is_empty());
+    r.shutdown();
 }

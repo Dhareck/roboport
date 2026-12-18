@@ -370,11 +370,14 @@ impl Runner {
         let pane = st.panes.get(&tab.active_pane).context("no active pane")?;
         let p = pane.lock();
         let vt = p.term.vt();
+        let blank = Cell::default();
         let lines = (0..vt.size().rows)
             .map(|r| {
                 vt.line(r)
                     .iter()
                     .filter(|c| c.flags & flags::WIDE_SPACER == 0)
+                    // An image has no text
+                    .map(|c| if c.ch == roboport_proto::image::PLACEHOLDER { &blank } else { c })
                     .map(|c| match &c.extra {
                         Some(x) => format!("{}{x}", c.ch),
                         None => c.ch.to_string(),
