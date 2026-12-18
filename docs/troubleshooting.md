@@ -16,7 +16,9 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - The offer stays in the same file until you restore or dismiss the threads; it keeps the newest 20 threads
 
 ### The saved threads of an older roboport do not show
-- Older versions called a thread a session and wrote the list to `sessions.json`; roboport reads `threads.json` only
+- roboport 1.2 and older called a thread a session and wrote the list to `sessions.json`
+- The first runner of a newer roboport renames `sessions.json` to `threads.json`, with the saved threads and the archive records
+- If `threads.json` exists already, roboport does not touch `sessions.json`; it shows only the threads in `threads.json`
 
 ### The prefix key does nothing
 - Your terminal or your desktop can catch `ctrl+space`, for example for an input method
