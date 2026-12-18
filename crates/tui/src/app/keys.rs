@@ -286,6 +286,12 @@ impl App {
         }
     }
 
+    pub(super) fn swap_tabs(&mut self, a: usize, b: usize) {
+        if let Some(id) = self.attached {
+            self.send(ClientMsg::SwapTabs { thread: id, a, b });
+        }
+    }
+
     pub fn open_composer(&mut self) {
         let dir = self.thread().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
         self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));

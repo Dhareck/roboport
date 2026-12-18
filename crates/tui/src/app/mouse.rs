@@ -84,7 +84,7 @@ impl App {
             Some(Hit::Tab(i)) => match m.kind {
                 MouseEventKind::Down(CMB::Left) => {
                     self.select_tab(i);
-                    self.drag = Some(Drag::Tab { from: i, to: i });
+                    self.drag = Some(Drag::Tab { from: i, to: i, swap: false });
                 }
                 MouseEventKind::Down(CMB::Middle) => self.close_tab(i),
                 MouseEventKind::ScrollUp => self.step_tab(-1),
@@ -135,7 +135,7 @@ impl App {
 
     /// Pointer shape for the outer terminal (OSC 22); empty means the default
     pub fn pointer(&self) -> &'static str {
-        if let Some(Drag::Tab { from, to }) = self.drag
+        if let Some(Drag::Tab { from, to, .. }) = self.drag
             && from != to
         {
             return "grabbing";
@@ -210,7 +210,7 @@ impl App {
                 _ => false,
             };
         }
-        if let Some(Drag::Tab { from, to }) = self.drag {
+        if let Some(Drag::Tab { from, to, .. }) = self.drag {
             return self.on_tab_drag(m, from, to);
         }
         let Some(Drag::Split { first, second, vertical, last }) = self.drag else {
@@ -233,7 +233,8 @@ impl App {
         }
     }
 
-    /// Drag of a tab: the tab under the pointer is the target, and the move happens on release
+    /// Drag of a tab: the tab under the pointer is the target, and the move happens on release.
+    /// With `alt` held, the two tabs swap; else the dragged tab is inserted at the target
     fn on_tab_drag(&mut self, m: CME, from: usize, to: usize) -> bool {
         let count = self.thread().map_or(0, |s| s.tabs.len());
         if from >= count || to >= count {
@@ -254,13 +255,17 @@ impl App {
                         Some(if m.column < first.0.x { first.1 } else { last.1 })
                     })
                     .map_or(to, |i| i.min(count - 1));
-                self.drag = Some(Drag::Tab { from, to: target });
+                let swap = m.modifiers.contains(CM::ALT);
+                self.drag = Some(Drag::Tab { from, to: target, swap });
                 true
             }
             MouseEventKind::Up(_) => {
                 self.drag = None;
                 if from != to {
-                    self.move_tab(from, to);
+                    match m.modifiers.contains(CM::ALT) {
+                        true => self.swap_tabs(from, to),
+                        false => self.move_tab(from, to),
+                    }
                 }
                 true
             }

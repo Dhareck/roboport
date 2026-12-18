@@ -407,9 +407,10 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         .collect();
     let active = s.active_tab;
     // A tab drag: the dragged tab is dim, and a mark shows the edge where it goes
-    let (lifted, mark_at) = match app.drag {
-        Some(Drag::Tab { from, to }) if from != to => (Some(from), Some((to, to > from))),
-        _ => (None, None),
+    let (lifted, mark_at, swap_with) = match app.drag {
+        Some(Drag::Tab { from, to, swap: true }) if from != to => (Some(from), None, Some(to)),
+        Some(Drag::Tab { from, to, .. }) if from != to => (Some(from), Some((to, to > from)), None),
+        _ => (None, None, None),
     };
     for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
         let mut style = if i == active {
@@ -419,6 +420,9 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             Style::new().fg(th().dim)
         };
+        if swap_with == Some(i) {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
         if lifted == Some(i) {
             style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
         }

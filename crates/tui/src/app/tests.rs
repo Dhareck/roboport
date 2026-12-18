@@ -437,7 +437,7 @@ fn dragging_a_tab_moves_it_on_release() {
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::SelectTab { thread: 1, index: 0 }]);
     app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 15, 0));
-    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 1 })));
+    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 1, swap: false })));
     app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 25, 0));
     assert_eq!(app.pointer(), "grabbing");
     // Nothing moves before the release
@@ -445,6 +445,18 @@ fn dragging_a_tab_moves_it_on_release() {
     app.on_event(mouse(MouseEventKind::Up(CMB::Left), 25, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 2 }]);
     assert!(app.drag.is_none());
+}
+
+#[test]
+fn dragging_a_tab_with_alt_swaps_it() {
+    let (mut app, mut rx) = three_tab_bar();
+    let ev = |kind, column| Event::Mouse(CME { kind, column, row: 0, modifiers: CM::ALT });
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
+    sent(&mut rx);
+    app.on_event(ev(MouseEventKind::Drag(CMB::Left), 25));
+    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 2, swap: true })));
+    app.on_event(ev(MouseEventKind::Up(CMB::Left), 25));
+    assert_eq!(sent(&mut rx), [ClientMsg::SwapTabs { thread: 1, a: 0, b: 2 }]);
 }
 
 #[test]
@@ -488,7 +500,7 @@ fn a_tab_drag_ends_when_the_tab_is_gone() {
 #[test]
 fn the_drop_mark_shows_in_the_tab_bar() {
     let (mut app, _rx) = three_tab_bar();
-    app.drag = Some(Drag::Tab { from: 0, to: 2 });
+    app.drag = Some(Drag::Tab { from: 0, to: 2, swap: false });
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
     app.term_size = Size::new(80, 20);
     app.sidebar_visible = false;

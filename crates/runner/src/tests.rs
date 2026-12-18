@@ -235,6 +235,39 @@ async fn move_tab_reorders_and_keeps_the_active_tab() {
 }
 
 #[tokio::test]
+async fn swap_tabs_swaps_two_tabs_and_keeps_the_active_tab() {
+    let runner = Runner::new(Config::default());
+    let req = CreateThread {
+        name: None,
+        cwd: Some("/".into()),
+        command: argv("sleep 5"),
+        isolation: Isolation::Naked,
+        size: Size::new(40, 10),
+    };
+    let id = runner.create_thread(Profile::Owner, req).unwrap();
+    for _ in 0..3 {
+        runner.new_tab(Profile::Owner, id, Some(argv("sleep 5"))).unwrap();
+    }
+    let ids = |r: &Runner| -> Vec<_> { r.thread_info(Profile::Owner, id).unwrap().tabs.iter().map(|t| t.id).collect() };
+    let before = ids(&runner);
+    for (active, a, b) in [(0, 0, 2), (2, 0, 2), (1, 0, 2)] {
+        runner.select_tab(Profile::Owner, id, active).unwrap();
+        let want = ids(&runner)[active];
+        runner.swap_tabs(Profile::Owner, id, a, b).unwrap();
+        let info = runner.thread_info(Profile::Owner, id).unwrap();
+        assert_eq!(info.tabs[info.active_tab].id, want);
+        runner.swap_tabs(Profile::Owner, id, a, b).unwrap();
+    }
+    runner.swap_tabs(Profile::Owner, id, 1, 3).unwrap();
+    assert_eq!(ids(&runner), vec![before[0], before[3], before[2], before[1]]);
+    // Bad indexes change nothing
+    runner.swap_tabs(Profile::Owner, id, 1, 1).unwrap();
+    runner.swap_tabs(Profile::Owner, id, 1, 9).unwrap();
+    assert_eq!(ids(&runner), vec![before[0], before[3], before[2], before[1]]);
+    runner.shutdown();
+}
+
+#[tokio::test]
 async fn move_tab_ignores_bad_indexes() {
     let runner = Runner::new(Config::default());
     let req = CreateThread {

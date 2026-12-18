@@ -90,10 +90,11 @@ pub enum Drag {
         last: (u16, u16),
     },
     Sidebar,
-    /// A tab that moves to the index `to` when the button goes up
+    /// A tab that moves to the index `to` when the button goes up; with `alt` it swaps with that tab
     Tab {
         from: usize,
         to: usize,
+        swap: bool,
     },
 }
 

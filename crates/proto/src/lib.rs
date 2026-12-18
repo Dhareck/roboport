@@ -382,6 +382,12 @@ pub enum ClientMsg {
         from: usize,
         to: usize,
     },
+    /// Swap two tabs; the other tabs stay. The active tab stays the same tab
+    SwapTabs {
+        thread: ThreadId,
+        a: usize,
+        b: usize,
+    },
     Split {
         pane: PaneId,
         dir: SplitDir,
