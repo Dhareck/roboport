@@ -149,7 +149,7 @@ impl App {
     }
 
     /// Do what a menu entry says, on what the menu acts on
-    fn menu_action(&mut self, target: MenuTarget, action: MenuAction) {
+    pub(super) fn menu_action(&mut self, target: MenuTarget, action: MenuAction) {
         match (target, action) {
             (MenuTarget::Thread(id), MenuAction::Open) => {
                 self.attach(id);

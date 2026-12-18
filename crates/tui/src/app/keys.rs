@@ -202,25 +202,16 @@ impl App {
             CK::Enter | CK::Char('o') => self.activate_item(self.selected),
             CK::Char(' ') | CK::Tab => self.toggle_fold(),
             CK::Char('l') | CK::Esc | CK::Right => self.focus = Focus::Panes,
-            CK::Char('x') | CK::Char('d') => {
-                if let Some(Item::Thread(id)) = self.items().get(self.selected) {
-                    self.overlay = Some(Overlay::ConfirmKill(*id));
-                }
-            }
-            CK::Char('D') => {
-                if let Some(Item::Thread(id)) = self.items().get(self.selected).cloned() {
-                    self.toggle_done(id);
-                }
-            }
-            CK::Char('r') => {
-                if let Some(Item::Thread(id)) = self.items().get(self.selected)
-                    && let Some(s) = self.threads.get(id)
-                {
-                    self.overlay = Some(Overlay::Rename(*id, TextBuf::new(&s.name, false)));
-                }
-            }
             CK::Char('c') | CK::Char('n') => self.open_composer(),
             CK::Char('/') => self.overlay = Some(Overlay::Picker(Picker::new())),
+            // Other keys are the keys of the right-click menu of the row
+            CK::Char(c) => {
+                if let Some(menu) = self.menu_for(self.selected, (0, 0))
+                    && let Some(action) = menu.item_for(c).map(|i| i.action)
+                {
+                    self.menu_action(menu.target, action);
+                }
+            }
             _ => {}
         }
         Effect::None
