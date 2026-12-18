@@ -156,6 +156,15 @@ impl App {
         }
     }
 
+    /// Fold or unfold a project; unfolding returns to the normal quiet view
+    pub(super) fn toggle_project(&mut self, p: &str) {
+        if self.folded_projects.remove(p) {
+            return;
+        }
+        self.folded_projects.insert(p.to_owned());
+        self.expanded.remove(p);
+    }
+
     pub(super) fn cycle_thread(&mut self, delta: isize) {
         let order = self.ordered_threads();
         if order.is_empty() {
