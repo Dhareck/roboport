@@ -157,11 +157,11 @@ roboport hides a done thread in the "N more..." line, and later it can stop the 
 ### Mark a thread as done
 | Who | How |
 |---|---|
-| you | push the prefix key and `D`, or `D` in the sidebar, or `roboport done NAME` |
+| you | push the prefix key and `D`, or `d` in the sidebar, or `roboport done NAME` |
 | the agent | `roboport-agent done` in a DevVM, or `roboport done` on the host (see [Agent API](agent-api.md#tell-roboport-that-the-work-is-done)) |
 | roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
 
-- The `D` key on a done thread removes the mark; on a thread that the agent marked, it confirms the mark
+- The done key on a done thread removes the mark; on a thread that the agent marked, it confirms the mark
 - A mark of the agent is a hint only: it hides the thread, but it never starts the archive timer
 - The mark ends when you type or paste into the thread, or when you open a new tab or split
 - The mark ends when the agent starts to work, or waits for you again (a spinner in the title, progress, a bell, a notification or a hook)
@@ -245,10 +245,18 @@ Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key 
 | `l`, `right` or `esc` | go back to the panes |
 | `c` or `n` | open the composer |
 | `space` or `tab` | fold or unfold the selected project, or the helper threads of the selected thread |
-| `r` | rename the selected thread |
-| `x` or `d` | kill the selected thread (asks first) |
-| `D` | mark the selected thread as done, or remove the mark |
 | `/` | find a thread by name |
+
+The other keys are the keys of the right-click menu of the selected row, so the same key does the same thing in the menu and in the sidebar:
+
+| Key | On a thread row | On a project row |
+|---|---|---|
+| `o` | open the thread | fold or unfold |
+| `r` | rename the thread | |
+| `d` or `D` | mark the thread as done, or remove the mark | |
+| `a` | archive the thread | |
+| `x` | kill the thread (asks first) | |
+| `f` | fold or unfold the helper threads (only a thread with helper threads) | fold or unfold the project |
 
 A helper thread shows under its parent thread, with tree lines.
 A thread is a helper thread when:
@@ -324,11 +332,11 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Where | Mouse action | Key |
 |---|---|---|
 | Sidebar row | click: open the thread | `enter` |
-| Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `D`, `x`, `space` |
+| Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `d`, `a`, `x`, `f` |
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
 | Project row | click: fold or unfold the project | `enter` |
-| Project row | right-click: menu with fold (f) | `tab` |
+| Project row | right-click: menu with fold (f) | `f` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |
 | Sidebar edge | drag: change the width | |
 | Sidebar edge | double-click: hide the sidebar | prefix `b` |

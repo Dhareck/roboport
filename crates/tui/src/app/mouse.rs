@@ -164,20 +164,25 @@ impl App {
     }
 
     pub(super) fn open_menu(&mut self, idx: usize, at: (u16, u16)) {
-        let Some(item) = self.items().get(idx).cloned() else { return };
+        let Some(menu) = self.menu_for(idx, at) else { return };
         self.selected = idx;
+        self.overlay = Some(Overlay::Menu(menu));
+    }
+
+    /// The menu of a sidebar row; the sidebar keys use the same entries
+    pub(super) fn menu_for(&self, idx: usize, at: (u16, u16)) -> Option<Menu> {
+        let item = self.items().get(idx).cloned()?;
         if let Item::Project(p) = item {
             // A project row offers only fold or unfold
             let label = if self.folded_projects.contains(&p) { "unfold" } else { "fold" };
-            self.overlay = Some(Overlay::Menu(Menu {
+            return Some(Menu {
                 target: MenuTarget::Project(p),
                 at,
                 selected: 0,
                 items: vec![MenuItem { label, key: 'f', action: MenuAction::ToggleProjectFold }],
-            }));
-            return;
+            });
         }
-        let Item::Thread(id) = item else { return };
+        let Item::Thread(id) = item else { return None };
         // Same rule as toggle_done: a mark of the user or of roboport can be removed
         let done = self.threads.get(&id).is_some_and(|s| matches!(s.done, Some(DoneBy::User | DoneBy::Fetch)));
         let mut items = vec![
@@ -198,7 +203,7 @@ impl App {
                 action: MenuAction::ToggleFold,
             });
         }
-        self.overlay = Some(Overlay::Menu(Menu { target: MenuTarget::Thread(id), at, selected: 0, items }));
+        Some(Menu { target: MenuTarget::Thread(id), at, selected: 0, items })
     }
 
     /// Close a tab. The last tab ends the thread, so that asks first

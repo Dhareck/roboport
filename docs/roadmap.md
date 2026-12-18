@@ -66,9 +66,9 @@ Done:
 - A plus button to make a new thread in a project
 - Support for the kitty image protocol
 - Fold projects in the sidebar
+- One-key actions when the sidebar has focus, with the prefix `e`
 
 Open:
-- One-key actions when the sidebar has focus, with the prefix `e`
 - Attach a thread to a project
 - Support for other harnesses: OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer
 
