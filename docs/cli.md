@@ -2,6 +2,48 @@
 This page lists every `roboport` command.
 Run `roboport <command> --help` to see the same information in the terminal.
 
+## Command groups
+The commands are in groups:
+
+| Group | Commands |
+|---|---|
+| `roboport thread` (short: `roboport t`) | `new`, `attach`, `ls`, `saved`, `restore`, `done`, `kill`, `capture`, `send`, `fetch`, `diff`, `archive` |
+| `roboport runner` | `start`, `stop`, `status`, `stdio` |
+| `roboport secret` | `set`, `ls`, `rm` |
+| `roboport devvm` | `build` |
+| no group | `completions` |
+
+3 thread commands are also at the top level, because you use them most:
+
+| Short form | Same as |
+|---|---|
+| `roboport new` | `roboport thread new` |
+| `roboport attach`, `roboport a` | `roboport thread attach` |
+| `roboport done` | `roboport thread done` |
+
+```mermaid
+flowchart LR
+    rp["roboport"] --> thread["thread (t)"]
+    rp --> runner
+    rp --> secret
+    rp --> devvm
+    rp --> completions
+    rp -. "short forms" .-> new & attach & done
+    thread --> tnew["new, attach (a), done"]
+    thread --> tlist["ls, saved, restore"]
+    thread --> tuse["kill, capture, send"]
+    thread --> tvm["fetch, diff"]
+    thread --> tarch["archive ls | show | restore | rm"]
+```
+
+Examples:
+
+```bash
+roboport thread ls
+roboport t kill review
+roboport new "add a --verbose option"
+```
+
 ## Thread targets
 Many commands take a `TARGET` that names a thread.
 roboport finds the thread in the order that follows:
@@ -12,7 +54,7 @@ roboport finds the thread in the order that follows:
 roboport ignores upper and lower case in names.
 
 Use quotes for names with spaces, for example `"fix the bug"`.
-`roboport ls` shows the ids and names.
+`roboport thread ls` shows the ids and names.
 
 The same rules as pseudocode:
 
@@ -36,12 +78,14 @@ roboport
 Opens the [IDE](ide.md).
 Starts the runner first, if the runner does not run.
 
-## roboport new
+## roboport thread new
 ```bash
+roboport thread new [OPTIONS] [PROMPT]... [-- COMMAND...]
 roboport new [OPTIONS] [PROMPT]... [-- COMMAND...]
 ```
 
 Starts a new thread and attaches to the thread.
+`roboport new` is the short form.
 
 | Option | Meaning |
 |---|---|
@@ -56,7 +100,7 @@ Starts a new thread and attaches to the thread.
 | `--no-parent` | inside a roboport thread: start the new thread at the top level |
 
 If you run `roboport new` in a pane of a roboport thread, the new thread is a child of that thread.
-The [IDE](ide.md#the-sidebar) shows the child under its parent thread, and `roboport ls` shows the parent id.
+The [IDE](ide.md#the-sidebar) shows the child under its parent thread, and `roboport thread ls` shows the parent id.
 For example, an agent in a thread can start a helper agent, and the helper shows under the agent thread.
 
 - roboport finds the parent from the `ROBOPORT_THREAD` variable, which each pane has
@@ -64,7 +108,7 @@ For example, an agent in a thread can start a helper agent, and the helper shows
 - If the parent thread does not exist, the new thread starts at the top level
 - `--no-parent` starts the new thread at the top level
 
-The child counts as a helper thread of its parent for `roboport kill --with-helpers` and for the archive.
+The child counts as a helper thread of its parent for `roboport thread kill --with-helpers` and for the archive.
 It does not count for the [agent API](agent-api.md): an agent in a DevVM cannot list or kill it.
 
 Examples:
@@ -77,19 +121,23 @@ roboport new --vm -C ~/dev/api "update the dependencies"
 roboport new -d --no-parent -s -n scratch
 ```
 
-## roboport attach
+## roboport thread attach
 ```bash
+roboport thread attach [TARGET]
 roboport attach [TARGET]
+roboport a [TARGET]
 ```
+
+`roboport attach` and `roboport a` are the short forms.
 
 Shows one thread full screen.
 With no target, attaches to the thread with the most recent activity.
 Push the prefix key and `d` to detach.
 A client cannot attach to the thread that the client runs in.
 
-## roboport ls
+## roboport thread ls
 ```bash
-roboport ls
+roboport thread ls
 ```
 
 Lists the threads with id, status, project, name, parent id, idle time and title.
@@ -99,9 +147,9 @@ For a helper thread, and for a thread that `roboport new` started in a pane of a
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
 
-## roboport saved
+## roboport thread saved
 ```bash
-roboport saved
+roboport thread saved
 ```
 
 Lists the threads that the last runner saved before the runner stopped.
@@ -117,9 +165,9 @@ The list has the name, a mark and the folder of each thread.
 If no runner runs, this command starts one.
 The IDE shows the same list in a popup at the start of the IDE.
 
-## roboport restore
+## roboport thread restore
 ```bash
-roboport restore
+roboport thread restore
 ```
 
 Starts all saved threads again, except the DevVM threads.
@@ -132,28 +180,30 @@ Starts all saved threads again, except the DevVM threads.
 - roboport does not save helper threads that an agent started with the agent API
 - To forget the saved threads, push `d` in the IDE popup
 
-## roboport done
+## roboport thread done
 ```bash
 roboport done TARGET
 roboport done TARGET --undo
 roboport done --recap "tests pass"
 ```
 
+`roboport done` is the short form of `roboport thread done`.
+
 Marks a thread as done, so it goes into the "N more..." line at once. See [Done threads and the archive](ide.md#done-threads-and-the-archive).
 
-- With a `TARGET` (a name or an id, as for `roboport fetch`), this is your own mark
+- With a `TARGET` (a name or an id, as for `roboport thread fetch`), this is your own mark
 - With no `TARGET`, the command marks the thread that it runs in (it reads `$ROBOPORT_THREAD`), as a hint of the agent
   - A hint hides the thread, but it never starts the archive timer, and it cannot remove your own mark
   - This is the command for an agent in a naked thread; in a DevVM the agent uses `roboport-agent done`
 - `--undo` removes the mark
 - `--recap TEXT` gives a short text; roboport shows it in a notification and in the footer of the IDE
 
-## roboport archive
+## roboport thread archive
 ```bash
-roboport archive ls
-roboport archive show ID
-roboport archive restore ID
-roboport archive rm ID
+roboport thread archive ls
+roboport thread archive show ID
+roboport thread archive restore ID
+roboport thread archive rm ID
 ```
 
 Works with the threads that roboport stopped after they were done. These commands start the runner if it is not running.
@@ -178,10 +228,10 @@ Works with the threads that roboport stopped after they were done. These command
 - The records are in `threads.json` in the state folder (mode 0600), with the list of saved threads
 - Only the owner of the runner can use these commands
 
-## roboport kill
+## roboport thread kill
 ```bash
-roboport kill TARGET
-roboport kill TARGET --with-helpers
+roboport thread kill TARGET
+roboport thread kill TARGET --with-helpers
 ```
 
 Stops all programs of the thread and removes the thread.
@@ -190,24 +240,24 @@ For a DevVM thread, roboport also stops and removes the VM.
 - Without `--with-helpers`, the helper threads of the thread continue to run and move to the top level
 - With `--with-helpers`, roboport also kills the helper threads that the thread started, and the helper threads of those
 
-## roboport capture
+## roboport thread capture
 ```bash
-roboport capture [TARGET]
+roboport thread capture [TARGET]
 ```
 
 Prints the visible text of the active pane of a thread.
 Use this command in scripts, or to see a thread without attaching.
 
-## roboport send
+## roboport thread send
 ```bash
-roboport send TARGET [TEXT] [-k KEY]...
+roboport thread send TARGET [TEXT] [-k KEY]...
 ```
 
 Types text into the active pane of a thread, then pushes the keys.
 
 ```bash
-roboport send review "run the tests"  -k enter
-roboport send 3 -k ctrl+c
+roboport thread send review "run the tests"  -k enter
+roboport thread send 3 -k ctrl+c
 ```
 
 Key names:
@@ -216,9 +266,9 @@ Key names:
 - `f1` to `f12`, and single letters or signs
 - Add `ctrl+`, `alt+` or `shift+` in front, for example `ctrl+c`
 
-## roboport fetch
+## roboport thread fetch
 ```bash
-roboport fetch TARGET
+roboport thread fetch TARGET
 ```
 
 Copies the thread branch from the VM into your repository on the host.
@@ -230,13 +280,13 @@ The branch name is `roboport/<name>-<id>`, for example `roboport/fix-the-bug-4`.
 Your working tree and your current branch do not change.
 See [DevVM threads](devvm.md#get-the-work-back).
 
-## roboport diff
+## roboport thread diff
 ```bash
-roboport diff TARGET
+roboport thread diff TARGET
 ```
 
 Shows the diff stat and the diff of the thread branch against its base commit.
-The command works for DevVM threads only. `TARGET` is a name or an id, as for `roboport fetch`.
+The command works for DevVM threads only. `TARGET` is a name or an id, as for `roboport thread fetch`.
 
 - Git runs in the VM; your machine only reads the text
 - The first lines show the branch, the base and tip commits, the number of commits and the number of commits that are not fetched
@@ -244,10 +294,10 @@ The command works for DevVM threads only. `TARGET` is a name or an id, as for `r
 - Files with changes that are not committed are not in the diff, and the fetch does not copy them
 - The runner removes terminal escape sequences and characters that hide text; the output shows how many characters it removed
 - A diff larger than 512 KiB is cut at a whole line, and the output says so
-- If stdout is a terminal, the output has colors and a hint about `roboport fetch`; in a pipe the output is plain text
+- If stdout is a terminal, the output has colors and a hint about `roboport thread fetch`; in a pipe the output is plain text
 
 ```bash
-roboport diff "add input checks" | less
+roboport thread diff "add input checks" | less
 ```
 
 ## roboport completions
@@ -272,8 +322,9 @@ Add 1 line to the start file of your shell:
 - `roboport att` and the tab key gives `attach`
 - `roboport attach` and the tab key shows the names of your threads; type digits to see the ids
 - The thread names complete only while the runner runs; completion never starts the runner
-- The commands that take a `TARGET` complete thread names: `attach`, `kill`, `capture`, `send`, `fetch`, `diff` and `done`
-- `archive show`, `archive restore` and `archive rm` complete the record ids
+- `roboport t k` and the tab key gives `kill`
+- The commands that take a `TARGET` complete thread names: `attach`, `done` and the `thread` commands `attach`, `done`, `kill`, `capture`, `send`, `fetch` and `diff`
+- `thread archive show`, `thread archive restore` and `thread archive rm` complete the record ids
 
 ## roboport secret
 ```bash

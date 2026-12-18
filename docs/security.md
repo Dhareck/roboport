@@ -51,7 +51,7 @@ flowchart LR
 - **Push to other repositories**: the proxy gives the real token only to a push to the thread repository
 - **Attack your terminal with a diff**: git runs in the VM, and the runner removes escape sequences, other control characters and characters that hide or reorder text from the diff, once, before any client gets it
   - The number of unfetched commits comes from the VM. Use it as a hint; a VM that lies can make it wrong, but it cannot change your repo
-- **Change your repository**: `roboport fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
+- **Change your repository**: `roboport thread fetch` reads commits only, into a `roboport/` branch, and never runs hooks or settings from the VM
 - **Change your config**: config sync goes from your home into the VM only
 - **Read your clipboard**: no program can read the clipboard; the IDE reads the clipboard only for your own `ctrl+v` in a DevVM pane
 - **Control other threads**: the VM can talk only to its own guest agent, and the runner ignores a message that names a pane of another thread
@@ -60,7 +60,7 @@ flowchart LR
 - **Start a naked thread**: the runner refuses the request of a VM, also with your approval
 - **Make roboport delete data**: a done mark from a VM is a hint only. It can hide its own thread in the sidebar, but it never starts the archive timer and never stops a thread
   - The archive stops a DevVM thread only after you marked it as done (or a clean fetch did), and after the runner asked the VM again and found no commit that is not fetched and no file that is not committed
-  - The answer comes from the VM. A VM that lies can hide work that is not fetched, so the work in that VM is lost when the archive deletes its disk; your repo never changes. Run `roboport diff` before you mark a thread as done
+  - The answer comes from the VM. A VM that lies can hide work that is not fetched, so the work in that VM is lost when the archive deletes its disk; your repo never changes. Run `roboport thread diff` before you mark a thread as done
 - **Widen its own access in a repository file**: roboport reads the per-project DevVM settings (`[project.NAME]`) only from your own config file, never from a file in the repository
   - A remote client cannot use a project that has more access than `[devvm]`
 - **Get more access** through a helper: a helper with more domains, ports or secrets than its parent needs your approval in the IDE

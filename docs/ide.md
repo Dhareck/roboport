@@ -159,7 +159,7 @@ roboport hides a done thread in the "N more..." line, and later it can stop the 
 |---|---|
 | you | push the prefix key and `D`, or `d` in the sidebar, or `roboport done NAME` |
 | the agent | `roboport-agent done` in a DevVM, or `roboport done` on the host (see [Agent API](agent-api.md#tell-roboport-that-the-work-is-done)) |
-| roboport | after `roboport fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
+| roboport | after `roboport thread fetch` (or `g` in the IDE) took the whole branch (see [DevVM threads](devvm.md#get-the-work-back)) |
 
 - The done key on a done thread removes the mark; on a thread that the agent marked, it confirms the mark
 - A mark of the agent is a hint only: it hides the thread, but it never starts the archive timer
@@ -182,11 +182,11 @@ roboport never archives:
 - a DevVM thread when roboport cannot read the VM
 
 In these DevVM cases the sidebar shows ` !` after the name, and the footer shows the reason, for example `not archived: 3 commits not fetched`.
-Run `roboport fetch` to take the work; the fetch marks the thread as done again, and the timer starts then.
+Run `roboport thread fetch` to take the work; the fetch marks the thread as done again, and the timer starts then.
 
 Stopping a thread ends all its tabs and all programs in them, for example a dev server in a shell tab.
 
-Use the archive with the command line: `roboport archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-archive)).
+Use the archive with the command line: `roboport thread archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
 The IDE has no archive list.
 
 The right-click menu of a sidebar thread can archive a thread now and then (`a`), without a done mark.
@@ -261,7 +261,7 @@ The other keys are the keys of the right-click menu of the selected row, so the 
 A helper thread shows under its parent thread, with tree lines.
 A thread is a helper thread when:
 - an agent starts it with the [agent API](agent-api.md)
-- you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-new))
+- you or an agent run `roboport new` in a pane of the parent thread (use `--no-parent` to start it at the top level, see [Command line](cli.md#roboport-thread-new))
 
 ```text
  roboport
@@ -450,7 +450,7 @@ A program can show images with the kitty graphics protocol, for example `kitten 
 - The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
 - If a program gives only the width (`c`) or only the height (`r`), roboport tells your terminal only that size, so the image keeps its exact aspect
 - A pane keeps up to 64 MiB of image data; the oldest images go first
-- Text copy and `roboport capture` show an image as blank cells
+- Text copy and `roboport thread capture` show an image as blank cells
 
 ## Clipboard
 Copy and paste work in naked threads and in DevVM threads.

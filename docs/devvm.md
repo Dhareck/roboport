@@ -34,7 +34,7 @@ flowchart LR
     repo -- "bundle and patch" --> clone
     home -- "sync list only" --> cfg
     secrets -- "at VM start" --> env
-    clone -- "roboport fetch: commits only" --> repo
+    clone -- "roboport thread fetch: commits only" --> repo
     agent -- "all network traffic" --> proxy
     proxy -- "allowed domains only" --> internet["internet"]
 ```
@@ -98,10 +98,10 @@ sequenceDiagram
     R->>VM: copy the repo, the config and the secrets
     R->>VM: start claude
     Note over VM: the agent works and commits
-    You->>R: roboport fetch
+    You->>R: roboport thread fetch
     R->>VM: get the thread branch
     R-->>You: branch roboport/name-id in your repo
-    You->>R: roboport kill
+    You->>R: roboport thread kill
     R->>VM: stop the VM
     R->>R: delete the VM disk
 ```
@@ -124,7 +124,7 @@ Tell the agent to commit its work.
 Look at the work before you fetch it:
 
 ```bash
-roboport diff "add input checks"
+roboport thread diff "add input checks"
 ```
 
 - In the IDE: push the prefix key, then `G`; push `enter` in the popup to fetch
@@ -136,7 +136,7 @@ roboport diff "add input checks"
 ```mermaid
 flowchart LR
     vm["VM: git diff, cut at 512 KiB"] --> runner["runner: remove escape sequences"]
-    runner --> cli["roboport diff"]
+    runner --> cli["roboport thread diff"]
     runner --> ide["IDE popup"]
 ```
 
@@ -144,7 +144,7 @@ flowchart LR
 Copy the branch into your repository:
 
 ```bash
-roboport fetch "add input checks"
+roboport thread fetch "add input checks"
 ```
 
 - In the IDE: push the prefix key, then `g`
@@ -167,9 +167,9 @@ The VM disk is deleted when the thread stops.
 So roboport never stops a done DevVM thread by itself while the VM has commits that are not fetched, or files that are not committed.
 The sidebar shows ` !` after the name, and the footer tells the reason.
 
-1. Look at the work (`roboport diff`)
+1. Look at the work (`roboport thread diff`)
 2. Ask the agent to commit all files
-3. Run `roboport fetch`; the thread is marked as done, and after `archive_after` roboport stops it and keeps a record
+3. Run `roboport thread fetch`; the thread is marked as done, and after `archive_after` roboport stops it and keeps a record
 
 A record of a DevVM thread shows the name, the branch and the last screen. It cannot start again, because the disk is gone; the branch in your repo has the commits.
 A DevVM thread with no repo is never archived, because its files exist only in the VM.
