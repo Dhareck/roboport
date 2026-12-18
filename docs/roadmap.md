@@ -60,14 +60,14 @@ Aim: it is fast to move between projects, threads and tabs.
 
 Done:
 - Rename "sessions" to "threads" in the code and the documents
+- Swap tabs with the keyboard
+- Drag tabs to rearrange them
 
 Open:
 - Fold projects in the sidebar
 - One-key actions when the sidebar has focus, with the prefix `e`
 - A plus button to make a new thread in a project
 - Attach a thread to a project
-- Swap tabs with the keyboard
-- Drag tabs to rearrange them
 
 ## Phase 4: Reach (v2)
 Aim: roboport is useful on more than one machine.
