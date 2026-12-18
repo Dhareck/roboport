@@ -63,11 +63,11 @@ Done:
 - Swap tabs with the keyboard
 - Drag tabs to rearrange them
 - Support for the pi harness, with its status from OSC 7501
+- A plus button to make a new thread in a project
 
 Open:
 - Fold projects in the sidebar
 - One-key actions when the sidebar has focus, with the prefix `e`
-- A plus button to make a new thread in a project
 - Attach a thread to a project
 - Support for other harnesses: OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer
 - Support for the kitty image protocol
