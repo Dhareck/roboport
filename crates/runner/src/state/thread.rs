@@ -11,13 +11,11 @@ impl Runner {
     }
 
     /// The parent of a thread that the owner starts from a pane: only a thread that exists.
-    /// It is for the sidebar tree only, and gives no access
-    pub(crate) fn tree_parent(&self, profile: Profile, parent: Option<ThreadId>) -> (Option<ThreadId>, u8) {
+    /// It is for the sidebar tree only: it gives no access, and the child starts at depth 0,
+    /// so its agent can start as many levels of helpers as a top level thread
+    pub(crate) fn tree_parent(&self, profile: Profile, parent: Option<ThreadId>) -> Option<ThreadId> {
         let st = self.state();
-        match parent.filter(|_| profile == Profile::Owner).and_then(|p| st.threads.get(&p)) {
-            Some(p) => (Some(p.id), p.depth.saturating_add(1)),
-            None => (None, 0),
-        }
+        parent.filter(|_| profile == Profile::Owner).filter(|p| st.threads.contains_key(p))
     }
 
     pub(super) fn create_inner(
@@ -61,7 +59,7 @@ impl Runner {
         let (access, parent, depth) = match child {
             Some(c) => (Some(c.access), Some(c.parent), c.depth),
             None => {
-                let (parent, depth) = self.tree_parent(profile, req.parent);
+                let (parent, depth) = (self.tree_parent(profile, req.parent), 0);
                 let access = if req.isolation == Isolation::DevVm {
                     let base = Access::from_config(&self.config.devvm);
                     let access =
@@ -150,11 +148,22 @@ impl Runner {
 
     /// Kill a thread, and with `with_helpers` all threads that it started, and theirs
     pub fn kill_thread(&self, profile: Profile, id: ThreadId, with_helpers: bool) -> Result<()> {
+        self.kill_where(profile, id, with_helpers, |_| true)
+    }
+
+    /// Kill a helper and its own helpers. Threads that the owner started under them stay:
+    /// the agent API must not reach them
+    pub(crate) fn kill_helper(&self, id: ThreadId) -> Result<()> {
+        self.kill_where(Profile::Owner, id, true, |s| s.helper)
+    }
+
+    /// `edge` says which children `with_helpers` follows
+    fn kill_where(&self, profile: Profile, id: ThreadId, with_helpers: bool, edge: fn(&Thread) -> bool) -> Result<()> {
         let panes: Vec<PaneId> = {
             let st = self.state();
             self.check_thread(&st, profile, id)?;
             let ids = if with_helpers {
-                roboport_proto::with_helpers(id, st.threads.values().map(|s| (s.id, s.parent)))
+                roboport_proto::with_helpers(id, st.threads.values().filter(|s| edge(s)).map(|s| (s.id, s.parent)))
             } else {
                 vec![id]
             };

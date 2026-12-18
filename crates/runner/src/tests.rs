@@ -559,9 +559,28 @@ async fn only_the_owner_can_set_a_parent() {
     let runner = Runner::new(Config::default());
     let parent = plain_thread(&runner);
     // Remote can only start DevVM threads, and tests have no VM: check the rule itself
-    assert_eq!(runner.tree_parent(Profile::Remote, Some(parent)), (None, 0));
-    assert_eq!(runner.tree_parent(Profile::Owner, Some(parent)), (Some(parent), 1));
+    assert_eq!(runner.tree_parent(Profile::Remote, Some(parent)), None);
+    assert_eq!(runner.tree_parent(Profile::Owner, Some(parent)), Some(parent));
     runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_tree_child_is_no_helper_for_the_archive() {
+    let dir = TmpDir::new("tree-archive");
+    let r = Runner::with_store(Config::default(), dir.0.clone());
+    let parent = r.create_thread(Profile::Owner, thread_req("alpha", CommandSpec::Shell)).unwrap();
+    let tree = |r: &std::sync::Arc<Runner>, name| {
+        r.create_thread(Profile::Owner, CreateThread { parent: Some(parent), ..thread_req(name, CommandSpec::Shell) })
+            .unwrap()
+    };
+    // The parent and a child with a live parent can both be archived
+    let child = tree(&r, "beta");
+    r.archive_by_user(Profile::Owner, child).await.unwrap();
+    let orphan = tree(&r, "gamma");
+    r.kill_thread(Profile::Owner, parent, false).unwrap();
+    r.archive_by_user(Profile::Owner, orphan).await.unwrap();
+    assert_eq!(r.archive_list(Profile::Owner).unwrap().len(), 2);
+    r.shutdown();
 }
 
 #[tokio::test]
@@ -1137,15 +1156,29 @@ async fn a_user_archive_keeps_helpers_safe() {
     let dir = TmpDir::new("user-archive-helper");
     let r = Runner::with_store(id_harness(), dir.0.clone());
     let parent = plain_thread(&r);
-    let mut req = thread_req("helper", argv("sleep 5"));
-    req.parent = Some(parent);
-    let helper = r.create_thread(Profile::Owner, req).unwrap();
+    let helper = r.create_helper_for_test(parent, "sleep 5").unwrap();
     let e = r.archive_by_user(Profile::Owner, parent).await.unwrap_err().to_string();
     assert!(e.contains("helper threads"), "{e}");
     let e = r.archive_by_user(Profile::Owner, helper).await.unwrap_err().to_string();
     assert!(e.contains("helper thread cannot be archived"), "{e}");
     assert_eq!(r.list(Profile::Owner).len(), 2, "both threads still run");
     assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn the_agent_api_kills_helpers_but_not_tree_children() {
+    let r = Runner::new(Config::default());
+    let parent = plain_thread(&r);
+    let helper = r.create_helper_for_test(parent, "sleep 30").unwrap();
+    let sub = r.create_helper_for_test(helper, "sleep 30").unwrap();
+    let tree = r
+        .create_thread(Profile::Owner, CreateThread { parent: Some(helper), ..thread_req("t", CommandSpec::Shell) })
+        .unwrap();
+    r.kill_helper(helper).unwrap();
+    let left: Vec<_> = r.list(Profile::Owner).into_iter().map(|t| t.id).collect();
+    assert!(left.contains(&parent) && left.contains(&tree), "{left:?}");
+    assert!(!left.contains(&helper) && !left.contains(&sub), "{left:?}");
     r.shutdown();
 }
 

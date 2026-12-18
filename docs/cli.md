@@ -143,8 +143,11 @@ For example, an agent in a thread can start a helper agent, and the helper shows
 - If the parent thread does not exist, the new thread starts at the top level
 - `--no-parent` starts the new thread at the top level
 
-The child counts as a helper thread of its parent for `roboport thread kill --with-helpers` and for the archive.
-It does not count for the [agent API](agent-api.md): an agent in a DevVM cannot list or kill it.
+The child counts as a helper thread of its parent only for `roboport thread kill --with-helpers`.
+For all other rules the child is a separate thread:
+- The archive can archive the child and the parent separately; a child whose parent is gone moves to the top level
+- The agent in the child can start as many levels of helpers as an agent in a top level thread
+- The [agent API](agent-api.md) does not see it: an agent in a DevVM cannot list or kill it, also when the agent kills its own helper
 
 Examples:
 
