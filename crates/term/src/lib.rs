@@ -1,6 +1,7 @@
 //! Pane terminal: PTY, emulator, input encoding and status detection
 
 pub mod keys;
+pub mod kitty;
 pub mod osc;
 pub mod pty;
 pub mod search;
@@ -10,6 +11,7 @@ pub mod vt;
 use roboport_proto::{AgentStatus, InputEvent, MouseKind, OuterColors, Size};
 
 use crate::keys::{Modes, encode_focus, encode_key, encode_mouse, encode_paste};
+use crate::kitty::{Images, Item};
 use crate::osc::{OscEvent, OscScanner};
 use crate::status::StatusTracker;
 use crate::vt::{AlacrittyVt, Vt, VtEvent, VtOptions};
@@ -51,6 +53,7 @@ pub struct PaneTerm {
     vt: Box<dyn Vt>,
     osc: OscScanner,
     status: StatusTracker,
+    images: Images,
     title: String,
     /// Conversation id that a Claude hook reported; always checked with `valid_conversation_id`
     claude_session: Option<String>,
@@ -62,6 +65,7 @@ impl PaneTerm {
             vt: Box::new(AlacrittyVt::new(size, opts)),
             osc: OscScanner::default(),
             status: StatusTracker::default(),
+            images: Images::default(),
             title: String::new(),
             claude_session: None,
         }
@@ -70,6 +74,14 @@ impl PaneTerm {
     /// The last conversation id from a hook, if one came
     pub fn claude_session(&self) -> Option<&str> {
         self.claude_session.as_deref()
+    }
+
+    pub fn images(&self) -> &Images {
+        &self.images
+    }
+
+    pub fn images_mut(&mut self) -> &mut Images {
+        &mut self.images
     }
 
     pub fn vt(&self) -> &dyn Vt {
@@ -89,12 +101,34 @@ impl PaneTerm {
         let mut osc = Vec::new();
         let cuts = self.osc.feed(bytes, &mut osc);
         let mut vt_events = Vec::new();
-        if cuts.is_empty() {
+        let cut;
+        let bytes = if cuts.is_empty() {
+            bytes
+        } else {
+            let mut c = bytes.to_vec();
+            cuts.iter().for_each(|&i| c[i] = 0x18);
+            cut = c;
+            &cut
+        };
+        let mut replies = Vec::new();
+        if self.images.scanner().idle() && !bytes.contains(&0x1b) {
             self.vt.feed(bytes, &mut vt_events);
         } else {
-            let mut cut = bytes.to_vec();
-            cuts.iter().for_each(|&i| cut[i] = 0x18);
-            self.vt.feed(&cut, &mut vt_events);
+            for item in self.images.scanner().feed(bytes) {
+                match item {
+                    Item::Pass(b) => self.vt.feed(&b, &mut vt_events),
+                    Item::Apc(apc) => {
+                        self.vt.scroll_to_bottom();
+                        let c = self.vt.cursor();
+                        let outcome = self.images.command(&apc, self.vt.size(), (c.row, c.col));
+                        self.vt.feed(&outcome.text, &mut vt_events);
+                        replies.extend(outcome.reply);
+                    }
+                }
+            }
+        }
+        if !replies.is_empty() {
+            vt_events.push(VtEvent::PtyWrite(replies));
         }
         // A program that never reads its input would get a reply for each query
         let mut reply_budget = MAX_REPLIES;
@@ -220,6 +254,7 @@ impl PaneTerm {
     }
 
     pub fn set_outer_colors(&mut self, colors: OuterColors) {
+        self.images.set_cell_size(colors.images);
         self.vt.set_outer_colors(colors);
     }
 
@@ -339,5 +374,83 @@ mod tests {
         let ev = t.feed(b"\x1b]7701;roboport;permission\x07");
         assert!(ev.is_empty());
         assert_eq!(t.status(), AgentStatus::Permission);
+    }
+
+    fn image_term() -> PaneTerm {
+        let mut t = term();
+        t.set_outer_colors(OuterColors { images: Some((10, 20)), ..Default::default() });
+        t
+    }
+
+    fn png_apc(extra: &str) -> Vec<u8> {
+        use base64::Engine;
+        let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        d.extend(20u32.to_be_bytes());
+        d.extend(40u32.to_be_bytes());
+        d.extend([8, 6, 0, 0, 0]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(d);
+        format!("\x1b_Gf=100,{extra};{b64}\x1b\\").into_bytes()
+    }
+
+    #[test]
+    fn an_image_becomes_placeholder_cells_and_a_reply() {
+        let mut t = image_term();
+        let mut data = b"hi\r\n".to_vec();
+        data.extend(png_apc("a=T,i=3"));
+        data.extend(b"after");
+        let events = t.feed(&data);
+        assert!(events.contains(&TermEvent::PtyWrite(b"\x1b_Gi=3;OK\x1b\\".to_vec())));
+        let id = t.images().placements()[0].id;
+        // 20 x 40 pixels: 2 columns and 2 rows, from row 1
+        for row in 1..3 {
+            let line = t.vt().line(row);
+            for (col, c) in line.iter().take(2).enumerate() {
+                assert_eq!(c.ch, roboport_proto::image::PLACEHOLDER);
+                assert_eq!(
+                    c.fg,
+                    roboport_proto::Color::Rgb(roboport_proto::Rgb {
+                        r: (id >> 16) as u8,
+                        g: (id >> 8) as u8,
+                        b: id as u8
+                    })
+                );
+                let marks = roboport_proto::image::read_marks(c.extra.as_deref().unwrap());
+                assert_eq!(marks, Some((row - 1, col as u16)));
+            }
+        }
+        // The text after the image starts at the cursor that the image left
+        let text: String = t.vt().line(2).iter().map(|c| c.ch).collect();
+        assert!(text.contains("after"), "{text:?}");
+        assert_eq!(t.vt().cursor().row, 2);
+    }
+
+    #[test]
+    fn images_are_off_without_a_capable_terminal() {
+        let mut t = term();
+        let events = t.feed(&png_apc("a=T,i=3"));
+        assert!(events.is_empty());
+        assert!(t.images().placements().is_empty());
+        assert!(t.vt().line(0).iter().all(|c| c.ch == ' '));
+    }
+
+    #[test]
+    fn an_image_command_split_in_reads_works() {
+        let mut t = image_term();
+        let data = png_apc("a=T,i=4");
+        let mut events = Vec::new();
+        for chunk in data.chunks(7) {
+            events.extend(t.feed(chunk));
+        }
+        assert_eq!(events, vec![TermEvent::PtyWrite(b"\x1b_Gi=4;OK\x1b\\".to_vec())]);
+        assert_eq!(t.images().placements().len(), 1);
+    }
+
+    #[test]
+    fn the_image_scrolls_with_the_text() {
+        let mut t = image_term();
+        t.feed(&png_apc("a=T,i=3,q=2"));
+        t.feed(b"\r\n\r\n\r\n\r\n\r\n\r\n");
+        // 2 image rows plus 6 lines in a screen of 5 rows: the image is in the history
+        assert!(t.vt().line(0).iter().all(|c| c.ch == ' '));
     }
 }

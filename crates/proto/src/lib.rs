@@ -3,6 +3,7 @@
 pub mod agent;
 pub mod frame;
 pub mod guest;
+pub mod image;
 pub mod input;
 pub mod screen;
 pub mod text;
@@ -12,11 +13,12 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub use frame::{FrameDecoder, FrameError, encode};
+pub use image::{ImageData, ImageFormat, ImagePlacement};
 pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 pub type ThreadId = u64;
 pub type TabId = u64;
@@ -327,6 +329,8 @@ pub struct OuterColors {
     pub fg: Option<Rgb>,
     pub bg: Option<Rgb>,
     pub palette: [Option<Rgb>; 16],
+    /// Size of a cell in pixels, when the real terminal draws kitty images
+    pub images: Option<(u16, u16)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -507,6 +511,15 @@ pub enum ServerMsg {
     Reviewed(Review),
     /// Answer to ListArchive, ShowArchive and RemoveArchive
     Archive(Vec<ArchiveInfo>),
+    /// Pixels of an image that a pane of the attached thread shows
+    ImageData(ImageData),
+    /// All image placements of a pane; they replace the ones that the client had
+    Placements {
+        pane: PaneId,
+        list: Vec<ImagePlacement>,
+    },
+    /// The client can free these images
+    ImageDrop(Vec<u32>),
 }
 
 #[cfg(test)]
