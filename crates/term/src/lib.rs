@@ -54,6 +54,7 @@ pub struct PaneTerm {
     osc: OscScanner,
     status: StatusTracker,
     images: Images,
+    alt_screen: bool,
     title: String,
     /// Conversation id that a Claude hook reported; always checked with `valid_conversation_id`
     claude_session: Option<String>,
@@ -66,6 +67,7 @@ impl PaneTerm {
             osc: OscScanner::default(),
             status: StatusTracker::default(),
             images: Images::default(),
+            alt_screen: false,
             title: String::new(),
             claude_session: None,
         }
@@ -126,6 +128,11 @@ impl PaneTerm {
                     }
                 }
             }
+        }
+        let alt = self.vt.modes().alt_screen;
+        if alt != self.alt_screen {
+            self.alt_screen = alt;
+            self.images.clear_floating();
         }
         if !replies.is_empty() {
             vt_events.push(VtEvent::PtyWrite(replies));

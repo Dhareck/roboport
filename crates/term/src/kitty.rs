@@ -166,6 +166,7 @@ struct Control {
     no_move: bool,
     delete: u8,
     unicode: bool,
+    z: i32,
 }
 
 impl Control {
@@ -192,6 +193,7 @@ impl Control {
                 "C" => c.no_move = num == 1,
                 "d" => c.delete = ch,
                 "U" => c.unicode = num == 1,
+                "z" => c.z = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -259,6 +261,15 @@ pub struct Images {
 impl Images {
     pub fn set_cell_size(&mut self, cell: Option<(u16, u16)>) {
         self.cell = cell.filter(|c| c.0 > 0 && c.1 > 0);
+    }
+
+    /// Floating placements belong to one screen, so they end when the screen changes
+    pub fn clear_floating(&mut self) {
+        let before = self.placed.len();
+        self.placed.retain(|p| p.info.at.is_none());
+        if self.placed.len() != before {
+            self.version += 1;
+        }
     }
 
     pub fn version(&self) -> u64 {
@@ -419,13 +430,16 @@ impl Images {
         if ctl.place != 0 {
             self.placed.retain(|p| !(p.program_id == program_id && p.place == ctl.place));
         }
-        let info = ImagePlacement { id: next_placement_id(), image, cols, rows };
+        // A placement that does not move the cursor floats over the text: it must not change cells
+        let at = ctl.no_move.then(|| (cursor.0.min(size.rows.max(1) - 1), cursor.1.min(size.cols.max(1) - 1)));
+        let info = ImagePlacement { id: next_placement_id(), image, cols, rows, at, z: ctl.z };
         self.placed.push(Placed { info, program_id, place: ctl.place });
         if self.placed.len() > MAX_PLACEMENTS {
             self.placed.remove(0);
         }
         self.version += 1;
-        Outcome { text: placeholder_text(&info, size, cursor, ctl.no_move), reply: Vec::new() }
+        let text = if at.is_some() { Vec::new() } else { placeholder_text(&info, size, cursor) };
+        Outcome { text, reply: Vec::new() }
     }
 
     fn delete(&mut self, ctl: &Control) -> Outcome {
@@ -521,11 +535,11 @@ fn fit(w: u32, h: u32, cols: u32, rows: u32, cell: (u16, u16), size: Size) -> (u
 
 /// The bytes that fill the cells of a placement. The cursor moves to the end of the image,
 /// and the screen scrolls when the image does not fit below the cursor
-fn placeholder_text(p: &ImagePlacement, size: Size, cursor: (u16, u16), no_move: bool) -> Vec<u8> {
+fn placeholder_text(p: &ImagePlacement, size: Size, cursor: (u16, u16)) -> Vec<u8> {
     let (screen_rows, screen_cols) = (size.rows.max(1), size.cols.max(1));
     let (mut top, col) = (cursor.0.min(screen_rows - 1), cursor.1.min(screen_cols - 1));
     let mut out = String::from("\x1b7");
-    if !no_move {
+    {
         let over = (top + p.rows).saturating_sub(screen_rows);
         if over > 0 {
             out.push_str(&format!("\x1b[{screen_rows};1H"));
@@ -547,10 +561,8 @@ fn placeholder_text(p: &ImagePlacement, size: Size, cursor: (u16, u16), no_move:
         }
     }
     out.push_str("\x1b8");
-    if !no_move {
-        let end = (col + p.cols).min(screen_cols - 1);
-        out.push_str(&format!("\x1b[{};{}H", top + p.rows, end + 1));
-    }
+    let end = (col + p.cols).min(screen_cols - 1);
+    out.push_str(&format!("\x1b[{};{}H", top + p.rows, end + 1));
     out.into_bytes()
 }
 
@@ -646,6 +658,22 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_that_keeps_the_cursor_floats_and_changes_no_cell() {
+        let mut i = images();
+        cmd(&mut i, "a=t,i=7,f=100,q=2", &png(10, 20));
+        let out = cmd(&mut i, "a=p,i=7,p=3,C=1,z=5,c=4,r=2", b"");
+        assert!(out.text.is_empty());
+        let p = i.placements()[0];
+        assert_eq!((p.at, p.z, p.cols, p.rows), (Some((2, 3)), 5, 4, 2));
+        // The same placement id moves it
+        i.command(b"a=p,i=7,p=3,C=1", Size::new(80, 24), (9, 9));
+        assert_eq!(i.placements().len(), 1);
+        assert_eq!(i.placements()[0].at, Some((9, 9)));
+        i.clear_floating();
+        assert!(i.placements().is_empty());
+    }
+
+    #[test]
     fn quiet_and_errors() {
         let mut i = images();
         assert!(cmd(&mut i, "a=t,i=1,f=100,q=1", &png(1, 1)).reply.is_empty());
@@ -730,15 +758,11 @@ mod tests {
 
     #[test]
     fn text_scrolls_for_a_tall_image() {
-        let p = ImagePlacement { id: 0x0001_0203, image: 1, cols: 2, rows: 4 };
-        let text = String::from_utf8(placeholder_text(&p, Size::new(10, 5), (3, 0), false)).unwrap();
+        let p = ImagePlacement { id: 0x0001_0203, image: 1, cols: 2, rows: 4, at: None, z: 0 };
+        let text = String::from_utf8(placeholder_text(&p, Size::new(10, 5), (3, 0))).unwrap();
         // 2 rows of scroll first
         assert!(text.contains("\x1b[5;1H\n\n"), "{text:?}");
         assert!(text.contains("38;2;1;2;3m"));
         assert!(text.ends_with("\x1b[5;3H"));
-        // No move: rows that do not fit are cut
-        let text = String::from_utf8(placeholder_text(&p, Size::new(10, 5), (3, 0), true)).unwrap();
-        assert_eq!(text.matches(PLACEHOLDER).count(), 4);
-        assert!(text.ends_with("\x1b8"));
     }
 }

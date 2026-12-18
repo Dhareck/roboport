@@ -38,6 +38,7 @@ pub struct Spot {
     /// Size of the whole placement
     pub cols: u16,
     pub rows: u16,
+    pub z: i32,
 }
 
 #[derive(Default)]
@@ -114,6 +115,28 @@ impl Images {
         let mut spots: Vec<Spot> = Vec::new();
         for (id, rect) in panes {
             let Some(screen) = screens.get(id) else { continue };
+            // Floating placements are not under the cells that they cover
+            if screen.display_offset == 0 {
+                for p in self.by_pane.get(id).into_iter().flatten().filter_map(|i| self.placements.get(i)) {
+                    let Some((row, col)) = p.at else { continue };
+                    if !self.sizes.contains_key(&p.image) || row >= rect.height || col >= rect.width {
+                        continue;
+                    }
+                    spots.push(Spot {
+                        placement: p.id,
+                        image: p.image,
+                        x: rect.x + col,
+                        y: rect.y + row,
+                        w: p.cols.min(rect.width - col),
+                        h: p.rows.min(rect.height - row),
+                        col: 0,
+                        row: 0,
+                        cols: p.cols,
+                        rows: p.rows,
+                        z: p.z,
+                    });
+                }
+            }
             let first = spots.len();
             for (row, line) in screen.lines.iter().enumerate().take(rect.height as usize) {
                 let y = rect.y + row as u16;
@@ -164,6 +187,7 @@ impl Images {
             row,
             cols: p.cols,
             rows: p.rows,
+            z: Z_INDEX,
         })
     }
 
@@ -196,7 +220,7 @@ impl Images {
             let (sy, sh) = px(s.row, s.h, s.rows, h);
             place.push_str(&format!("\x1b[{};{}H", s.y + 1, s.x + 1));
             place.push_str(&apc(
-                &format!("a=p,i={},p={p},x={sx},y={sy},w={sw},h={sh},c={},r={},C=1,z={Z_INDEX},q=2", s.image, s.w, s.h),
+                &format!("a=p,i={},p={p},x={sx},y={sy},w={sw},h={sh},c={},r={},C=1,z={},q=2", s.image, s.w, s.h, s.z),
                 "",
             ));
         }
@@ -244,7 +268,7 @@ mod tests {
     fn setup() -> Images {
         let mut im = Images::default();
         im.on_data(ImageData { id: 9, format: ImageFormat::Png, width: 40, height: 60, data: vec![1; 10] });
-        im.on_placements(1, vec![ImagePlacement { id: 5, image: 9, cols: 4, rows: 3 }]);
+        im.on_placements(1, vec![ImagePlacement { id: 5, image: 9, cols: 4, rows: 3, at: None, z: 0 }]);
         im.out.clear();
         im
     }
@@ -265,6 +289,22 @@ mod tests {
         assert_eq!(spots.len(), 1);
         let s = spots[0];
         assert_eq!((s.x, s.y, s.w, s.h, s.col, s.row), (11, 3, 4, 2, 0, 1));
+    }
+
+    #[test]
+    fn a_floating_placement_needs_no_cells() {
+        let mut im = setup();
+        let float = ImagePlacement { id: 6, image: 9, cols: 4, rows: 3, at: Some((1, 2)), z: 7 };
+        im.on_placements(1, vec![float]);
+        let panes = [(1, Rect::new(10, 5, 5, 20))];
+        let spots = im.spots(&screen(vec![vec![Cell::default()]]), &panes);
+        // The pane is 5 wide, so the 4 columns from column 2 are cut to 3
+        assert_eq!(spots.len(), 1);
+        let s = spots[0];
+        assert_eq!((s.x, s.y, s.w, s.h, s.z), (12, 6, 3, 3, 7));
+        let out = String::from_utf8(im.sync(spots)).unwrap();
+        // 3 of 4 columns of 40 pixels
+        assert!(out.contains("x=0,y=0,w=30,h=60,c=3,r=3,C=1,z=7"), "{out:?}");
     }
 
     #[test]

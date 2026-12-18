@@ -70,6 +70,7 @@ flowchart LR
 - A shown image is a block of placeholder cells in the grid: the char U+10EEEE, the placement id as the fg color, and 4 combining marks for the row and column inside the image (`crates/proto/src/image.rs`)
     - The emulator treats the cells as text, so scrolling, clearing, resize and the alternate screen work with no extra code
     - An old placement that the cells no longer show costs nothing
+- A placement with `C=1` has no cells: `ImagePlacement.at` holds its screen position and `z` its z-index, and the client draws it over the pane
 - Images are on only when a client says that its terminal supports them: `OuterColors.images` holds the cell size in pixels
     - Without it, `Images` ignores all commands and sends no reply
 - The runner sends `ServerMsg::ImageData` once for each image and connection, `ServerMsg::Placements` when the list of a pane changes, and `ServerMsg::ImageDrop` when images leave the store

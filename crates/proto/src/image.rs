@@ -38,6 +38,11 @@ pub struct ImagePlacement {
     pub image: u32,
     pub cols: u16,
     pub rows: u16,
+    /// Set for a placement that has no cells: it floats over the pane at this (row, col)
+    /// of the screen, as a program asks with `C=1`
+    pub at: Option<(u16, u16)>,
+    /// z-index that the program asked for; used only with `at`
+    pub z: i32,
 }
 
 /// The marks that tell a placeholder cell its place in the image. Each number has 2 marks
