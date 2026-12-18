@@ -29,6 +29,7 @@ flowchart LR
 ## For developers
 - [Architecture](architecture.md): crates, protocol, data flow, and how to test
 - [Roadmap](roadmap.md): what roboport has now, what comes next, and what comes later
+- [Demo recordings](../demos/README.md): the tapes that make the GIFs in these docs
 
 ## Words used in these documents
 - _Thread_: one task, for example one agent; a thread has one or more tabs

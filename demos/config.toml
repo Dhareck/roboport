@@ -1,0 +1,14 @@
+# The config of the roboport demo (demos/ide.tape).
+# generate.sh copies this file into a temp folder and replaces @DEMO_AGENT@
+# with the absolute path of demos/demo-agent.
+
+[runner]
+# The panes of new threads get this bash; --norc skips the system bashrc,
+# so the prompt stays clean and does not show the machine name.
+# generate.sh replaces @DEMO_DIR@ with the demo folder
+shell = "@DEMO_DIR@/bin/bash-demo"
+
+[harness.demo]
+command = ["@DEMO_AGENT@"]
+prompt_arg = true
+claude_hooks = false
