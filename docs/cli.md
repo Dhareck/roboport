@@ -8,6 +8,7 @@ The commands are in groups:
 | Group | Commands |
 |---|---|
 | `roboport thread` (short: `roboport t`) | `new`, `attach`, `ls`, `saved`, `restore`, `done`, `kill`, `capture`, `send`, `fetch`, `diff`, `archive` |
+| `roboport project` (short: `roboport p`) | `attach`, `ls`; with no command it opens the project view |
 | `roboport runner` | `start`, `stop`, `status`, `stdio` |
 | `roboport secret` | `set`, `ls`, `rm` |
 | `roboport devvm` | `build` |
@@ -24,6 +25,8 @@ The commands are in groups:
 ```mermaid
 flowchart LR
     rp["roboport"] --> thread["thread (t)"]
+    rp --> project["project (p)"]
+    project --> pcmd["attach (a), ls"]
     rp --> runner
     rp --> secret
     rp --> devvm
@@ -41,6 +44,7 @@ Examples:
 ```bash
 roboport thread ls
 roboport t kill review
+roboport p
 roboport new "add a --verbose option"
 ```
 
@@ -77,6 +81,37 @@ roboport
 
 Opens the [IDE](ide.md).
 Starts the runner first, if the runner does not run.
+
+## roboport project
+```bash
+roboport project
+roboport project attach [NAME]
+roboport p a [NAME]
+```
+
+Opens the IDE with only the threads of 1 project. See [Project view](ide.md#project-view).
+
+- With no `NAME`, roboport uses the git repository of the current folder, else the project of the thread that the IDE showed last
+- `NAME` is a project name from `roboport project ls`; the name of the git repository of the current folder also works when it has no threads yet
+- The shell completes `NAME` from the projects that have threads, while the runner runs
+- If roboport finds no project, the command prints an error and does not open the IDE
+
+## roboport project ls
+```bash
+roboport project ls
+```
+
+Lists the projects that have threads, with the number of threads, the number of waiting threads and the idle time of the newest activity.
+`~` is the group of threads outside a git repository.
+This command does not start the runner.
+If the runner does not run, the command prints `runner is not running`.
+
+```text
+PROJECT  THREADS  WAITING   IDLE
+api            1        0     3m
+web            2        1     0s
+~              1        0     1h
+```
 
 ## roboport thread new
 ```bash

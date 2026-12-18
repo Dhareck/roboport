@@ -67,6 +67,7 @@ Done:
 - Support for the kitty image protocol
 - Fold projects in the sidebar
 - One-key actions when the sidebar has focus, with the prefix `e`
+- A project view of the IDE (`roboport project`), and the thread commands in the `roboport thread` group
 
 Open:
 - Attach a thread to a project
