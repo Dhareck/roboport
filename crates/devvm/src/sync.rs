@@ -16,6 +16,7 @@ fn forbidden(name: &str) -> bool {
     n.contains("credential")
         || n.contains("secret")
         || n == ".claude.json"
+        || n == "auth.json"
         || n == ".netrc"
         || n.starts_with(".env")
         || n.starts_with("id_")
@@ -45,6 +46,10 @@ struct Collector {
 
 impl Collector {
     fn add(&mut self, host: &Path, rel: &Path, depth: usize) {
+        // The default list names files of several agents; a missing one is no news
+        if std::fs::symlink_metadata(host).is_err() {
+            return;
+        }
         let name = rel.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if forbidden(&name) || self.files.len() >= MAX_FILES {
             self.skipped.push(rel.display().to_string());
@@ -170,6 +175,23 @@ mod tests {
         let (_, state) = claude_state(&home, "/home/agent/proj").unwrap();
         let s = String::from_utf8(state).unwrap();
         assert!(s.contains("\"theme\": \"dark\"") && !s.contains("oauthAccount"));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn pi_logins_stay_on_the_host_and_missing_entries_are_quiet() {
+        let home = std::env::temp_dir().join(format!("roboport-sync-pi-{}", std::process::id()));
+        let agent = home.join(".pi/agent");
+        std::fs::create_dir_all(agent.join("skills/x")).unwrap();
+        std::fs::write(agent.join("settings.json"), "{}").unwrap();
+        std::fs::write(agent.join("auth.json"), "TOKEN").unwrap();
+        std::fs::write(agent.join("skills/x/SKILL.md"), "skill").unwrap();
+        let (files, skipped) = collect(&[".pi/agent".to_string(), ".pi/agent/themes".to_string()], &home);
+        let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+        assert!(paths.contains(&"/home/agent/.pi/agent/settings.json"));
+        assert!(paths.contains(&"/home/agent/.pi/agent/skills/x/SKILL.md"));
+        assert!(!paths.iter().any(|p| p.ends_with("auth.json")));
+        assert_eq!(skipped, vec![".pi/agent/auth.json".to_string()]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 }

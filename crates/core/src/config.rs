@@ -147,6 +147,13 @@ impl Default for DevVm {
                 ".claude/skills",
                 ".claude/commands",
                 ".claude/themes",
+                ".pi/agent/settings.json",
+                ".pi/agent/keybindings.json",
+                ".pi/agent/AGENTS.md",
+                ".pi/agent/skills",
+                ".pi/agent/extensions",
+                ".pi/agent/prompts",
+                ".pi/agent/themes",
                 ".bashrc",
                 ".inputrc",
             ]
