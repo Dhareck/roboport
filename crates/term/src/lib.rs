@@ -41,6 +41,9 @@ const MAX_TITLE: usize = 200;
 const MAX_REPLIES: usize = 4096;
 const MAX_CLIPBOARD: usize = 1024 * 1024;
 const MAX_NOTICES: usize = 4;
+/// Reply to the OSC 7501 support query: the states and kinds that roboport shows
+const PROGRAM_STATUS_REPLY: &[u8] =
+    b"\x1b]7501;?:states=idle,working,done,blocked,error,clear:kinds=permission,question,auth\x1b\\";
 
 /// Titles and notification text come from untrusted programs
 pub fn sanitize(text: &str) -> String {
@@ -98,6 +101,11 @@ impl PaneTerm {
         }
         // A program that never reads its input would get a reply for each query
         let mut reply_budget = MAX_REPLIES;
+        // The program sends `CSI c` after the query to find a terminal without support, so this reply comes first
+        if osc.contains(&OscEvent::StatusQuery) {
+            reply_budget -= PROGRAM_STATUS_REPLY.len();
+            out.push(TermEvent::PtyWrite(PROGRAM_STATUS_REPLY.to_vec()));
+        }
         for ev in vt_events {
             match ev {
                 VtEvent::PtyWrite(b) => {
@@ -128,6 +136,8 @@ impl PaneTerm {
                     }
                 }
                 OscEvent::Wait(kind) => self.status.on_wait(&kind),
+                OscEvent::ProgramStatus { state, kind } => self.status.on_program_status(&state, kind.as_deref()),
+                OscEvent::StatusQuery => {}
                 // Each notice can start a desktop notification, so a flood is cut
                 OscEvent::Notify { .. } if notices >= MAX_NOTICES => {}
                 OscEvent::Notify { title, body } => {
@@ -327,6 +337,18 @@ mod tests {
         t.feed(b"\x1b]7701;roboport;session=2873f671-3f3d-406e-8468-7aebb93747de\x07");
         assert_eq!(t.claude_session(), Some("2873f671-3f3d-406e-8468-7aebb93747de"));
         assert_eq!(t.status(), AgentStatus::Idle);
+    }
+
+    #[test]
+    fn program_status_query_is_answered_before_device_attributes() {
+        let mut t = term();
+        let ev = t.feed(b"\x1b]7501;?\x07\x1b[c");
+        assert_eq!(ev[0], TermEvent::PtyWrite(PROGRAM_STATUS_REPLY.to_vec()));
+        assert!(matches!(&ev[1], TermEvent::PtyWrite(b) if b.starts_with(b"\x1b[?")), "{ev:?}");
+        t.feed(b"\x1b]7501;state=blocked:kind=question\x1b\\");
+        assert_eq!(t.status(), AgentStatus::Question);
+        t.feed(b"\x1b]7501;state=working\x07");
+        assert_eq!(t.status(), AgentStatus::Working);
     }
 
     #[test]

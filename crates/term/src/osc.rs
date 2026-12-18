@@ -17,6 +17,10 @@ pub enum OscEvent {
     Progress(u8),
     /// From the harness hooks: question, plan, permission or clear
     Wait(String),
+    /// OSC 7501 report of the root record (Program Status Protocol)
+    ProgramStatus { state: String, kind: Option<String> },
+    /// OSC 7501 support query
+    StatusQuery,
 }
 
 #[derive(Default)]
@@ -152,8 +156,28 @@ fn parse(text: &str) -> Option<OscEvent> {
             })
         }
         "7701" => rest.strip_prefix("roboport;").map(|k| OscEvent::Wait(k.to_owned())),
+        "7501" => parse_program_status(rest),
         _ => None,
     }
+}
+
+/// `key=value(:key=value)*`. Only the root record counts: a report with an `id` is about a sub task
+fn parse_program_status(rest: &str) -> Option<OscEvent> {
+    if rest == "?" {
+        return Some(OscEvent::StatusQuery);
+    }
+    let (mut state, mut kind) = (None, None);
+    for pair in rest.split(':') {
+        match pair.split_once('=')? {
+            ("state", v) => state = Some(v),
+            ("kind", v) => kind = Some(v),
+            ("id", _) => return None,
+            _ => {}
+        }
+    }
+    let state = state.filter(|s| ["idle", "working", "done", "blocked", "error", "clear"].contains(s))?;
+    let kind = kind.filter(|k| ["permission", "question", "auth"].contains(k)).map(str::to_owned);
+    Some(OscEvent::ProgramStatus { state: state.to_owned(), kind })
 }
 
 #[cfg(test)]
@@ -186,6 +210,25 @@ mod tests {
     fn progress_split_across_reads() {
         assert_eq!(scan(&[b"\x1b]9;", b"4;3;", b"0\x07"]), vec![OscEvent::Progress(3)]);
         assert_eq!(scan(&[b"\x1b]9;4;0\x1b", b"\\"]), vec![OscEvent::Progress(0)]);
+    }
+
+    #[test]
+    fn program_status() {
+        let st = |state: &str, kind: Option<&str>| OscEvent::ProgramStatus {
+            state: state.into(),
+            kind: kind.map(Into::into),
+        };
+        assert_eq!(scan(&[b"\x1b]7501;state=working:app=pi:msg=aGk=\x07"]), vec![st("working", None)]);
+        assert_eq!(
+            scan(&[b"\x1b]7501;state=blocked:kind=permission\x1b\\"]),
+            vec![st("blocked", Some("permission"))]
+        );
+        assert_eq!(scan(&[b"\x1b]7501;state=blocked:kind=other\x07"]), vec![st("blocked", None)]);
+        assert_eq!(scan(&[b"\x1b]7501;?\x07"]), vec![OscEvent::StatusQuery]);
+        // Sub records, unknown states and bad text are ignored
+        assert!(scan(&[b"\x1b]7501;id=7:state=working\x07"]).is_empty());
+        assert!(scan(&[b"\x1b]7501;state=sleeping\x07"]).is_empty());
+        assert!(scan(&[b"\x1b]7501;state\x07\x1b]7501;\x07\x1b]7501;app=pi\x07"]).is_empty());
     }
 
     #[test]
