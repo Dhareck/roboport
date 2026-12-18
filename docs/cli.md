@@ -239,17 +239,19 @@ Marks a thread as done, so it goes into the "N more..." line at once. See [Done 
 ## roboport thread archive
 ```bash
 roboport thread archive ls
+roboport thread archive add TARGET
 roboport thread archive show ID
 roboport thread archive restore ID
 roboport thread archive rm ID
 ```
 
 Works with the threads that roboport stopped after they were done. These commands start the runner if it is not running.
-`ID` is the number in the first column of `ls`.
+`ID` is the number in the first column of `ls`. `TARGET` is the name or the id of a running thread, as for `roboport thread fetch`.
 
 | Command | What it does |
 |---|---|
 | `ls` | lists the records with id, name, mark, age and folder |
+| `add TARGET` | archives a running thread now, without a done mark, and prints the id of the record; the same rules apply as for `a` in the [IDE menu](ide.md#the-archive) |
 | `show ID` | shows one record: the folder, the branch, the recap of the agent and the last screen |
 | `restore ID` | starts the thread again and removes the record; a failed start keeps the record |
 | `rm ID` | forgets a record |
@@ -363,6 +365,7 @@ Add 1 line to the start file of your shell:
 - `roboport t k` and the tab key gives `kill`
 - The commands that take a `TARGET` complete thread names: `attach`, `done` and the `thread` commands `attach`, `done`, `kill`, `capture`, `send`, `fetch` and `diff`
 - `thread archive show`, `thread archive restore` and `thread archive rm` complete the record ids
+- `thread archive add` completes the thread names
 
 ## roboport secret
 ```bash

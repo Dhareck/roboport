@@ -18,7 +18,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 pub type ThreadId = u64;
 pub type TabId = u64;
@@ -480,7 +480,7 @@ pub enum ClientMsg {
     /// Forget an archive record
     RemoveArchive(u64),
     /// Archive a thread now, without a done mark or the timer; owner profile only.
-    /// The answer is `Archive` with the list of records
+    /// The answer is `Archived` with the id of the record
     ArchiveThread(ThreadId),
 }
 
@@ -524,6 +524,8 @@ pub enum ServerMsg {
     Reviewed(Review),
     /// Answer to ListArchive, ShowArchive and RemoveArchive
     Archive(Vec<ArchiveInfo>),
+    /// Answer to ArchiveThread: the id of the new record
+    Archived(u64),
     /// Pixels of an image that a pane of the attached thread shows
     ImageData(std::sync::Arc<ImageData>),
     /// All image placements of a pane; they replace the ones that the client had

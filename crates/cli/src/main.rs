@@ -183,6 +183,11 @@ enum ProjectCmd {
 enum ArchiveCmd {
     /// List the archive records
     Ls,
+    /// Archive a running thread now, without a done mark
+    Add {
+        #[arg(add = ArgValueCompleter::new(complete::thread_candidates))]
+        target: String,
+    },
     /// Show one record with the last screen of the thread
     Show {
         #[arg(add = ArgValueCompleter::new(complete::archive_candidates))]
@@ -674,6 +679,16 @@ async fn thread(config: Config, cmd: ThreadCmd) -> Result<()> {
             };
             match cmd {
                 ArchiveCmd::Ls => print!("{}", render_archive(&c.request(&ClientMsg::ListArchive, pick).await?)),
+                ArchiveCmd::Add { target } => {
+                    let sid = resolve(&list(&mut c).await?, &target)?;
+                    let id = c
+                        .request(&ClientMsg::ArchiveThread(sid), |m| match m {
+                            ServerMsg::Archived(id) => Some(id),
+                            _ => None,
+                        })
+                        .await?;
+                    println!("archived thread {sid} as record {id}");
+                }
                 ArchiveCmd::Show { id } => {
                     let list = c.request(&ClientMsg::ShowArchive(id), pick).await?;
                     print!("{}", render_archive_record(list.first().context("no such record")?));

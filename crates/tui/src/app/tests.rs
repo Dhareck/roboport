@@ -1207,6 +1207,8 @@ fn sidebar_keys_are_the_menu_keys() {
     assert!(app.overlay.is_none(), "d marks done, it does not kill");
     app.on_event(key(CK::Char('a')));
     assert_eq!(sent(&mut rx), [ClientMsg::ArchiveThread(1)]);
+    app.on_server(ServerMsg::Archived(7));
+    assert_eq!(app.message.as_ref().map(|m| m.0.as_str()), Some("archived as record 7"));
     app.on_event(key(CK::Char('x')));
     assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
     app.overlay = None;

@@ -178,6 +178,7 @@ roboport never archives:
 - a thread with a mark of the agent only
 - a thread that you look at, that works, or that waits for you
 - a thread that has helper threads, and a helper thread
+    - Here a helper thread is a thread that an agent started with the [agent API](agent-api.md). A thread that `roboport new` started in a pane is a separate thread for the archive
 - a DevVM thread that has commits that are not fetched, or files that are not committed (the VM disk is deleted when the thread stops)
 - a DevVM thread that has no repo, because its files are only in the VM
 - a DevVM thread when roboport cannot read the VM
@@ -187,10 +188,11 @@ Run `roboport thread fetch` to take the work; the fetch marks the thread as done
 
 Stopping a thread ends all its tabs and all programs in them, for example a dev server in a shell tab.
 
-Use the archive with the command line: `roboport thread archive ls`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
+Use the archive with the command line: `roboport thread archive ls`, `add`, `show`, `restore` and `rm` (see [Command line](cli.md#roboport-thread-archive)).
 The IDE has no archive list.
 
 The right-click menu of a sidebar thread can archive a thread now and then (`a`), without a done mark.
+The footer shows "archived as record N" when the record is written.
 Roboport still refuses a thread that has helper threads, and a DevVM thread with commits that are not fetched or files that are not committed.
 
 ```mermaid

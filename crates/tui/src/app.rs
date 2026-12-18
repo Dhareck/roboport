@@ -476,6 +476,7 @@ impl App {
                 (None, false) if self.mode == Mode::Ide => self.overlay = Some(Overlay::Saved(list)),
                 _ => {}
             },
+            ServerMsg::Archived(id) => self.say(format!("archived as record {id}")),
             ServerMsg::Hello { .. } | ServerMsg::Pong | ServerMsg::Captured(_) | ServerMsg::Archive(_) => {}
         }
     }

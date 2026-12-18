@@ -66,37 +66,10 @@ where
                 }
                 dec.push(&buf[..n]);
                 while let Some(msg) = dec.next_msg::<ClientMsg>()? {
-                    if let ClientMsg::Fetch(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
+                    if conn.hello && let Some(job) = slow_request(&conn.runner, conn.profile, &msg) {
+                        let tx = late_tx.clone();
                         tokio::spawn(async move {
-                            let _ = tx.send(match r.fetch(p, id).await {
-                                Ok(s) => ServerMsg::Fetched(s),
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            });
-                        });
-                        continue;
-                    }
-                    if let ClientMsg::Review(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
-                        tokio::spawn(async move {
-                            let _ = tx.send(match r.review(p, id).await {
-                                Ok(v) => ServerMsg::Reviewed(v),
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            });
-                        });
-                        continue;
-                    }
-                    if let ClientMsg::ArchiveThread(id) = msg && conn.hello {
-                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
-                        tokio::spawn(async move {
-                            let msg = match r.archive_by_user(p, id).await {
-                                Ok(_) => match r.archive_list(p) {
-                                    Ok(list) => ServerMsg::Archive(list),
-                                    Err(e) => ServerMsg::Error(format!("{e:#}")),
-                                },
-                                Err(e) => ServerMsg::Error(format!("{e:#}")),
-                            };
-                            let _ = tx.send(msg);
+                            let _ = tx.send(job.await.unwrap_or_else(|e| ServerMsg::Error(format!("{e:#}"))));
                         });
                         continue;
                     }
@@ -144,6 +117,21 @@ impl Drop for Conn {
             self.runner.ide_connected(false);
         }
     }
+}
+
+type Job = std::pin::Pin<Box<dyn std::future::Future<Output = Result<ServerMsg>> + Send>>;
+
+/// Requests that wait for git or a VM run in a task, so the connection keeps serving
+fn slow_request(r: &Arc<Runner>, p: Profile, msg: &ClientMsg) -> Option<Job> {
+    let r = Arc::clone(r);
+    Some(match *msg {
+        ClientMsg::Fetch(id) => Box::pin(async move { r.fetch(p, id).await.map(ServerMsg::Fetched) }),
+        ClientMsg::Review(id) => Box::pin(async move { r.review(p, id).await.map(ServerMsg::Reviewed) }),
+        ClientMsg::ArchiveThread(id) => {
+            Box::pin(async move { r.archive_by_user(p, id).await.map(ServerMsg::Archived) })
+        }
+        _ => return None,
+    })
 }
 
 impl Conn {
