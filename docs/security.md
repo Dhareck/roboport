@@ -75,6 +75,7 @@ An agent in a DevVM can ask the runner for a helper thread with `roboport-agent`
 
 ## Archive records
 - The records are in `threads.json` in the state folder, with mode 0600, and only the owner of the runner can list, show, restore or remove them
+- The IDE keeps its sidebar state and the last project in `ui.toml` in the same folder, also with mode 0600
 - A remote client cannot use the archive: the records have names and folders of naked threads
 - The last screen in a record is cleaned of control characters, like all text from panes
 - The conversation id in a record comes from a Claude hook in the pane. The runner keeps only a lower case UUID, and passes it as one argument to the harness, never through a shell
