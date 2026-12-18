@@ -74,6 +74,33 @@ flowchart LR
 - The client with the attach request owns the size of the panes, so 2 clients do not resize in a loop
 - The server sends slow replies (for example `Fetch`) from a separate task, so the IDE stays responsive
 
+## Agent status
+`roboport-term` reads the pane output and gets the status of the agent from these sources:
+- the title: a spinner glyph at the start means working
+- OSC 9;4 progress, a bell, and OSC 9, 99 and 777 notifications
+- OSC 7701 from the roboport hooks of a harness: the reason of a wait, and the conversation id
+- OSC 7501 (Program Status Protocol) from a program that reports its own state, for example pi
+
+After the first OSC 7501 report, the title and the progress no longer change the status, until the program sends `state=clear`.
+The pane answers the OSC 7501 query before the device attributes reply, so the program sees the support.
+
+```mermaid
+flowchart LR
+    out["Pane output"] --> scan["OSC scanner"]
+    out --> vt["Emulator: title, bell"]
+    scan -->|"OSC 9;4"| tracker["Status tracker"]
+    scan -->|"OSC 7701: wait reason"| tracker
+    scan -->|"OSC 7501: state, kind"| tracker
+    vt --> tracker
+    scan -->|"OSC 7701: session id"| saved["Saved thread: resume id"]
+    scan -->|"OSC 7501 query"| reply["Reply to the program"]
+```
+
+| Harness | Wait reason | Conversation id |
+|---|---|---|
+| `claude` | Claude Code hooks (`--settings`) write OSC 7701 | the `SessionStart` and `UserPromptSubmit` hooks |
+| `pi` | pi writes OSC 7501 itself | a small pi extension (`-e`) writes OSC 7701 on `session_start` |
+
 ## A DevVM start, step by step
 1. `create_thread` calls `start_vm`, which returns a `VmHandle` at once; messages wait in a queue
 2. In parallel, the VM task decrypts the secrets, makes the git bundle, and collects the sync files

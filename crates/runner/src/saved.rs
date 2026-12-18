@@ -30,7 +30,7 @@ pub struct SavedThread {
     /// A DevVM thread cannot restart, only its branch is left
     pub devvm: bool,
     pub branch: Option<String>,
-    /// Conversation id from a Claude hook; None when no hook reported one
+    /// Conversation id from the hooks of any harness (the name is from the time of Claude only); None when no hook reported one
     #[serde(default)]
     pub claude_session: Option<String>,
 }

@@ -151,7 +151,7 @@ Works with the threads that roboport stopped after they were done. These command
 
 | Mark | Meaning |
 |---|---|
-| `resumes conversation` | a restore starts `claude --resume <id>`, so the conversation comes back |
+| `resumes conversation` | a restore starts the conversation again by its id, for example `claude --resume <id>` or `pi --session <id>` |
 | `resumes last in folder` | roboport has no conversation id; a restore continues the last conversation in the folder |
 | `fresh start` | the harness cannot continue a conversation |
 | `shell` | a shell in the folder |

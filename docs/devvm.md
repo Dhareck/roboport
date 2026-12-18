@@ -197,6 +197,8 @@ The default list:
 - `~/.claude/skills/`
 - `~/.claude/commands/`
 - `~/.claude/themes/`, for custom Claude themes
+- `~/.pi/agent/settings.json`, `keybindings.json` and `AGENTS.md`
+- `~/.pi/agent/skills/`, `extensions/`, `prompts/` and `themes/`
 - `~/.bashrc`
 - `~/.inputrc`
 
@@ -205,7 +207,8 @@ roboport copies a status line file only from `~/.claude/`, `~/.config/`, `~/.loc
 The default VM image has `jq`, GNU `coreutils` and `ncurses` (`tput`), which status line scripts often use.
 
 Change the list with `sync` in the [configuration](config.md#devvm).
-roboport never copies a file with "credential" or "secret" in its name, `.claude.json`, `*.pem` or `*.key`.
+roboport does not show an entry of the list that is not in your home folder.
+roboport never copies a file with "credential" or "secret" in its name, `.claude.json`, `auth.json` (the pi logins), `*.pem` or `*.key`.
 roboport writes a small `.claude.json` in the VM, so `claude` skips the first-start questions and trusts the repo folder.
 Only your theme comes from your own `.claude.json`.
 
@@ -298,6 +301,39 @@ su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
 - roboport keeps the newest image in `~/.local/share/roboport/images/`
 - roboport removes older images that no VM start used in the last 24 hours
 - Threads that run continue to work, because each thread has its own copy of the disk
+
+## pi in a DevVM
+The default image has no pi.
+A pi thread in a VM without pi stops with a message that names this section.
+On your machine, a pi thread without a `pi` program on your `PATH` stops with a message too; a shell function or an alias named `pi` does not count.
+pi needs Node.js 22.19 or later.
+Add Node.js and pi to `setup`, for example:
+
+```toml
+[devvm]
+setup = """
+apk add --no-cache bash curl git ripgrep libgcc libstdc++ ca-certificates openssh-client tzdata jq coreutils ncurses nodejs npm
+su agent -s /bin/sh -c 'curl -fsSL https://claude.ai/install.sh | bash'
+npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+"""
+```
+
+- Make sure that `node --version` in the image gives 22.19 or later; use a newer `base_image` if it does not
+- roboport never copies your pi logins (`~/.pi/agent/auth.json`) into the VM
+- Give pi an API key as a secret instead:
+
+```bash
+roboport secret set anthropic
+```
+
+```toml
+[devvm.secret_env]
+CLAUDE_CODE_OAUTH_TOKEN = "claude"
+ANTHROPIC_API_KEY = "anthropic"
+```
+
+- The `agent` network preset has only `api.anthropic.com` and `claude.ai`
+- For another model provider, add its API domain to `allow`, and give its key variable, for example `OPENAI_API_KEY`
 
 ## Limits
 - The agent can read its own Claude token, and can send the token to the allowed domains; keep the allowlist small
