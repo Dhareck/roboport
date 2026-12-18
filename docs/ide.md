@@ -6,7 +6,7 @@ After you close the IDE, all threads continue to run in the runner.
 ![A recording of the IDE: the start screen, the composer that starts a thread, the agent working in a pane, a split pane and the help popup](img/ide.gif)
 
 The recording is generated, not a video of a real session.
-It runs the sample harness of the `demos` folder, so it needs no agent install and no API key.
+It runs the sample harness of the `demos` folder.
 See [the demo folder](../demos/README.md) for the tape and for the command that makes the GIF again.
 
 ## Screen parts
