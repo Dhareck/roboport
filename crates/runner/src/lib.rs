@@ -6,6 +6,7 @@ mod claude_hooks;
 pub mod conn;
 pub mod daemon;
 mod done;
+mod pi_hooks;
 mod review;
 mod saved;
 mod server;

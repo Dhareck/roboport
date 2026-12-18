@@ -10,6 +10,16 @@ impl Runner {
         self.create_inner(req, profile, None)
     }
 
+    /// The parent of a thread that the owner starts from a pane: only a thread that exists.
+    /// It is for the sidebar tree only, and gives no access
+    pub(crate) fn tree_parent(&self, profile: Profile, parent: Option<ThreadId>) -> (Option<ThreadId>, u8) {
+        let st = self.state();
+        match parent.filter(|_| profile == Profile::Owner).and_then(|p| st.threads.get(&p)) {
+            Some(p) => (Some(p.id), p.depth.saturating_add(1)),
+            None => (None, 0),
+        }
+    }
+
     pub(super) fn create_inner(
         self: &Arc<Self>,
         req: CreateThread,
@@ -47,16 +57,22 @@ impl Runner {
         // Settings come from the user config by folder name, never from files in the folder
         let settings_name = project::settings_name(&cwd);
         let devvm = self.config.devvm_for(settings_name.as_deref());
+        let helper = child.is_some();
         let (access, parent, depth) = match child {
             Some(c) => (Some(c.access), Some(c.parent), c.depth),
-            None if req.isolation == Isolation::DevVm => {
-                let base = Access::from_config(&self.config.devvm);
-                let access =
-                    policy::project_access(profile, &base, Access::from_config(&devvm), settings_name.as_deref())
-                        .map_err(anyhow::Error::msg)?;
-                (Some(access), None, 0)
+            None => {
+                let (parent, depth) = self.tree_parent(profile, req.parent);
+                let access = if req.isolation == Isolation::DevVm {
+                    let base = Access::from_config(&self.config.devvm);
+                    let access =
+                        policy::project_access(profile, &base, Access::from_config(&devvm), settings_name.as_deref())
+                            .map_err(anyhow::Error::msg)?;
+                    Some(access)
+                } else {
+                    None
+                };
+                (access, parent, depth)
             }
-            None => (None, None, 0),
         };
         let restartable = matches!(
             req.command,
@@ -115,6 +131,7 @@ impl Runner {
                 vm,
                 access,
                 parent,
+                helper,
                 depth,
                 bucket: Bucket::default(),
                 restartable,

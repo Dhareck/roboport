@@ -41,6 +41,7 @@ Examples, in the VM:
 roboport-agent new --harness claude --name tests "write tests for src/parser.rs"
 roboport-agent new --no-github --no-secrets --name sandbox
 roboport-agent new --allow pypi.org --harness claude "update the Python dependencies"
+roboport-agent new --harness pi --name docs "update the docs for the new flag"
 ```
 
 The helper shows in the IDE sidebar under its parent thread.

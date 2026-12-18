@@ -71,6 +71,7 @@ mod tests {
                 command: CommandSpec::Harness { name: "claude".into(), prompt: Some("hi".into()) },
                 isolation: Isolation::Naked,
                 size: Size::new(80, 24),
+                parent: None,
             }),
         ];
         let bytes: Vec<u8> = msgs.iter().flat_map(encode).collect();

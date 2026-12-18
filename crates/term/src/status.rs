@@ -7,6 +7,8 @@ pub struct StatusTracker {
     status: AgentStatus,
     progress_busy: bool,
     title_busy: bool,
+    /// The program reports its own state with OSC 7501, so title and progress no longer count
+    program_status: bool,
 }
 
 /// Braille spinners and the spinner glyphs that agent CLIs put at the start of the title
@@ -23,7 +25,7 @@ impl StatusTracker {
     }
 
     fn settle(&mut self) {
-        if self.status == AgentStatus::Exited || self.status.is_waiting() {
+        if self.program_status || self.status == AgentStatus::Exited || self.status.is_waiting() {
             return;
         }
         self.status = if self.progress_busy || self.title_busy { AgentStatus::Working } else { AgentStatus::Idle };
@@ -31,6 +33,10 @@ impl StatusTracker {
 
     pub fn on_title(&mut self, title: &str) {
         let busy = title_says_busy(title);
+        if self.program_status {
+            self.title_busy = busy;
+            return;
+        }
         if busy && !self.title_busy && self.status.is_waiting() {
             // Work started again after the user answered
             self.status = AgentStatus::Working;
@@ -41,6 +47,9 @@ impl StatusTracker {
 
     pub fn on_progress(&mut self, state: u8) {
         self.progress_busy = matches!(state, 1 | 3 | 4);
+        if self.program_status {
+            return;
+        }
         if self.progress_busy && self.status.is_waiting() {
             self.status = AgentStatus::Working;
         }
@@ -71,6 +80,31 @@ impl StatusTracker {
             }
             _ => return,
         };
+    }
+
+    /// An OSC 7501 report of the root record: `state` and the `kind` of a blocked state
+    pub fn on_program_status(&mut self, state: &str, kind: Option<&str>) {
+        if self.status == AgentStatus::Exited {
+            return;
+        }
+        let status = match (state, kind) {
+            ("working", _) => AgentStatus::Working,
+            ("blocked", Some("permission")) => AgentStatus::Permission,
+            ("blocked", Some("question")) => AgentStatus::Question,
+            ("blocked" | "error", _) => AgentStatus::Waiting,
+            ("done" | "idle", _) => AgentStatus::Idle,
+            ("clear", _) => {
+                self.program_status = false;
+                if self.status.is_waiting() {
+                    self.status = AgentStatus::Idle;
+                }
+                self.settle();
+                return;
+            }
+            _ => return,
+        };
+        self.program_status = true;
+        self.status = status;
     }
 
     /// The user typed into the pane
@@ -120,6 +154,39 @@ mod tests {
         s.on_exit();
         s.on_attention();
         s.on_wait("question");
+        assert_eq!(s.status(), AgentStatus::Exited);
+    }
+
+    #[test]
+    fn program_status_replaces_title_and_progress() {
+        let mut s = StatusTracker::default();
+        s.on_program_status("working", None);
+        assert_eq!(s.status(), AgentStatus::Working);
+        // The program said it works: a plain title or an end of progress does not change that
+        s.on_title("π - roboport");
+        s.on_progress(0);
+        assert_eq!(s.status(), AgentStatus::Working);
+        s.on_program_status("blocked", Some("question"));
+        assert_eq!(s.status(), AgentStatus::Question);
+        s.on_program_status("blocked", Some("permission"));
+        assert_eq!(s.status(), AgentStatus::Permission);
+        s.on_program_status("blocked", Some("auth"));
+        assert_eq!(s.status(), AgentStatus::Waiting);
+        s.on_input();
+        assert_eq!(s.status(), AgentStatus::Idle);
+        s.on_title("⠂ busy");
+        assert_eq!(s.status(), AgentStatus::Idle);
+        s.on_program_status("done", None);
+        assert_eq!(s.status(), AgentStatus::Idle);
+        s.on_program_status("error", None);
+        assert_eq!(s.status(), AgentStatus::Waiting);
+        s.on_program_status("nonsense", None);
+        assert_eq!(s.status(), AgentStatus::Waiting);
+        // After clear the title counts again
+        s.on_program_status("clear", None);
+        assert_eq!(s.status(), AgentStatus::Working);
+        s.on_exit();
+        s.on_program_status("working", None);
         assert_eq!(s.status(), AgentStatus::Exited);
     }
 }

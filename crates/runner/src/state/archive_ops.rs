@@ -21,7 +21,7 @@ impl Runner {
         let st = self.state();
         st.threads
             .values()
-            .filter(|s| s.parent.is_none() && (s.restartable || s.isolation == Isolation::DevVm))
+            .filter(|s| !s.helper && (s.restartable || s.isolation == Isolation::DevVm))
             .map(|s| self.saved_of(&st, s))
             .collect()
     }
@@ -85,6 +85,8 @@ impl Runner {
                 command,
                 isolation: Isolation::Naked,
                 size: Size::new(80, 24),
+                // Saved threads keep no parent: the ids of a later runner are new
+                parent: None,
             },
         )?;
         for _ in s.tabs.iter().skip(1) {

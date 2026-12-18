@@ -53,6 +53,19 @@ Starts a new thread and attaches to the thread.
 | `-C`, `--cwd DIR` | the working folder; the default is the current folder |
 | `-d`, `--detach` | do not attach; print the thread id |
 | `--vm` | start the thread in a DevVM |
+| `--no-parent` | inside a roboport thread: start the new thread at the top level |
+
+If you run `roboport new` in a pane of a roboport thread, the new thread is a child of that thread.
+The [IDE](ide.md#the-sidebar) shows the child under its parent thread, and `roboport ls` shows the parent id.
+For example, an agent in a thread can start a helper agent, and the helper shows under the agent thread.
+
+- roboport finds the parent from the `ROBOPORT_THREAD` variable, which each pane has
+- The parent is only for the tree: the child gets no access from the parent
+- If the parent thread does not exist, the new thread starts at the top level
+- `--no-parent` starts the new thread at the top level
+
+The child counts as a helper thread of its parent for `roboport kill --with-helpers` and for the archive.
+It does not count for the [agent API](agent-api.md): an agent in a DevVM cannot list or kill it.
 
 Examples:
 
@@ -61,6 +74,7 @@ roboport new "add a --verbose option"
 roboport new -s -n scratch
 roboport new -d -- htop
 roboport new --vm -C ~/dev/api "update the dependencies"
+roboport new -d --no-parent -s -n scratch
 ```
 
 ## roboport attach
@@ -80,7 +94,8 @@ roboport ls
 
 Lists the threads with id, status, project, name, parent id, idle time and title.
 The status is `done` for an idle thread that is marked as done.
-The parent id is `-` for a thread that you started, and the id of the parent thread for a helper thread.
+The parent id is `-` for a thread at the top level.
+For a helper thread, and for a thread that `roboport new` started in a pane of another thread, it is the id of that thread.
 This command does not start the runner.
 If the runner does not run, the command prints `runner is not running`.
 
@@ -113,6 +128,8 @@ Starts all saved threads again, except the DevVM threads.
 - A shell thread starts a shell in its folder; each extra tab starts a shell
 - roboport does not restore the splits of a tab; each tab has 1 pane
 - A thread that cannot start stays in the saved list, and the command prints the reason
+- A thread that `roboport new` started in a pane of another thread is saved, but it starts again at the top level, without its parent
+- roboport does not save helper threads that an agent started with the agent API
 - To forget the saved threads, push `d` in the IDE popup
 
 ## roboport done
@@ -151,7 +168,7 @@ Works with the threads that roboport stopped after they were done. These command
 
 | Mark | Meaning |
 |---|---|
-| `resumes conversation` | a restore starts `claude --resume <id>`, so the conversation comes back |
+| `resumes conversation` | a restore starts the conversation again by its id, for example `claude --resume <id>` or `pi --session <id>` |
 | `resumes last in folder` | roboport has no conversation id; a restore continues the last conversation in the folder |
 | `fresh start` | the harness cannot continue a conversation |
 | `shell` | a shell in the folder |

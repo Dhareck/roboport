@@ -173,6 +173,7 @@ impl App {
             command: c.command(),
             isolation: c.isolation,
             size: if self.viewport.cols > 0 { self.viewport } else { Size::new(80, 24) },
+            parent: None,
         }));
         self.focus = Focus::Panes;
     }

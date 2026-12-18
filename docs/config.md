@@ -27,9 +27,17 @@ archive_after = 86400
 [harness.claude]
 command = ["claude"]
 prompt_arg = true
-claude_hooks = true
+hooks = "claude"
 continue_args = ["--continue"]
 resume_args = ["--resume", "{id}"]
+
+[harness.pi]
+command = ["pi"]
+prompt_arg = true
+env = { PI_PROGRAM_STATUS = "1" }
+hooks = "pi"
+continue_args = ["--continue"]
+resume_args = ["--session", "{id}"]
 
 [devvm]
 base_image = "docker.io/library/alpine:3"
@@ -42,7 +50,7 @@ memory_mb = 2048
 disk_gb = 8
 vmm_image = "localhost/roboport-vmm:dev"
 guest_image = "localhost/roboport-guest:dev"
-sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".claude/themes", ".bashrc", ".inputrc"]
+sync = [".claude/settings.json", ".claude/CLAUDE.md", ".claude/agents", ".claude/skills", ".claude/commands", ".claude/themes", ".pi/agent/settings.json", ".pi/agent/keybindings.json", ".pi/agent/AGENTS.md", ".pi/agent/skills", ".pi/agent/extensions", ".pi/agent/prompts", ".pi/agent/themes", ".bashrc", ".inputrc"]
 github_secret = "github"
 clipboard_write = true
 
@@ -111,8 +119,8 @@ A color is one of these values:
 | `popup_bg` | list rows in popups |
 | `working` | the spinner of a working thread |
 | `waiting` | a thread that waits for input, with no known reason |
-| `question` | Claude asks a question |
-| `attention` | Claude waits for a permission decision or a plan approval |
+| `question` | the agent asks a question |
+| `attention` | the agent waits for a permission decision or a plan approval |
 | `ok`, `error` | a program that stopped with exit code 0, or with an error |
 | `done` | the icon of a thread that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
@@ -134,7 +142,7 @@ Programs in DevVM threads can never write to your clipboard.
 
 ## [harness.NAME]
 A harness is an agent program that roboport can start.
-roboport has the `claude` harness by default.
+roboport has the `claude` and `pi` harnesses by default.
 Add your own harness, for example:
 
 ```toml
@@ -149,15 +157,38 @@ env = { AIDER_DARK_MODE = "1" }
 | `command` | (required) | the program and its arguments |
 | `prompt_arg` | `true` | add the first prompt as the last argument |
 | `env` | `{}` | extra environment variables |
-| `claude_hooks` | `false` (`true` for `claude`) | add Claude Code hooks that tell roboport about questions, plans and permission prompts |
-| `continue_args` | `[]` (`["--continue"]` for `claude`) | arguments that continue the last conversation; roboport adds them when it restores a saved thread |
-| `resume_args` | `[]` (`["--resume", "{id}"]` for `claude`) | arguments that continue one conversation; roboport puts the conversation id in place of `{id}`. roboport uses them when it knows the id, and uses `continue_args` when it does not |
+| `hooks` | none (`"claude"` for `claude`, `"pi"` for `pi`) | status hooks that roboport adds when it starts the program: `"claude"` or `"pi"`; see below |
+| `claude_hooks` | `false` | the old name of `hooks = "claude"`; `hooks` wins when you set both |
+| `continue_args` | `[]` (`["--continue"]` for `claude` and `pi`) | arguments that continue the last conversation; roboport adds them when it restores a saved thread |
+| `resume_args` | `[]` (`["--resume", "{id}"]` for `claude`, `["--session", "{id}"]` for `pi`) | arguments that continue one conversation; roboport puts the conversation id in place of `{id}`. roboport uses them when it knows the id, and uses `continue_args` when it does not |
 
-With `claude_hooks`, roboport starts the program as `claude --settings '<hooks>'`.
+roboport starts the program from your `PATH`.
+A shell function or an alias with the same name is not used.
+
+### Claude hooks
+With `hooks = "claude"`, roboport starts the program as `claude --settings '<hooks>'`.
 The `--settings` flag applies to that one process only, so roboport does not change your Claude settings files.
 Each hook only writes a status code to the pane terminal, and makes no permission decision.
 Two of the hooks (`SessionStart` and `UserPromptSubmit`) also write the id of the conversation, so that roboport can restore the exact conversation of a thread.
 A harness with no hooks has no id, so a restore uses `continue_args`.
+
+### pi hooks
+pi tells roboport its state itself, with the Program Status Protocol (OSC 7501):
+- working, done and idle
+- blocked, with the reason: a permission decision, a question or a login
+- an error
+
+The pane answers the protocol query of pi, so pi sends its state.
+The `PI_PROGRAM_STATUS = "1"` variable makes pi send its state also when it cannot see the answer.
+pi has no plan mode, so a pi thread never shows the plan icon.
+
+OSC 7501 does not tell roboport the id of the pi session.
+With `hooks = "pi"`, roboport adds a small pi extension: `pi -e <file>`.
+The extension writes only the session id to the pane, so that roboport can restore the exact session of a thread with `pi --session <id>`.
+roboport writes the file in a new temporary folder when the thread starts.
+Your own pi extensions continue to load.
+
+Any program can send OSC 7501, also a program that is not a harness; see [Status icons](ide.md#status-icons).
 
 Use a harness with `roboport new -H aider`, or select the harness in the composer.
 

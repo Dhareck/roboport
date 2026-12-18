@@ -27,6 +27,7 @@ fn create(cmd: &str, isolation: Isolation) -> ClientMsg {
         command: argv(cmd),
         isolation,
         size: Size::new(40, 10),
+        parent: None,
     })
 }
 
@@ -177,6 +178,7 @@ async fn closing_an_earlier_tab_keeps_the_active_tab() {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     let id = runner.create_thread(Profile::Owner, req).unwrap();
     for _ in 0..3 {
@@ -200,6 +202,7 @@ async fn move_tab_reorders_and_keeps_the_active_tab() {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     let id = runner.create_thread(Profile::Owner, req).unwrap();
     for _ in 0..3 {
@@ -243,6 +246,7 @@ async fn swap_tabs_swaps_two_tabs_and_keeps_the_active_tab() {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     let id = runner.create_thread(Profile::Owner, req).unwrap();
     for _ in 0..3 {
@@ -276,6 +280,7 @@ async fn move_tab_ignores_bad_indexes() {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     let id = runner.create_thread(Profile::Owner, req).unwrap();
     runner.new_tab(Profile::Owner, id, Some(argv("sleep 5"))).unwrap();
@@ -366,6 +371,7 @@ async fn runner_tells_an_old_client_what_it_uses() {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     runner.create_thread(Profile::Owner, req).unwrap();
     let (mut client, server) = tokio::io::duplex(1 << 16);
@@ -472,6 +478,7 @@ fn plain_thread(runner: &std::sync::Arc<Runner>) -> ThreadId {
         command: argv("sleep 5"),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     runner.create_thread(Profile::Owner, req).unwrap()
 }
@@ -505,6 +512,75 @@ async fn kill_with_helpers_kills_all_descendants() {
     assert_eq!(ids(&runner), [other]);
     assert!(runner.thread_info(Profile::Owner, grandchild).is_none());
     runner.shutdown();
+}
+
+fn child_of(parent: Option<ThreadId>) -> ClientMsg {
+    ClientMsg::CreateThread(CreateThread { parent, ..thread_req("child", argv("sleep 5")) })
+}
+
+async fn created(c: &mut Connection, msg: &ClientMsg) -> anyhow::Result<ThreadId> {
+    c.request(msg, |m| match m {
+        ServerMsg::Created(id) => Some(id),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn new_thread_from_a_pane_goes_under_its_thread() {
+    let runner = Runner::new(Config::default());
+    let mut c = connect(&runner, Profile::Owner).await;
+    let parent = plain_thread(&runner);
+    let child = created(&mut c, &child_of(Some(parent))).await.unwrap();
+    let grandchild = created(&mut c, &child_of(Some(child))).await.unwrap();
+    let info = |id| runner.thread_info(Profile::Owner, id).unwrap();
+    assert_eq!(info(child).parent, Some(parent));
+    assert_eq!(info(grandchild).parent, Some(child));
+    assert_eq!(info(parent).parent, None);
+    // A kill with helpers also kills the threads below in the tree
+    let other = plain_thread(&runner);
+    runner.kill_thread(Profile::Owner, parent, true).unwrap();
+    assert_eq!(ids(&runner), [other]);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_parent_that_does_not_exist_is_dropped() {
+    let runner = Runner::new(Config::default());
+    let mut c = connect(&runner, Profile::Owner).await;
+    let id = created(&mut c, &child_of(Some(999))).await.unwrap();
+    assert_eq!(runner.thread_info(Profile::Owner, id).unwrap().parent, None);
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn only_the_owner_can_set_a_parent() {
+    let runner = Runner::new(Config::default());
+    let parent = plain_thread(&runner);
+    // Remote can only start DevVM threads, and tests have no VM: check the rule itself
+    assert_eq!(runner.tree_parent(Profile::Remote, Some(parent)), (None, 0));
+    assert_eq!(runner.tree_parent(Profile::Owner, Some(parent)), (Some(parent), 1));
+    runner.shutdown();
+}
+
+#[tokio::test]
+async fn a_tree_child_is_saved_and_restored_at_the_top_level() {
+    let dir = TmpDir::new("tree-child");
+    let a = Runner::with_store(Config::default(), dir.0.clone());
+    let parent = a.create_thread(Profile::Owner, thread_req("alpha", CommandSpec::Shell)).unwrap();
+    let child = a
+        .create_thread(Profile::Owner, CreateThread { parent: Some(parent), ..thread_req("beta", CommandSpec::Shell) })
+        .unwrap();
+    assert_eq!(a.thread_info(Profile::Owner, child).unwrap().parent, Some(parent));
+    a.shutdown();
+
+    let b = Runner::with_store(Config::default(), dir.0.clone());
+    let mut names: Vec<_> = offer(&b).into_iter().map(|s| s.name).collect();
+    names.sort();
+    assert_eq!(names, ["alpha", "beta"]);
+    b.restore_saved(Profile::Owner, &[]).unwrap();
+    assert!(b.list(Profile::Owner).iter().all(|s| s.parent.is_none()));
+    b.shutdown();
 }
 
 /// A temporary folder that goes away at the end of a test, also when it fails
@@ -541,6 +617,7 @@ fn thread_req(name: &str, command: CommandSpec) -> CreateThread {
         command,
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     }
 }
 
@@ -586,6 +663,7 @@ async fn restore_adds_the_continue_arguments_of_the_harness() {
             command: vec!["sh".into(), "-c".into(), "echo ARGS:\"$@\"; sleep 5".into(), "x".into()],
             prompt_arg: true,
             env: Default::default(),
+            hooks: None,
             claude_hooks: false,
             continue_args: vec!["--continue".into()],
             resume_args: vec!["--resume".into(), "{id}".into()],
@@ -690,6 +768,7 @@ async fn remote_cannot_use_a_project_with_more_access() {
         command: CommandSpec::Shell,
         isolation: Isolation::DevVm,
         size: Size::new(40, 10),
+        parent: None,
     };
     let e = runner.create_thread(Profile::Remote, req).unwrap_err().to_string();
     assert!(e.contains("project wide") && e.contains("any public domain"), "{e}");
@@ -704,6 +783,7 @@ async fn review_needs_a_devvm_thread() {
         command: CommandSpec::Shell,
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     let sid = runner.create_thread(Profile::Owner, req).unwrap();
     let e = runner.review(Profile::Owner, sid).await.unwrap_err().to_string();
@@ -730,6 +810,7 @@ fn sh_thread(runner: &std::sync::Arc<Runner>, script: &str) -> ThreadId {
         command: argv(script),
         isolation: Isolation::Naked,
         size: Size::new(40, 10),
+        parent: None,
     };
     runner.create_thread(Profile::Owner, req).unwrap()
 }
@@ -862,6 +943,7 @@ fn id_harness() -> Config {
             command: vec!["sh".into(), "-c".into(), script, "x".into()],
             prompt_arg: true,
             env: Default::default(),
+            hooks: None,
             claude_hooks: false,
             continue_args: vec!["--continue".into()],
             resume_args: vec!["--resume".into(), "{id}".into()],
