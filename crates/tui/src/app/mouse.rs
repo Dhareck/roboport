@@ -164,8 +164,20 @@ impl App {
     }
 
     pub(super) fn open_menu(&mut self, idx: usize, at: (u16, u16)) {
-        let Some(Item::Thread(id)) = self.items().get(idx).cloned() else { return };
+        let Some(item) = self.items().get(idx).cloned() else { return };
         self.selected = idx;
+        if let Item::Project(p) = item {
+            // A project row offers only fold or unfold
+            let label = if self.folded_projects.contains(&p) { "unfold" } else { "fold" };
+            self.overlay = Some(Overlay::Menu(Menu {
+                target: MenuTarget::Project(p),
+                at,
+                selected: 0,
+                items: vec![MenuItem { label, key: 'f', action: MenuAction::ToggleProjectFold }],
+            }));
+            return;
+        }
+        let Item::Thread(id) = item else { return };
         // Same rule as toggle_done: a mark of the user or of roboport can be removed
         let done = self.threads.get(&id).is_some_and(|s| matches!(s.done, Some(DoneBy::User | DoneBy::Fetch)));
         let mut items = vec![

@@ -170,6 +170,8 @@ impl App {
                     self.folded.insert(id);
                 }
             }
+            (MenuTarget::Project(p), MenuAction::ToggleProjectFold) => self.toggle_project(&p),
+            _ => {}
         }
     }
 
