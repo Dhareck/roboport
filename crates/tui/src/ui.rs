@@ -319,10 +319,20 @@ fn draw_sidebar(f: &mut Frame, app: &mut App, area: Rect) {
             Item::Project(p) => {
                 // The plus at the right corner shows while the pointer is on the row
                 let plus = app.hover == Some(Hit::Sidebar(idx)) || app.hover == Some(Hit::ProjectPlus(idx));
-                let name = truncate(p, area.width.saturating_sub(2) as usize);
-                let pad = area.width.saturating_sub(name.width() as u16 + 2);
-                let mut spans =
-                    vec![Span::styled(format!(" {name}"), Style::new().fg(th().project).add_modifier(Modifier::BOLD))];
+                let folded = app.folded_projects.contains(p);
+                let arrow = if folded { "▸" } else { "▾" };
+                // A folded project shows the number of thread rows it hides
+                let hidden = if folded { app.hidden_in_project(p) } else { 0 };
+                let plus_n = if hidden > 0 { format!(" +{hidden}") } else { String::new() };
+                let name = truncate(p, area.width.saturating_sub(4 + plus_n.len() as u16) as usize);
+                let pad = area.width.saturating_sub(name.width() as u16 + 4 + plus_n.len() as u16);
+                let mut spans = vec![Span::styled(
+                    format!(" {arrow} {name}"),
+                    Style::new().fg(th().project).add_modifier(Modifier::BOLD),
+                )];
+                if !plus_n.is_empty() {
+                    spans.push(Span::styled(plus_n, Style::new().fg(th().dim)));
+                }
                 spans.push(Span::raw(" ".repeat(pad as usize)));
                 if plus {
                     spans.push(Span::styled("+", Style::new().fg(th().accent).add_modifier(Modifier::BOLD)));
@@ -783,11 +793,14 @@ fn draw_screen(
 }
 
 /// What a click or drag on a part of the IDE does
-fn hint(h: Hit) -> Option<&'static str> {
+fn hint(h: Hit, app: &App) -> Option<&'static str> {
     match h {
         Hit::SidebarEdge => Some("drag: width, 2 clicks: hide"),
         Hit::Split { .. } => Some("drag: resize"),
-        Hit::Sidebar(_) => Some("click: open"),
+        Hit::Sidebar(i) => match app.items().get(i) {
+            Some(Item::Project(_)) => Some("click: fold or unfold"),
+            _ => Some("click: open"),
+        },
         Hit::Tab(_) => Some("click: open tab, middle-click: close"),
         Hit::NewTab => Some("click: new tab"),
         Hit::ProjectPlus(_) => Some("click: new thread in the project"),
@@ -807,7 +820,7 @@ fn hint(h: Hit) -> Option<&'static str> {
 /// Last sidebar row: the latest message, or the roboport name
 fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
     let w = area.width.saturating_sub(1) as usize;
-    let hint = app.hover.and_then(hint);
+    let hint = app.hover.and_then(|h| hint(h, app));
     let line = match &app.message {
         Some((m, _)) => Line::from(Span::styled(format!(" {}", truncate(m, w)), Style::new().fg(th().message))),
         None if hint.is_none() && app.selected_note().is_some() => Line::from(Span::styled(
