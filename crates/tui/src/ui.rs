@@ -406,16 +406,32 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
     let active = s.active_tab;
+    // A tab drag: an insert dims the dragged tab and marks the edge where it goes;
+    // a swap colors both tabs and points arrows at each other
+    let (lifted, mark_at, swap_pair) = match app.drag {
+        Some(Drag::Tab { from, to, swap: true }) if from != to => (None, None, Some((from.min(to), from.max(to)))),
+        Some(Drag::Tab { from, to, .. }) if from != to => (Some(from), Some((to, to > from)), None),
+        _ => (None, None, None),
+    };
     for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
-        let style = if i == active {
+        let mut style = if i == active {
             Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
         } else if app.hover == Some(Hit::Tab(i)) {
             Style::new().fg(th().accent).add_modifier(Modifier::UNDERLINED)
         } else {
             Style::new().fg(th().dim)
         };
+        let swapping = swap_pair.is_some_and(|(lo, hi)| i == lo || i == hi);
+        if swapping {
+            style = Style::new().fg(th().on_accent).bg(th().attention).add_modifier(Modifier::BOLD);
+        }
+        if lifted == Some(i) {
+            style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
+        }
         let mut glyph = status_glyph(app, status, exit, false);
-        if i == active {
+        if swapping {
+            glyph.style = glyph.style.bg(th().attention);
+        } else if i == active {
             glyph.style = glyph.style.bg(th().accent);
         }
         let mark = if zoomed { "[z] " } else { "" };
@@ -423,9 +439,24 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         let w = label.width() as u16 + glyph.content.width() as u16 + 1;
         hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
         x += w;
-        spans.push(Span::styled(" ", style));
+        let edge = Style::new().fg(th().attention).add_modifier(Modifier::BOLD);
+        match mark_at {
+            Some((at, false)) if at == i => spans.push(Span::styled("|", edge)),
+            _ if swap_pair.is_some_and(|(_, hi)| i == hi) => spans.push(Span::styled("<", style)),
+            _ => spans.push(Span::styled(" ", style)),
+        }
         spans.push(glyph);
-        spans.push(Span::styled(label, style));
+        match mark_at {
+            Some((at, true)) if at == i => {
+                spans.push(Span::styled(label.trim_end().to_owned(), style));
+                spans.push(Span::styled("|", edge));
+            }
+            _ if swap_pair.is_some_and(|(lo, _)| i == lo) => {
+                spans.push(Span::styled(label.trim_end().to_owned(), style));
+                spans.push(Span::styled(">", style));
+            }
+            _ => spans.push(Span::styled(label, style)),
+        }
     }
     let lit = |h: Hit| {
         if app.hover == Some(h) {

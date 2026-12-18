@@ -280,6 +280,18 @@ impl App {
         }
     }
 
+    pub(super) fn move_tab(&mut self, from: usize, to: usize) {
+        if let Some(id) = self.attached {
+            self.send(ClientMsg::MoveTab { thread: id, from, to });
+        }
+    }
+
+    pub(super) fn swap_tabs(&mut self, a: usize, b: usize) {
+        if let Some(id) = self.attached {
+            self.send(ClientMsg::SwapTabs { thread: id, a, b });
+        }
+    }
+
     pub fn open_composer(&mut self) {
         let dir = self.thread().map(|s| s.cwd.clone()).unwrap_or_else(|| self.cwd.clone());
         self.overlay = Some(Overlay::Composer(Box::new(Composer::new(&self.config, &dir))));
@@ -297,6 +309,7 @@ impl App {
             ("h/j/k/l", "focus pane"),
             ("H/J/K/L", "resize pane (repeats)"),
             ("[ / ]", "prev/next tab"),
+            ("{ / }", "move tab left/right"),
             ("n / p", "next/prev thread"),
             ("f", "find thread"),
             ("r", "rename thread"),
@@ -402,6 +415,8 @@ impl App {
             CK::Char('l') => return self.focus_dir(Direction::Right),
             CK::Char(']') => self.step_tab(1),
             CK::Char('[') => self.step_tab(-1),
+            CK::Char('}') => self.shift_tab(1),
+            CK::Char('{') => self.shift_tab(-1),
             CK::Char(c @ '1'..='9') => self.select_tab(c as usize - '1' as usize),
             CK::Char('n') => self.cycle_thread(1),
             CK::Char('p') => self.cycle_thread(-1),
@@ -450,6 +465,17 @@ impl App {
                 let i = ((s.active_tab as isize + delta).rem_euclid(n)) as usize;
                 self.select_tab(i);
             }
+        }
+    }
+
+    /// Move the active tab by `delta` places; it wraps at the ends
+    pub(super) fn shift_tab(&mut self, delta: isize) {
+        let Some(s) = self.thread() else { return };
+        let n = s.tabs.len() as isize;
+        if n > 1 {
+            let from = s.active_tab;
+            let to = (from as isize + delta).rem_euclid(n) as usize;
+            self.move_tab(from, to);
         }
     }
 

@@ -199,6 +199,32 @@ fn sample_review() -> Review {
 }
 
 #[test]
+fn prefix_braces_move_the_active_tab() {
+    let (mut app, mut rx) = two_tab_app();
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 1 }]);
+    // Both keys wrap at the ends
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('{')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 1 }]);
+    app.threads.get_mut(&1).unwrap().active_tab = 1;
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 1, to: 0 }]);
+    assert!(app.prefix_menu().iter().any(|(k, _)| *k == "{ / }"));
+}
+
+#[test]
+fn moving_a_tab_needs_two_tabs() {
+    let (mut app, mut rx) = two_tab_app();
+    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
 fn review_key_works_on_devvm_threads_only() {
     let (mut app, mut rx) = two_tab_app();
     app.prefix_pending = true;
@@ -393,6 +419,114 @@ fn tab_buttons_close_and_create_tabs() {
     assert_eq!(sent(&mut rx), [ClientMsg::NewTab { thread: 1, command: None }]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 41, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::Split { pane: 11, dir: SplitDir::Horizontal, command: None }]);
+}
+
+fn three_tab_bar() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {
+    let (mut app, rx) = two_tab_app();
+    let t = app.threads.get_mut(&1).unwrap().tabs[1].clone();
+    app.threads.get_mut(&1).unwrap().tabs.push(TabInfo { id: 3, ..t });
+    for i in 0..3 {
+        app.hits.push((Rect::new(i as u16 * 10, 0, 10, 1), Hit::Tab(i)));
+    }
+    (app, rx)
+}
+
+#[test]
+fn dragging_a_tab_moves_it_on_release() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::SelectTab { thread: 1, index: 0 }]);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 15, 0));
+    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 1, swap: false })));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 25, 0));
+    assert_eq!(app.pointer(), "grabbing");
+    // Nothing moves before the release
+    assert!(sent(&mut rx).is_empty());
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 25, 0));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 2 }]);
+    assert!(app.drag.is_none());
+}
+
+#[test]
+fn the_swap_marks_both_tabs() {
+    let (mut app, _rx) = three_tab_bar();
+    app.drag = Some(Drag::Tab { from: 2, to: 0, swap: true });
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    app.term_size = Size::new(80, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let cells: Vec<String> = (0..80).map(|x| t.backend().buffer()[(x, 0)].symbol().to_owned()).collect();
+    let row = cells.concat();
+    let col = |c: &str| cells.iter().position(|s| s == c).unwrap() as u16;
+    // The left tab points right, the right tab points left, whichever tab you drag
+    assert_eq!((row.matches('>').count(), row.matches('<').count()), (1, 1), "{row}");
+    assert!(row.find('>') < row.find('<'), "{row}");
+    let bg = |x: u16| t.backend().buffer()[(x, 0)].bg;
+    assert_eq!(bg(col(">")), bg(col("<")));
+    // The tab between them keeps its normal look
+    assert_ne!(bg(col(">")), bg((col(">") + col("<")) / 2));
+}
+
+#[test]
+fn dragging_a_tab_with_alt_swaps_it() {
+    let (mut app, mut rx) = three_tab_bar();
+    let ev = |kind, column| Event::Mouse(CME { kind, column, row: 0, modifiers: CM::ALT });
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 3, 0));
+    sent(&mut rx);
+    app.on_event(ev(MouseEventKind::Drag(CMB::Left), 25));
+    assert!(matches!(app.drag, Some(Drag::Tab { from: 0, to: 2, swap: true })));
+    app.on_event(ev(MouseEventKind::Up(CMB::Left), 25));
+    assert_eq!(sent(&mut rx), [ClientMsg::SwapTabs { thread: 1, a: 0, b: 2 }]);
+}
+
+#[test]
+fn a_tab_drag_off_the_bar_goes_to_the_nearest_end() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    sent(&mut rx);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 80, 9));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 80, 9));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 1, to: 2 }]);
+}
+
+#[test]
+fn a_click_on_a_tab_does_not_move_it() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 15, 0));
+    // A drag back to the first place also moves nothing
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 25, 0));
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 15, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 15, 0));
+    assert_eq!(
+        sent(&mut rx),
+        [ClientMsg::SelectTab { thread: 1, index: 1 }, ClientMsg::SelectTab { thread: 1, index: 1 }]
+    );
+}
+
+#[test]
+fn a_tab_drag_ends_when_the_tab_is_gone() {
+    let (mut app, mut rx) = three_tab_bar();
+    app.on_event(mouse(MouseEventKind::Down(CMB::Left), 25, 0));
+    sent(&mut rx);
+    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
+    app.on_event(mouse(MouseEventKind::Drag(CMB::Left), 3, 0));
+    app.on_event(mouse(MouseEventKind::Up(CMB::Left), 3, 0));
+    assert!(app.drag.is_none());
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn the_drop_mark_shows_in_the_tab_bar() {
+    let (mut app, _rx) = three_tab_bar();
+    app.drag = Some(Drag::Tab { from: 0, to: 2, swap: false });
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    app.term_size = Size::new(80, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+    let row: String = (0..80).map(|x| t.backend().buffer()[(x, 0)].symbol().to_owned()).collect();
+    assert_eq!(row.matches('|').count(), 1, "{row}");
 }
 
 #[test]

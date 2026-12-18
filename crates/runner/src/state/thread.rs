@@ -319,6 +319,51 @@ impl Runner {
         Ok(())
     }
 
+    pub fn move_tab(&self, profile: Profile, sid: ThreadId, from: usize, to: usize) -> Result<()> {
+        let mut st = self.state();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
+        let n = s.tabs.len();
+        if from >= n || to >= n || from == to {
+            return Ok(());
+        }
+        let tab = s.tabs.remove(from);
+        s.tabs.insert(to, tab);
+        s.active_tab = if s.active_tab == from {
+            to
+        } else if from < s.active_tab && s.active_tab <= to {
+            s.active_tab - 1
+        } else if to <= s.active_tab && s.active_tab < from {
+            s.active_tab + 1
+        } else {
+            s.active_tab
+        };
+        drop(st);
+        self.emit(RunnerEvent::Thread(sid));
+        self.bump();
+        Ok(())
+    }
+
+    pub fn swap_tabs(&self, profile: Profile, sid: ThreadId, a: usize, b: usize) -> Result<()> {
+        let mut st = self.state();
+        self.check_thread(&st, profile, sid)?;
+        let s = st.threads.get_mut(&sid).unwrap();
+        let n = s.tabs.len();
+        if a >= n || b >= n || a == b {
+            return Ok(());
+        }
+        s.tabs.swap(a, b);
+        if s.active_tab == a {
+            s.active_tab = b;
+        } else if s.active_tab == b {
+            s.active_tab = a;
+        }
+        drop(st);
+        self.emit(RunnerEvent::Thread(sid));
+        self.bump();
+        Ok(())
+    }
+
     pub fn focus_pane(&self, profile: Profile, pane: PaneId) -> Result<()> {
         let mut st = self.state();
         let (sid, tab_idx) = st.find_pane(pane).context("no such pane")?;

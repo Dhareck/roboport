@@ -16,7 +16,7 @@ pub use input::*;
 pub use screen::*;
 
 /// Bump on every incompatible change
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 pub type ThreadId = u64;
 pub type TabId = u64;
@@ -375,6 +375,18 @@ pub enum ClientMsg {
     SelectTab {
         thread: ThreadId,
         index: usize,
+    },
+    /// Move a tab to a new index; the tabs between shift. The active tab stays the same tab
+    MoveTab {
+        thread: ThreadId,
+        from: usize,
+        to: usize,
+    },
+    /// Swap two tabs; the other tabs stay. The active tab stays the same tab
+    SwapTabs {
+        thread: ThreadId,
+        a: usize,
+        b: usize,
     },
     Split {
         pane: PaneId,
