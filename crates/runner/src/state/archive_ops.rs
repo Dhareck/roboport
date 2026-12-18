@@ -152,6 +152,50 @@ impl Runner {
         Ok(self.saved.archive_list(&self.config, false))
     }
 
+    /// The user asks to archive a thread now. Rules that protect work still apply: no helpers,
+    /// and a DevVM thread needs a repo and a clean, fetched branch
+    pub async fn archive_by_user(self: &Arc<Self>, profile: Profile, sid: ThreadId) -> Result<u64> {
+        if profile != Profile::Owner {
+            bail!("only the owner can archive threads");
+        }
+        let f = {
+            let mut st = self.state();
+            let s = st.threads.get(&sid).context("no such thread")?;
+            if s.archiving {
+                bail!("the thread is being archived already");
+            }
+            let f = self.facts(&st, s, false);
+            if f.is_helper {
+                bail!("a helper thread cannot be archived; kill it, or archive its parent when the helpers are gone");
+            }
+            if f.helpers > 0 {
+                bail!("the thread has helper threads; kill them first");
+            }
+            if f.devvm && !f.has_repo {
+                bail!("no repo, the files in the VM would be lost");
+            }
+            st.threads.get_mut(&sid).unwrap().archiving = true;
+            f
+        };
+        let res = async {
+            if f.devvm {
+                let res = self.check_branch(Profile::Owner, sid).await;
+                let (u, d) = (res.as_ref().ok().map(|b| b.unfetched), res.as_ref().ok().map(|b| b.dirty));
+                // The warning in the sidebar comes from these numbers
+                self.store_unfetched(sid, u, d);
+                archive::judge(res.ok()).map_err(anyhow::Error::msg)?;
+            }
+            let r = Arc::clone(self);
+            tokio::task::spawn_blocking(move || r.archive_now(sid)).await?
+        }
+        .await;
+        // When the archive works the thread is gone, so this does nothing
+        if let Some(s) = self.state().threads.get_mut(&sid) {
+            s.archiving = false;
+        }
+        res
+    }
+
     /// Keeps a record of the thread, then stops it. This does not check any rule: the caller must
     /// have checked that the thread is done and that nothing is lost. A failed write stops nothing
     pub(crate) fn archive_now(&self, sid: ThreadId) -> Result<u64> {

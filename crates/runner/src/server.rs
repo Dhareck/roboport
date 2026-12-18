@@ -82,6 +82,20 @@ where
                         });
                         continue;
                     }
+                    if let ClientMsg::ArchiveThread(id) = msg && conn.hello {
+                        let (r, p, tx) = (Arc::clone(&conn.runner), conn.profile, late_tx.clone());
+                        tokio::spawn(async move {
+                            let msg = match r.archive_by_user(p, id).await {
+                                Ok(_) => match r.archive_list(p) {
+                                    Ok(list) => ServerMsg::Archive(list),
+                                    Err(e) => ServerMsg::Error(format!("{e:#}")),
+                                },
+                                Err(e) => ServerMsg::Error(format!("{e:#}")),
+                            };
+                            let _ = tx.send(msg);
+                        });
+                        continue;
+                    }
                     if let Err(e) = conn.handle(msg) {
                         conn.out.push(ServerMsg::Error(e.to_string()));
                     }
@@ -234,7 +248,7 @@ impl Conn {
                 r.shutdown();
             }
             ClientMsg::Capture(id) => self.out.push(ServerMsg::Captured(r.capture(p, id)?)),
-            ClientMsg::Fetch(_) | ClientMsg::Review(_) => bail!("send Hello first"),
+            ClientMsg::Fetch(_) | ClientMsg::Review(_) | ClientMsg::ArchiveThread(_) => bail!("send Hello first"),
             ClientMsg::MarkDone { thread, done, hint, recap } => {
                 r.mark_done(p, thread, done, hint, recap.as_deref())?
             }

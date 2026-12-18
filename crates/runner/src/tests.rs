@@ -1118,6 +1118,47 @@ async fn only_the_owner_uses_the_archive_over_the_protocol() {
     r.shutdown();
 }
 
+#[tokio::test]
+async fn a_user_archive_needs_no_done_mark() {
+    let dir = TmpDir::new("user-archive");
+    let r = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = archive_req(&r, "api", CommandSpec::Harness { name: "h".into(), prompt: None });
+    assert!(screen_has(&r, sid, "ARGS:").await);
+    // No mark done and no wait: the user asked for it
+    r.archive_by_user(Profile::Owner, sid).await.unwrap();
+    assert!(r.list(Profile::Owner).is_empty(), "the thread stopped");
+    assert_eq!(r.archive_list(Profile::Owner).unwrap().len(), 1);
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn a_user_archive_keeps_helpers_safe() {
+    let dir = TmpDir::new("user-archive-helper");
+    let r = Runner::with_store(id_harness(), dir.0.clone());
+    let parent = plain_thread(&r);
+    let mut req = thread_req("helper", argv("sleep 5"));
+    req.parent = Some(parent);
+    let helper = r.create_thread(Profile::Owner, req).unwrap();
+    let e = r.archive_by_user(Profile::Owner, parent).await.unwrap_err().to_string();
+    assert!(e.contains("helper threads"), "{e}");
+    let e = r.archive_by_user(Profile::Owner, helper).await.unwrap_err().to_string();
+    assert!(e.contains("helper thread cannot be archived"), "{e}");
+    assert_eq!(r.list(Profile::Owner).len(), 2, "both threads still run");
+    assert!(r.archive_list(Profile::Owner).unwrap().is_empty());
+    r.shutdown();
+}
+
+#[tokio::test]
+async fn only_the_owner_archives() {
+    let dir = TmpDir::new("user-archive-owner");
+    let r = Runner::with_store(id_harness(), dir.0.clone());
+    let sid = plain_thread(&r);
+    let e = r.archive_by_user(Profile::Remote, sid).await.unwrap_err().to_string();
+    assert!(e.contains("only the owner"), "{e}");
+    assert_eq!(r.list(Profile::Owner).len(), 1);
+    r.shutdown();
+}
+
 // ---- archive timer ----
 
 fn timer_config() -> Config {
