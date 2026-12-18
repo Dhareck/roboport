@@ -42,7 +42,7 @@ impl Runner {
             AgentRequest::ListChildren => AgentReply::Ok(AgentOk::Children(
                 st.threads
                     .values()
-                    .filter(|c| c.parent == Some(sid))
+                    .filter(|c| c.helper && c.parent == Some(sid))
                     .map(|c| {
                         let i = self.info(&st, c);
                         ChildInfo { id: i.id, name: i.name, status: i.status }
@@ -50,7 +50,7 @@ impl Runner {
                     .collect(),
             )),
             AgentRequest::KillChild(id) => {
-                if st.threads.get(&id).is_none_or(|c| c.parent != Some(sid)) {
+                if st.threads.get(&id).is_none_or(|c| !c.helper || c.parent != Some(sid)) {
                     return Some(AgentReply::Denied("not a thread that you started".into()));
                 }
                 drop(st);
@@ -86,7 +86,7 @@ impl Runner {
         if s.depth + 1 > agent::MAX_DEPTH {
             return deny("helpers of this thread cannot start more threads (depth limit)");
         }
-        if st.threads.values().filter(|c| c.parent == Some(sid)).count() >= agent::MAX_CHILDREN {
+        if st.threads.values().filter(|c| c.helper && c.parent == Some(sid)).count() >= agent::MAX_CHILDREN {
             return deny("this thread has started the maximum number of threads");
         }
         let plan = match agent::plan_child(&self.config, &parent_access, c) {
@@ -133,6 +133,7 @@ impl Runner {
             command: CommandSpec::Argv(vec!["sh".into(), "-c".into(), cmd.into()]),
             isolation: Isolation::Naked,
             size: Size::new(40, 10),
+            parent: None,
         };
         let access = Access::from_config(&self.config.devvm);
         self.create_inner(req, Profile::Owner, Some(ChildCtx { access, parent, depth }))
@@ -152,6 +153,7 @@ impl Runner {
             command: plan.command,
             isolation: Isolation::DevVm,
             size: Size::new(80, 24),
+            parent: None,
         };
         match self.create_inner(req, Profile::Owner, Some(ChildCtx { access: plan.access, parent, depth })) {
             Ok(id) => {

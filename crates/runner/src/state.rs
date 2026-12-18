@@ -159,9 +159,11 @@ struct Thread {
     vm: Option<Arc<VmHandle>>,
     /// What the VM can reach and use; DevVM threads only
     access: Option<Access>,
-    /// The thread that started this one with the agent API
+    /// The thread that started this one, with the agent API or with `roboport new` in one of its panes
     parent: Option<ThreadId>,
-    /// 0 for threads of the user, parent depth + 1 for agent threads
+    /// Started with the agent API: the parent can list and kill it, and it is not saved
+    helper: bool,
+    /// 0 for top-level threads, parent depth + 1 for the others
     depth: u8,
     /// Rate limit of agent requests
     bucket: Bucket,
