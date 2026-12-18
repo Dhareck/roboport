@@ -199,6 +199,32 @@ fn sample_review() -> Review {
 }
 
 #[test]
+fn prefix_braces_move_the_active_tab() {
+    let (mut app, mut rx) = two_tab_app();
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 1 }]);
+    // Both keys wrap at the ends
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('{')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 0, to: 1 }]);
+    app.threads.get_mut(&1).unwrap().active_tab = 1;
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 1, to: 0 }]);
+    assert!(app.prefix_menu().iter().any(|(k, _)| *k == "{ / }"));
+}
+
+#[test]
+fn moving_a_tab_needs_two_tabs() {
+    let (mut app, mut rx) = two_tab_app();
+    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('}')));
+    assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
 fn review_key_works_on_devvm_threads_only() {
     let (mut app, mut rx) = two_tab_app();
     app.prefix_pending = true;

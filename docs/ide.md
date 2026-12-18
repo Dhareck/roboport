@@ -107,6 +107,7 @@ flowchart LR
 | `h` `j` `k` `l` | move to the pane on the left, below, above, right |
 | `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `Esc` ends it |
 | `[` and `]` | go to the previous or next tab |
+| `{` and `}` | move the active tab to the left or right; at the end of the tab bar, the tab goes to the other end |
 | `1` to `9` | go to tab 1 to 9 |
 | `n` and `p` | go to the next or previous thread |
 | `f` or `w` | find a thread by name (fuzzy search) |
