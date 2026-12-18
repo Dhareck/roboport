@@ -15,7 +15,7 @@ use roboport_proto::*;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::keys::{KeySpec, to_proto};
-use crate::overlay::{self, Composer, Field, Menu, Overlay, Picker};
+use crate::overlay::{self, Composer, Field, Menu, MenuAction, MenuItem, MenuTarget, Overlay, Picker};
 use crate::screen::PaneScreen;
 use crate::textbuf::TextBuf;
 

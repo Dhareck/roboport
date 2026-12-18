@@ -34,7 +34,7 @@ impl App {
             }
             Overlay::Menu(mut menu) => {
                 let n = menu.items.len();
-                let pick = match k.code {
+                let pick: Option<MenuAction> = match k.code {
                     CK::Down | CK::Char('j') => {
                         menu.selected = (menu.selected + 1).min(n - 1);
                         None
@@ -43,31 +43,16 @@ impl App {
                         menu.selected = menu.selected.saturating_sub(1);
                         None
                     }
-                    CK::Enter => Some(menu.items[menu.selected].1),
-                    CK::Char(c) if menu.items.iter().any(|(_, key)| *key == c) => Some(c),
+                    CK::Enter => Some(menu.items[menu.selected].action),
+                    CK::Char(c) => menu.item_for(c).map(|i| i.action),
                     _ => None,
                 };
-                let Some(pick) = pick else {
+                let Some(action) = pick else {
                     self.overlay = Some(Overlay::Menu(menu));
                     return Effect::None;
                 };
-                let id = menu.id;
-                match pick {
-                    'o' => {
-                        self.attach(id);
-                        self.focus = Focus::Panes;
-                    }
-                    'r' => {
-                        let name = self.threads.get(&id).map(|s| s.name.clone()).unwrap_or_default();
-                        self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
-                    }
-                    'x' => self.overlay = Some(Overlay::ConfirmKill(id)),
-                    _ => {
-                        if !self.folded.remove(&id) {
-                            self.folded.insert(id);
-                        }
-                    }
-                }
+                let target = menu.target;
+                self.menu_action(target, action);
             }
             Overlay::ConfirmKill(id) => match k.code {
                 CK::Char('y') | CK::Char('Y') => self.send(ClientMsg::KillThread { id, with_helpers: false }),
@@ -161,6 +146,31 @@ impl App {
             }
         }
         Effect::None
+    }
+
+    /// Do what a menu entry says, on what the menu acts on
+    fn menu_action(&mut self, target: MenuTarget, action: MenuAction) {
+        match (target, action) {
+            (MenuTarget::Thread(id), MenuAction::Open) => {
+                self.attach(id);
+                self.focus = Focus::Panes;
+            }
+            (MenuTarget::Thread(id), MenuAction::Rename) => {
+                let name = self.threads.get(&id).map(|s| s.name.clone()).unwrap_or_default();
+                self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
+            }
+            (MenuTarget::Thread(id), MenuAction::ToggleDone) => self.toggle_done(id),
+            (MenuTarget::Thread(id), MenuAction::Archive) => {
+                self.send(ClientMsg::ArchiveThread(id));
+                self.say("archiving...");
+            }
+            (MenuTarget::Thread(id), MenuAction::Delete) => self.overlay = Some(Overlay::ConfirmKill(id)),
+            (MenuTarget::Thread(id), MenuAction::ToggleFold) => {
+                if !self.folded.remove(&id) {
+                    self.folded.insert(id);
+                }
+            }
+        }
     }
 
     pub(super) fn submit_composer(&mut self, c: &Composer) {

@@ -204,7 +204,7 @@ fn button_row(f: &mut Frame, app: &mut App, area: Rect, buttons: &[(&str, char)]
 
 fn draw_menu(f: &mut Frame, app: &mut App, full: Rect) {
     let Some(Overlay::Menu(menu)) = &app.overlay else { return };
-    let w = (menu.items.iter().map(|(l, _)| l.width()).max().unwrap_or(0) + 8).min(full.width as usize) as u16;
+    let w = (menu.items.iter().map(|i| i.label.width()).max().unwrap_or(0) + 8).min(full.width as usize) as u16;
     let h = (menu.items.len() as u16 + 2).min(full.height);
     let x = menu.at.0.min(full.width.saturating_sub(w));
     let y = menu.at.1.min(full.height.saturating_sub(h));
@@ -213,17 +213,17 @@ fn draw_menu(f: &mut Frame, app: &mut App, full: Rect) {
         .items
         .iter()
         .enumerate()
-        .map(|(i, (label, key))| {
+        .map(|(i, item)| {
             let style = if i == menu.selected {
                 Style::new().bg(th().selection_bg).fg(th().selection_fg)
             } else {
                 Style::new()
             };
             let line = Line::from(vec![
-                Span::styled(format!(" {key} "), style.fg(th().key).add_modifier(Modifier::BOLD)),
-                Span::styled(format!("{label:<w$}", w = (w as usize).saturating_sub(5)), style),
+                Span::styled(format!(" {} ", item.key), style.fg(th().key).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{:<w$}", item.label, w = (w as usize).saturating_sub(5)), style),
             ]);
-            (Rect::new(r.x + 1, r.y + 1 + i as u16, w.saturating_sub(2), 1), *key, line)
+            (Rect::new(r.x + 1, r.y + 1 + i as u16, w.saturating_sub(2), 1), item.key, line)
         })
         .collect();
     f.render_widget(Clear, r);

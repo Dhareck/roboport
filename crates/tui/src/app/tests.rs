@@ -558,12 +558,44 @@ fn right_click_opens_the_thread_menu() {
     assert_eq!(app.items(), [Item::Project("~".into()), Item::Thread(1)]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
     let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
-    assert_eq!(menu.id, 1);
+    assert_eq!(menu.target, MenuTarget::Thread(1));
+    // Delete is the 5th entry
+    app.on_event(key(CK::Char('j')));
+    app.on_event(key(CK::Char('j')));
     app.on_event(key(CK::Char('j')));
     app.on_event(key(CK::Char('j')));
     app.on_event(key(CK::Enter));
     assert!(matches!(app.overlay, Some(Overlay::ConfirmKill(1))));
     assert!(sent(&mut rx).is_empty());
+}
+
+#[test]
+fn the_thread_menu_keys_work_in_any_case() {
+    let (mut app, mut rx) = two_tab_app();
+    app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
+    app.on_event(key(CK::Char('A')));
+    assert!(sent(&mut rx).contains(&ClientMsg::ArchiveThread(1)));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn the_thread_menu_marks_done() {
+    let (mut app, mut rx) = two_tab_app();
+    app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
+    app.on_event(key(CK::Char('d')));
+    assert!(sent(&mut rx).iter().any(|m| matches!(m, ClientMsg::MarkDone { thread: 1, done: true, .. })));
+}
+
+#[test]
+fn the_thread_menu_lists_its_keys() {
+    let (mut app, _rx) = two_tab_app();
+    app.hits.push((Rect::new(0, 2, 20, 1), Hit::Sidebar(1)));
+    app.on_event(mouse(MouseEventKind::Down(CMB::Right), 3, 2));
+    let Some(Overlay::Menu(menu)) = &app.overlay else { panic!("no menu") };
+    let keys: Vec<char> = menu.items.iter().map(|i| i.key).collect();
+    assert_eq!(keys, ['o', 'r', 'd', 'a', 'x']);
 }
 
 fn project_app() -> (App, tokio::sync::mpsc::UnboundedReceiver<ClientMsg>) {

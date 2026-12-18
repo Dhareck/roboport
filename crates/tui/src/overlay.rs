@@ -206,7 +206,7 @@ pub enum Overlay {
     /// Threads that the last runner saved before it stopped
     Saved(Vec<SavedInfo>),
     Help,
-    /// Actions for one thread, opened with a right click at the given cell
+    /// Actions for one UI element, opened with a right click at the given cell
     Menu(Menu),
     /// Diff of a DevVM branch, with the choice to fetch
     Review(Box<ReviewView>),
@@ -270,12 +270,40 @@ impl ReviewView {
     }
 }
 
+/// What a menu acts on
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTarget {
+    Thread(ThreadId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    Open,
+    Rename,
+    ToggleDone,
+    Archive,
+    Delete,
+    ToggleFold,
+}
+
+pub struct MenuItem {
+    pub label: &'static str,
+    pub key: char,
+    pub action: MenuAction,
+}
+
 pub struct Menu {
-    pub id: ThreadId,
+    pub target: MenuTarget,
     pub at: (u16, u16),
     pub selected: usize,
-    /// Label and shortcut key of each entry
-    pub items: Vec<(&'static str, char)>,
+    pub items: Vec<MenuItem>,
+}
+
+impl Menu {
+    /// The entry for a key; case is ignored
+    pub fn item_for(&self, c: char) -> Option<&MenuItem> {
+        self.items.iter().find(|i| i.key.eq_ignore_ascii_case(&c))
+    }
 }
 
 #[cfg(test)]
