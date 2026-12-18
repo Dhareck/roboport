@@ -241,8 +241,11 @@ pub struct Harness {
     pub prompt_arg: bool,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Add Claude Code hooks that report questions, plans and permission prompts
+    /// Status hooks that roboport adds when it starts the program
     #[serde(default)]
+    pub hooks: Option<Hooks>,
+    /// Old name of `hooks = "claude"`
+    #[serde(default, skip_serializing_if = "is_false")]
     pub claude_hooks: bool,
     /// Extra arguments that continue the last conversation in the folder; empty starts fresh
     #[serde(default)]
@@ -254,6 +257,25 @@ pub struct Harness {
 
 fn yes() -> bool {
     true
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Hooks {
+    /// Claude Code hooks: questions, plans, permission prompts and the conversation id
+    Claude,
+    /// A pi extension that reports the session id; pi reports its state with OSC 7501
+    Pi,
+}
+
+impl Harness {
+    pub fn hooks(&self) -> Option<Hooks> {
+        self.hooks.or(self.claude_hooks.then_some(Hooks::Claude))
+    }
 }
 
 impl Default for Ui {
@@ -288,9 +310,23 @@ impl Default for Config {
                 command: vec!["claude".into()],
                 prompt_arg: true,
                 env: BTreeMap::new(),
-                claude_hooks: true,
+                hooks: Some(Hooks::Claude),
+                claude_hooks: false,
                 continue_args: vec!["--continue".into()],
                 resume_args: vec!["--resume".into(), "{id}".into()],
+            },
+        );
+        harness.insert(
+            "pi".into(),
+            Harness {
+                command: vec!["pi".into()],
+                prompt_arg: true,
+                // pi reports its state with OSC 7501 also when it cannot see the reply to its query
+                env: BTreeMap::from([("PI_PROGRAM_STATUS".into(), "1".into())]),
+                hooks: Some(Hooks::Pi),
+                claude_hooks: false,
+                continue_args: vec!["--continue".into()],
+                resume_args: vec!["--session".into(), "{id}".into()],
             },
         );
         Self {
@@ -389,6 +425,30 @@ mod tests {
         assert!(c.harness["qwen"].continue_args.is_empty());
         assert!(c.harness["qwen"].resume_args.is_empty());
         assert_eq!(Config::default().harness["claude"].resume_args, ["--resume", "{id}"]);
+    }
+
+    #[test]
+    fn pi_is_built_in() {
+        let c = Config::parse("").unwrap();
+        let pi = &c.harness["pi"];
+        assert_eq!(pi.hooks(), Some(Hooks::Pi));
+        assert_eq!(pi.env["PI_PROGRAM_STATUS"], "1");
+        assert_eq!(pi.resume_args, ["--session", "{id}"]);
+        assert_eq!(c.harness["claude"].hooks(), Some(Hooks::Claude));
+    }
+
+    #[test]
+    fn hooks_key_and_old_claude_hooks_name() {
+        let c = Config::parse("[harness.a]\ncommand = [\"a\"]\nclaude_hooks = true\n").unwrap();
+        assert_eq!(c.harness["a"].hooks(), Some(Hooks::Claude));
+        let c = Config::parse("[harness.a]\ncommand = [\"a\"]\nhooks = \"pi\"\n").unwrap();
+        assert_eq!(c.harness["a"].hooks(), Some(Hooks::Pi));
+        let c = Config::parse("[harness.a]\ncommand = [\"a\"]\n").unwrap();
+        assert_eq!(c.harness["a"].hooks(), None);
+        assert!(Config::parse("[harness.a]\ncommand = [\"a\"]\nhooks = \"x\"\n").is_err());
+        // A user `[harness.claude]` without hooks has none
+        let c = Config::parse("[harness.claude]\ncommand = [\"claude\"]\n").unwrap();
+        assert_eq!(c.harness["claude"].hooks(), None);
     }
 
     #[test]

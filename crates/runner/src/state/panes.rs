@@ -1,6 +1,7 @@
 //! Panes: starting programs, reading their output, input, scroll, search
 
 use super::*;
+use roboport_core::config::Hooks;
 
 impl Runner {
     // ---- spawning ----
@@ -24,9 +25,11 @@ impl Runner {
     pub(super) fn resolve_harness(&self, name: &str, prompt: Option<&str>, resume: Resume) -> Result<Resolved> {
         let h = self.config.harness.get(name).with_context(|| format!("unknown harness '{name}'"))?;
         let mut argv = h.command.clone();
-        if h.claude_hooks {
-            argv = crate::claude_hooks::wrap(argv);
-        }
+        argv = match h.hooks() {
+            Some(Hooks::Claude) => crate::claude_hooks::wrap(argv),
+            Some(Hooks::Pi) => crate::pi_hooks::wrap(argv),
+            None => argv,
+        };
         match resume {
             Resume::No => {}
             Resume::Last => argv.extend(h.continue_args.iter().cloned()),
