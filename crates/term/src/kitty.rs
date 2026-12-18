@@ -432,7 +432,15 @@ impl Images {
         }
         // A placement that does not move the cursor floats over the text: it must not change cells
         let at = ctl.no_move.then(|| (cursor.0.min(size.rows.max(1) - 1), cursor.1.min(size.cols.max(1) - 1)));
-        let info = ImagePlacement { id: next_placement_id(), image, cols, rows, at, z: ctl.z };
+        let info = ImagePlacement {
+            id: next_placement_id(),
+            image,
+            cols,
+            rows,
+            at,
+            z: ctl.z,
+            given: u8::from(ctl.cols > 0) | u8::from(ctl.rows > 0) << 1,
+        };
         self.placed.push(Placed { info, program_id, place: ctl.place });
         if self.placed.len() > MAX_PLACEMENTS {
             self.placed.remove(0);
@@ -758,7 +766,7 @@ mod tests {
 
     #[test]
     fn text_scrolls_for_a_tall_image() {
-        let p = ImagePlacement { id: 0x0001_0203, image: 1, cols: 2, rows: 4, at: None, z: 0 };
+        let p = ImagePlacement { id: 0x0001_0203, image: 1, cols: 2, rows: 4, at: None, z: 0, given: 0 };
         let text = String::from_utf8(placeholder_text(&p, Size::new(10, 5), (3, 0))).unwrap();
         // 2 rows of scroll first
         assert!(text.contains("\x1b[5;1H\n\n"), "{text:?}");

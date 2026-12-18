@@ -39,6 +39,7 @@ pub struct Spot {
     pub cols: u16,
     pub rows: u16,
     pub z: i32,
+    pub given: u8,
 }
 
 #[derive(Default)]
@@ -134,6 +135,7 @@ impl Images {
                         cols: p.cols,
                         rows: p.rows,
                         z: p.z,
+                        given: p.given,
                     });
                 }
             }
@@ -188,6 +190,7 @@ impl Images {
             cols: p.cols,
             rows: p.rows,
             z: Z_INDEX,
+            given: p.given,
         })
     }
 
@@ -219,8 +222,17 @@ impl Images {
             let (sx, sw) = px(s.col, s.w, s.cols, w);
             let (sy, sh) = px(s.row, s.h, s.rows, h);
             place.push_str(&format!("\x1b[{};{}H", s.y + 1, s.x + 1));
+            // A whole image with a size that the program left out: the terminal finds that size
+            let whole = s.col == 0 && s.row == 0 && s.w == s.cols && s.h == s.rows;
+            let mut size = String::new();
+            if !whole || s.given & 1 != 0 {
+                size.push_str(&format!(",c={}", s.w));
+            }
+            if !whole || s.given & 2 != 0 {
+                size.push_str(&format!(",r={}", s.h));
+            }
             place.push_str(&apc(
-                &format!("a=p,i={},p={p},x={sx},y={sy},w={sw},h={sh},c={},r={},C=1,z={},q=2", s.image, s.w, s.h, s.z),
+                &format!("a=p,i={},p={p},x={sx},y={sy},w={sw},h={sh}{size},C=1,z={},q=2", s.image, s.z),
                 "",
             ));
         }
@@ -268,7 +280,7 @@ mod tests {
     fn setup() -> Images {
         let mut im = Images::default();
         im.on_data(ImageData { id: 9, format: ImageFormat::Png, width: 40, height: 60, data: vec![1; 10] });
-        im.on_placements(1, vec![ImagePlacement { id: 5, image: 9, cols: 4, rows: 3, at: None, z: 0 }]);
+        im.on_placements(1, vec![ImagePlacement { id: 5, image: 9, cols: 4, rows: 3, at: None, z: 0, given: 3 }]);
         im.out.clear();
         im
     }
@@ -294,7 +306,7 @@ mod tests {
     #[test]
     fn a_floating_placement_needs_no_cells() {
         let mut im = setup();
-        let float = ImagePlacement { id: 6, image: 9, cols: 4, rows: 3, at: Some((1, 2)), z: 7 };
+        let float = ImagePlacement { id: 6, image: 9, cols: 4, rows: 3, at: Some((1, 2)), z: 7, given: 3 };
         im.on_placements(1, vec![float]);
         let panes = [(1, Rect::new(10, 5, 5, 20))];
         let spots = im.spots(&screen(vec![vec![Cell::default()]]), &panes);
@@ -305,6 +317,19 @@ mod tests {
         let out = String::from_utf8(im.sync(spots)).unwrap();
         // 3 of 4 columns of 40 pixels
         assert!(out.contains("x=0,y=0,w=30,h=60,c=3,r=3,C=1,z=7"), "{out:?}");
+    }
+
+    #[test]
+    fn a_whole_image_gets_only_the_sizes_that_the_program_gave() {
+        let panes = [(1, Rect::new(0, 0, 20, 10))];
+        for (given, want) in [(1, ",c=4,C=1"), (2, ",r=3,C=1"), (0, ",C=1"), (3, ",c=4,r=3,C=1")] {
+            let mut im = setup();
+            let float = ImagePlacement { id: 6, image: 9, cols: 4, rows: 3, at: Some((0, 0)), z: 0, given };
+            im.on_placements(1, vec![float]);
+            let spots = im.spots(&screen(vec![vec![]]), &panes);
+            let out = String::from_utf8(im.sync(spots)).unwrap();
+            assert!(out.contains(&format!("h=60{want}")), "{given}: {out:?}");
+        }
     }
 
     #[test]

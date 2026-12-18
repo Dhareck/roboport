@@ -43,6 +43,9 @@ pub struct ImagePlacement {
     pub at: Option<(u16, u16)>,
     /// z-index that the program asked for; used only with `at`
     pub z: i32,
+    /// Which sizes the program gave: bit 1 columns, bit 2 rows. The client sends only these
+    /// for a whole image, so the real terminal keeps the exact aspect
+    pub given: u8,
 }
 
 /// The marks that tell a placeholder cell its place in the image. Each number has 2 marks

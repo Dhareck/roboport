@@ -422,6 +422,7 @@ A program can show images with the kitty graphics protocol, for example `kitten 
     - It ends when the program deletes it, or when the program enters or leaves the alternate screen
 - The keys for crops (`x`, `y`, `w`, `h`) are ignored; `z` works only with `C=1`
 - The size of a cell in pixels is read when the IDE starts; if you change the font size, start the IDE again
+- If a program gives only the width (`c`) or only the height (`r`), roboport tells your terminal only that size, so the image keeps its exact aspect
 - A pane keeps up to 64 MiB of image data; the oldest images go first
 - Text copy and `roboport capture` show an image as blank cells
 
