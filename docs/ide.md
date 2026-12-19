@@ -361,7 +361,7 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 Notes:
 - The tab bar row is always there when `mouse` is on, so the buttons are always in reach.
 - With only 1 tab, the tab bar shows the tab like a window title: its status icon and title, with no number and no highlight.
-- The buttons show as blocks of color; the button under the pointer gets the accent color.
+- The pane buttons show as blocks of color; the button under the pointer gets the accent color. The `+` is plain text in the accent color.
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
 - When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; if you hold `alt`, the 2 tabs swap places and the other tabs stay (both tabs get the same bright color, and `>` and `<` marks point from one tab to the other); a drag past the end of the tab bar moves the tab to the first or last place
 - Closing the last tab or the last pane asks first, because that kills the thread.

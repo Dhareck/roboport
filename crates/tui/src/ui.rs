@@ -537,7 +537,7 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         }
         hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
         if app.hover == Some(Hit::NewTab) {
-            spans.push(Span::styled(" + ", lit(Hit::NewTab)));
+            spans.push(Span::styled(" + ", Style::new().fg(th().accent).add_modifier(Modifier::BOLD)));
         } else {
             spans.push(Span::raw("   "));
         }
