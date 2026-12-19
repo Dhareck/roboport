@@ -14,11 +14,13 @@ use roboport_proto::agent::ApprovalInfo;
 use roboport_proto::*;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::keys::{KeySpec, to_proto};
-use crate::overlay::{self, Composer, Field, Menu, MenuAction, MenuItem, MenuTarget, Overlay, Picker};
+use crate::commands::Command;
+use crate::keys::{KeyContext, KeySpec, Keymap, to_proto};
+use crate::overlay::{self, Composer, Field, Menu, MenuItem, MenuTarget, Overlay, Picker};
 use crate::screen::PaneScreen;
 use crate::textbuf::TextBuf;
 
+mod commands;
 mod keys;
 mod mouse;
 mod overlays;
@@ -56,7 +58,7 @@ pub enum Hit {
     },
     /// A button of a popup; it acts like the key (Esc is `\x1b`)
     Key(char),
-    /// A row of the thread finder
+    /// A row of the thread finder or the command palette
     PickerRow(usize),
     /// A field of the composer
     ComposerField(Field),
@@ -65,21 +67,13 @@ pub enum Hit {
     /// The `+` at the right end of a project row; it opens the composer for the project
     ProjectPlus(usize),
     /// A button for the active pane, at the right of the tab bar
-    PaneButton(PaneAction),
+    PaneButton(Command),
     /// The free space at the right of the tab bar; the pane buttons show while the pointer is here
     ButtonZone,
     /// The line between the sidebar and the panes
     SidebarEdge,
     /// The strip that shows while the sidebar is hidden
     SidebarHandle,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PaneAction {
-    SplitRight,
-    SplitDown,
-    Zoom,
-    Close,
 }
 
 /// A mouse drag that started on a part of the IDE
@@ -120,6 +114,7 @@ pub struct App {
     pub mode: Mode,
     pub config: Config,
     pub prefix: KeySpec,
+    pub keymap: Keymap,
     pub cwd: PathBuf,
     pub tx: UnboundedSender<ClientMsg>,
     /// The threads that the IDE shows: all, or the threads of `scope`
@@ -194,6 +189,7 @@ pub fn now() -> u64 {
 impl App {
     pub fn new(mode: Mode, config: Config, cwd: PathBuf, tx: UnboundedSender<ClientMsg>) -> anyhow::Result<Self> {
         let prefix = KeySpec::parse(&config.ui.prefix)?;
+        let keymap = Keymap::new(&config.keys)?;
         let (clicks, clicked) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             clicks,
@@ -205,6 +201,7 @@ impl App {
             last_edge_click: None,
             config,
             prefix,
+            keymap,
             cwd,
             tx,
             threads: BTreeMap::new(),

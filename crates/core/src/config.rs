@@ -15,6 +15,8 @@ pub struct Config {
     pub devvm: DevVm,
     /// DevVM settings per project, from `[project.NAME]`; only this file can set them
     pub project: BTreeMap<String, ProjectSettings>,
+    /// Key bindings of the IDE: "prefix v" = "pane.split_right", or "none" to remove a default
+    pub keys: BTreeMap<String, String>,
 }
 
 /// DevVM settings of one project. A setting that is not set keeps the `[devvm]` value
@@ -342,6 +344,7 @@ impl Default for Config {
             harness,
             devvm: DevVm::default(),
             project: BTreeMap::new(),
+            keys: BTreeMap::new(),
         }
     }
 }

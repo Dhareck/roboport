@@ -12,7 +12,17 @@ impl App {
             return Effect::None;
         }
         match ov {
-            Overlay::Help => {}
+            // Movement keys scroll the help; other keys close it
+            Overlay::Help(scroll) => {
+                let scroll = match k.code {
+                    CK::Down | CK::Char('j') => scroll.saturating_add(1),
+                    CK::Up | CK::Char('k') => scroll.saturating_sub(1),
+                    CK::PageDown | CK::Char(' ') => scroll.saturating_add(10),
+                    CK::PageUp => scroll.saturating_sub(10),
+                    _ => return Effect::None,
+                };
+                self.overlay = Some(Overlay::Help(scroll));
+            }
             Overlay::Review(mut v) => {
                 let page = 15;
                 match k.code {
@@ -34,7 +44,7 @@ impl App {
             }
             Overlay::Menu(mut menu) => {
                 let n = menu.items.len();
-                let pick: Option<MenuAction> = match k.code {
+                let pick: Option<Command> = match k.code {
                     CK::Down | CK::Char('j') => {
                         menu.selected = (menu.selected + 1).min(n - 1);
                         None
@@ -66,6 +76,27 @@ impl App {
                 CK::Char('d') | CK::Char('D') => self.send(ClientMsg::DismissSaved),
                 _ => self.overlay = Some(Overlay::Saved(list)),
             },
+            Overlay::Palette(mut p) => {
+                let n = self.palette_items(&p.query.text).len();
+                match k.code {
+                    CK::Enter => {
+                        return match self.palette_items(&p.query.text).get(p.selected) {
+                            Some(&cmd) => self.run(cmd),
+                            None => Effect::None,
+                        };
+                    }
+                    CK::Down | CK::Tab => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
+                    CK::Char('n') | CK::Char('j') if ctrl => p.selected = (p.selected + 1).min(n.saturating_sub(1)),
+                    CK::Up | CK::BackTab => p.selected = p.selected.saturating_sub(1),
+                    CK::Char('p') | CK::Char('k') if ctrl => p.selected = p.selected.saturating_sub(1),
+                    _ => {
+                        if p.query.key(&k) {
+                            p.selected = 0;
+                        }
+                    }
+                }
+                self.overlay = Some(Overlay::Palette(p));
+            }
             Overlay::Rename(id, mut buf) => {
                 if k.code == CK::Enter {
                     self.send(ClientMsg::RenameThread { id, name: buf.text.clone() });
@@ -151,29 +182,12 @@ impl App {
     }
 
     /// Do what a menu entry says, on what the menu acts on
-    pub(super) fn menu_action(&mut self, target: MenuTarget, action: MenuAction) {
-        match (target, action) {
-            (MenuTarget::Thread(id), MenuAction::Open) => {
-                self.attach(id);
-                self.focus = Focus::Panes;
+    pub(super) fn menu_action(&mut self, target: MenuTarget, cmd: Command) {
+        match target {
+            MenuTarget::Thread(id) => {
+                self.run_on(cmd, Some(id));
             }
-            (MenuTarget::Thread(id), MenuAction::Rename) => {
-                let name = self.threads.get(&id).map(|s| s.name.clone()).unwrap_or_default();
-                self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
-            }
-            (MenuTarget::Thread(id), MenuAction::ToggleDone) => self.toggle_done(id),
-            (MenuTarget::Thread(id), MenuAction::Archive) => {
-                self.send(ClientMsg::ArchiveThread(id));
-                self.say("archiving...");
-            }
-            (MenuTarget::Thread(id), MenuAction::Delete) => self.overlay = Some(Overlay::ConfirmKill(id)),
-            (MenuTarget::Thread(id), MenuAction::ToggleFold) => {
-                if !self.folded.remove(&id) {
-                    self.folded.insert(id);
-                }
-            }
-            (MenuTarget::Project(p), MenuAction::ToggleProjectFold) => self.toggle_project(&p),
-            _ => {}
+            MenuTarget::Project(p) => self.toggle_project(&p),
         }
     }
 
@@ -198,7 +212,7 @@ impl App {
         true
     }
 
-    pub(super) fn on_overlay_mouse(&mut self, m: CME) {
+    pub(super) fn on_overlay_mouse(&mut self, m: CME) -> Effect {
         let pos = ratatui::layout::Position::new(m.column, m.row);
         let hit = self.hits.iter().find(|(r, _)| r.contains(pos)).map(|(_, h)| *h);
         let hover = hit.filter(|h| !matches!(h, Hit::Pane(..)));
@@ -211,16 +225,25 @@ impl App {
             c => CKE::new(CK::Char(c), CM::NONE),
         };
         match (m.kind, hit) {
-            (MouseEventKind::Moved, Some(Hit::PickerRow(i))) => {
-                if let Some(Overlay::Picker(p)) = &mut self.overlay {
-                    p.selected = i;
-                }
-            }
+            (MouseEventKind::Moved, Some(Hit::PickerRow(i))) => match &mut self.overlay {
+                Some(Overlay::Picker(p)) => p.selected = i,
+                Some(Overlay::Palette(p)) => p.selected = i,
+                _ => {}
+            },
             (MouseEventKind::ScrollDown | MouseEventKind::ScrollUp, _) => {
                 let down = m.kind == MouseEventKind::ScrollDown;
+                let palette_len = match &self.overlay {
+                    Some(Overlay::Palette(p)) => self.palette_items(&p.query.text).len(),
+                    _ => 0,
+                };
                 match &mut self.overlay {
                     Some(Overlay::Picker(p)) => {
                         let n = overlay::filter(self.threads.values(), &p.query.text).len();
+                        p.selected =
+                            if down { (p.selected + 1).min(n.saturating_sub(1)) } else { p.selected.saturating_sub(1) };
+                    }
+                    Some(Overlay::Palette(p)) => {
+                        let n = palette_len;
                         p.selected =
                             if down { (p.selected + 1).min(n.saturating_sub(1)) } else { p.selected.saturating_sub(1) };
                     }
@@ -228,16 +251,18 @@ impl App {
                         self.overlay_key(CKE::new(if down { CK::Down } else { CK::Up }, CM::NONE));
                     }
                     Some(Overlay::Review(v)) => v.scroll_by(if down { 3 } else { -3 }),
+                    Some(Overlay::Help(s)) => *s = if down { s.saturating_add(3) } else { s.saturating_sub(3) },
                     _ => {}
                 }
             }
-            (MouseEventKind::Down(CMB::Left), Some(Hit::Key(c))) => {
-                let effect = self.overlay_key(key(c));
-                // Buttons never open the editor, so the effect has no work left
-                let _ = effect;
-            }
+            (MouseEventKind::Down(CMB::Left), Some(Hit::Key(c))) => return self.overlay_key(key(c)),
             (MouseEventKind::Down(CMB::Left), Some(Hit::PickerRow(i))) => {
-                let Some(Overlay::Picker(p)) = &self.overlay else { return };
+                if let Some(Overlay::Palette(p)) = &self.overlay {
+                    let cmd = self.palette_items(&p.query.text).get(i).copied();
+                    self.overlay = None;
+                    return cmd.map_or(Effect::None, |c| self.run(c));
+                }
+                let Some(Overlay::Picker(p)) = &self.overlay else { return Effect::None };
                 let id = overlay::filter(self.threads.values(), &p.query.text).get(i).map(|s| s.id);
                 if let Some(id) = id {
                     self.overlay = None;
@@ -262,5 +287,6 @@ impl App {
             }
             _ => {}
         }
+        Effect::None
     }
 }

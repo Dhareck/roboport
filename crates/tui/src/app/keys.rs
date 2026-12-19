@@ -1,4 +1,4 @@
-//! Terminal events: keys, the prefix menu, search, the host clipboard and links
+//! Terminal events: keys and their commands, search, the host clipboard and links
 
 use super::*;
 
@@ -31,6 +31,10 @@ impl App {
                             }
                         }
                         Overlay::Picker(p) => p.query.insert(&text),
+                        Overlay::Palette(p) => {
+                            p.query.insert(&text);
+                            p.selected = 0;
+                        }
                         Overlay::Rename(_, b) => b.insert(&text),
                         _ => {}
                     }
@@ -42,10 +46,7 @@ impl App {
                 }
                 Effect::None
             }
-            Event::Mouse(m) => {
-                self.on_mouse(m);
-                Effect::None
-            }
+            Event::Mouse(m) => self.on_mouse(m),
             Event::Resize(w, h) => {
                 self.term_size = Size::new(w, h);
                 self.sync_viewport();
@@ -102,27 +103,8 @@ impl App {
         if self.search.is_some() && self.focus == Focus::Panes && k.modifiers != CM::ALT {
             return self.search_key(k);
         }
-        let alt = k.modifiers == CM::ALT;
-        if alt {
-            match k.code {
-                CK::Char('h') => return self.focus_dir(Direction::Left),
-                CK::Char('j') => return self.focus_dir(Direction::Down),
-                CK::Char('k') => return self.focus_dir(Direction::Up),
-                CK::Char('l') => return self.focus_dir(Direction::Right),
-                CK::Char('n') => {
-                    self.cycle_thread(1);
-                    return Effect::None;
-                }
-                CK::Char('p') => {
-                    self.cycle_thread(-1);
-                    return Effect::None;
-                }
-                CK::Char(c @ '1'..='9') => {
-                    self.select_tab(c as usize - '1' as usize);
-                    return Effect::None;
-                }
-                _ => {}
-            }
+        if let Some(cmd) = self.keymap.lookup(KeyContext::Global, &k) {
+            return self.run(cmd);
         }
         if self.focus == Focus::Sidebar {
             return self.sidebar_key(k);
@@ -195,26 +177,14 @@ impl App {
         Effect::None
     }
 
+    /// Sidebar commands act on the thread of the selected row
     pub(super) fn sidebar_key(&mut self, k: CKE) -> Effect {
-        match k.code {
-            CK::Char('j') | CK::Down => self.move_selection(1),
-            CK::Char('k') | CK::Up => self.move_selection(-1),
-            CK::Enter | CK::Char('o') => self.activate_item(self.selected),
-            CK::Char(' ') | CK::Tab => self.toggle_fold(),
-            CK::Char('l') | CK::Esc | CK::Right => self.focus = Focus::Panes,
-            CK::Char('c') | CK::Char('n') => self.open_composer(),
-            CK::Char('/') => self.overlay = Some(Overlay::Picker(Picker::new())),
-            // Other keys are the keys of the right-click menu of the row
-            CK::Char(c) => {
-                if let Some(menu) = self.menu_for(self.selected, (0, 0))
-                    && let Some(action) = menu.item_for(c).map(|i| i.action)
-                {
-                    self.menu_action(menu.target, action);
-                }
-            }
-            _ => {}
-        }
-        Effect::None
+        let Some(cmd) = self.keymap.lookup(KeyContext::Sidebar, &k) else { return Effect::None };
+        let row = match self.items().get(self.selected) {
+            Some(Item::Thread(id)) => Some(*id),
+            _ => None,
+        };
+        self.run_on(cmd, row)
     }
 
     pub(super) fn focus_dir(&mut self, dir: Direction) -> Effect {
@@ -306,40 +276,6 @@ impl App {
         self.overlay = Some(Overlay::Composer(Box::new(c)));
     }
 
-    /// The which-key entries: (key, label)
-    pub fn prefix_menu(&self) -> Vec<(&'static str, &'static str)> {
-        let mut v = vec![
-            ("c", "new thread"),
-            ("t", "new tab"),
-            ("v", "split right"),
-            ("s", "split down"),
-            ("x", "close pane"),
-            ("z", "zoom pane"),
-            ("h/j/k/l", "focus pane"),
-            ("H/J/K/L", "resize pane (repeats)"),
-            ("[ / ]", "prev/next tab"),
-            ("{ / }", "move tab left/right"),
-            ("n / p", "next/prev thread"),
-            ("f", "find thread"),
-            ("r", "rename thread"),
-            ("X", "kill thread"),
-            ("D", "mark thread done, or undo"),
-            ("G", "review DevVM branch (diff), then fetch"),
-            ("g", "fetch DevVM branch into your repo"),
-            ("PgUp/PgDn", "scroll"),
-            ("/", "search scrollback"),
-        ];
-        if self.mode == Mode::Ide {
-            v.push(("b", "toggle sidebar"));
-            v.push(("e", "focus sidebar"));
-            v.push(("q", "quit (threads keep running)"));
-        } else {
-            v.push(("d", "detach"));
-        }
-        v.push(("?", "help"));
-        v
-    }
-
     pub(super) fn prefix_action(&mut self, k: CKE) -> Effect {
         if self.prefix.matches(&k) {
             // Prefix twice sends the prefix key itself to the pane
@@ -348,123 +284,19 @@ impl App {
             }
             return Effect::None;
         }
-        let pane = self.active_pane();
-        let sid = self.attached;
-        match k.code {
-            CK::Esc => {}
-            CK::Char('c') => self.open_composer(),
-            CK::Char('t') => {
-                if let Some(id) = sid {
-                    self.send(ClientMsg::NewTab { thread: id, command: None });
-                }
-            }
-            CK::Char('v') | CK::Char('%') | CK::Char('|') => {
-                if let Some(p) = pane {
-                    self.send(ClientMsg::Split { pane: p, dir: SplitDir::Horizontal, command: None });
-                }
-            }
-            CK::Char('s') | CK::Char('"') | CK::Char('-') => {
-                if let Some(p) = pane {
-                    self.send(ClientMsg::Split { pane: p, dir: SplitDir::Vertical, command: None });
-                }
-            }
-            CK::Char('x') => {
-                if let Some(p) = pane {
-                    self.send(ClientMsg::ClosePane(p));
-                }
-            }
-            CK::Char(c @ ('H' | 'J' | 'K' | 'L')) => {
-                let (dir, cells) = match c {
-                    'H' => (SplitDir::Horizontal, -1),
-                    'L' => (SplitDir::Horizontal, 1),
-                    'K' => (SplitDir::Vertical, -1),
-                    _ => (SplitDir::Vertical, 1),
-                };
-                if let Some(p) = pane {
-                    self.send(ClientMsg::ResizePane { pane: p, dir, cells });
-                }
-                // The menu stays open, so the key repeats
-                self.prefix_pending = true;
-            }
-            CK::Char('z') => {
-                if let Some(p) = pane {
-                    self.send(ClientMsg::ToggleZoom(p));
-                }
-            }
-            CK::Char('g') => match self.thread() {
-                Some(s) if s.isolation == Isolation::DevVm => {
-                    let id = s.id;
-                    self.say("fetching the branch from the VM...");
-                    self.send(ClientMsg::Fetch(id));
-                }
-                _ => self.say("fetch works on DevVM threads only"),
-            },
-            CK::Char('G') => match self.thread() {
-                Some(s) if s.isolation == Isolation::DevVm => {
-                    let id = s.id;
-                    self.say("reading the diff from the VM...");
-                    self.review_pending = Some(id);
-                    self.send(ClientMsg::Review(id));
-                }
-                _ => self.say("review works on DevVM threads only"),
-            },
-            CK::Char('X') => {
-                if let Some(id) = sid {
-                    self.overlay = Some(Overlay::ConfirmKill(id));
-                }
-            }
-            CK::Char('D') => {
-                if let Some(id) = sid {
-                    self.toggle_done(id);
-                }
-            }
-            CK::Char('h') => return self.focus_dir(Direction::Left),
-            CK::Char('j') => return self.focus_dir(Direction::Down),
-            CK::Char('k') => return self.focus_dir(Direction::Up),
-            CK::Char('l') => return self.focus_dir(Direction::Right),
-            CK::Char(']') => self.step_tab(1),
-            CK::Char('[') => self.step_tab(-1),
-            CK::Char('}') => self.shift_tab(1),
-            CK::Char('{') => self.shift_tab(-1),
-            CK::Char(c @ '1'..='9') => self.select_tab(c as usize - '1' as usize),
-            CK::Char('n') => self.cycle_thread(1),
-            CK::Char('p') => self.cycle_thread(-1),
-            CK::Char('f') | CK::Char('w') => self.overlay = Some(Overlay::Picker(Picker::new())),
-            CK::Char('r') => {
-                if let Some(s) = self.thread() {
-                    let (id, name) = (s.id, s.name.clone());
-                    self.overlay = Some(Overlay::Rename(id, TextBuf::new(&name, false)));
-                }
-            }
-            CK::Char('b') if self.mode == Mode::Ide => {
-                self.set_sidebar(!self.sidebar_visible);
-            }
-            CK::Char('e') if self.mode == Mode::Ide => {
-                self.set_sidebar(true);
-                self.focus = Focus::Sidebar;
-            }
-            CK::PageUp | CK::Char('u') => {
-                if let Some(p) = pane {
-                    let d = (self.viewport.rows / 2).max(1) as i32;
-                    self.send(ClientMsg::Scroll { pane: p, delta: d });
-                }
-            }
-            CK::PageDown => {
-                if let Some(p) = pane {
-                    let d = (self.viewport.rows / 2).max(1) as i32;
-                    self.send(ClientMsg::Scroll { pane: p, delta: -d });
-                }
-            }
-            CK::Char('/') => {
-                if let Some(p) = pane {
-                    self.search = Some(SearchUi { pane: p, buf: TextBuf::new("", false), editing: true });
-                }
-            }
-            CK::Char('?') => self.overlay = Some(Overlay::Help),
-            CK::Char('q') | CK::Char('d') => return Effect::Quit,
-            _ => self.say(format!("no action for that key after {}", self.prefix.label())),
+        if k.code == CK::Esc {
+            return Effect::None;
         }
-        Effect::None
+        let Some(cmd) = self.keymap.lookup(KeyContext::Prefix, &k) else {
+            self.say(format!("no action for that key after {}", self.prefix.label()));
+            return Effect::None;
+        };
+        let effect = self.run(cmd);
+        // The menu stays open, so the key repeats
+        if cmd.repeats() {
+            self.prefix_pending = true;
+        }
+        effect
     }
 
     pub(super) fn step_tab(&mut self, delta: isize) {
