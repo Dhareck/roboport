@@ -3,13 +3,12 @@
 use super::*;
 
 impl App {
-    pub(super) fn on_mouse(&mut self, m: CME) {
+    pub(super) fn on_mouse(&mut self, m: CME) -> Effect {
         if !self.approvals.is_empty() {
-            return;
+            return Effect::None;
         }
         if self.overlay.is_some() {
-            self.on_overlay_mouse(m);
-            return;
+            return self.on_overlay_mouse(m);
         }
         let hit = self
             .hits
@@ -26,7 +25,7 @@ impl App {
                 self.hover = hit.filter(|h| !matches!(h, Hit::Pane(..)));
             }
             self.dirty = true;
-            return;
+            return Effect::None;
         }
         let mods = {
             let mut v = 0;
@@ -52,7 +51,7 @@ impl App {
                 MouseEventKind::Down(CMB::Right) => self.open_menu(i, (m.column, m.row)),
                 MouseEventKind::Down(CMB::Middle) => {
                     if let Some(Item::Thread(id)) = self.items().get(i) {
-                        self.overlay = Some(Overlay::ConfirmKill(*id));
+                        self.run_on(Command::ThreadKill, Some(*id));
                     }
                 }
                 MouseEventKind::ScrollDown => self.move_selection(1),
@@ -92,8 +91,8 @@ impl App {
                 _ => {}
             },
             Some(Hit::NewTab) => {
-                if let (MouseEventKind::Down(CMB::Left), Some(id)) = (m.kind, self.attached) {
-                    self.send(ClientMsg::NewTab { thread: id, command: None });
+                if let MouseEventKind::Down(CMB::Left) = m.kind {
+                    self.run(Command::TabNew);
                 }
             }
             Some(Hit::ProjectPlus(idx)) => {
@@ -105,7 +104,7 @@ impl App {
             }
             Some(Hit::PaneButton(a)) => {
                 if let MouseEventKind::Down(CMB::Left) = m.kind {
-                    self.pane_action(a);
+                    self.run(a);
                 }
             }
             Some(Hit::Pane(pane, rect)) => {
@@ -116,7 +115,7 @@ impl App {
                     MouseEventKind::Moved => MouseKind::Moved,
                     MouseEventKind::ScrollUp => MouseKind::ScrollUp,
                     MouseEventKind::ScrollDown => MouseKind::ScrollDown,
-                    _ => return,
+                    _ => return Effect::None,
                 };
                 if let MouseKind::Down(_) = kind {
                     self.focus = Focus::Panes;
@@ -131,13 +130,14 @@ impl App {
                     if matches!(m.kind, MouseEventKind::Down(_)) {
                         self.open_link(&url);
                     }
-                    return;
+                    return Effect::None;
                 }
                 let ev = MouseEvent { kind, col, row, mods };
                 self.send(ClientMsg::Input { pane, event: InputEvent::Mouse(ev) });
             }
             Some(Hit::Key(_) | Hit::PickerRow(_) | Hit::ComposerField(_) | Hit::ButtonZone) | None => {}
         }
+        Effect::None
     }
 
     /// Pointer shape for the outer terminal (OSC 22); empty means the default
@@ -183,28 +183,28 @@ impl App {
                 target: MenuTarget::Project(p),
                 at,
                 selected: 0,
-                items: vec![MenuItem { label, key: 'f', action: MenuAction::ToggleProjectFold }],
+                items: vec![MenuItem { label, key: 'f', action: Command::SidebarFold }],
             });
         }
         let Item::Thread(id) = item else { return None };
         // Same rule as toggle_done: a mark of the user or of roboport can be removed
         let done = self.threads.get(&id).is_some_and(|s| matches!(s.done, Some(DoneBy::User | DoneBy::Fetch)));
         let mut items = vec![
-            MenuItem { label: "open", key: 'o', action: MenuAction::Open },
-            MenuItem { label: "rename", key: 'r', action: MenuAction::Rename },
+            MenuItem { label: "open", key: 'o', action: Command::ThreadOpen },
+            MenuItem { label: "rename", key: 'r', action: Command::ThreadRename },
             MenuItem {
                 label: if done { "remove done mark" } else { "mark done" },
                 key: 'd',
-                action: MenuAction::ToggleDone,
+                action: Command::ThreadDone,
             },
-            MenuItem { label: "archive", key: 'a', action: MenuAction::Archive },
-            MenuItem { label: "delete", key: 'x', action: MenuAction::Delete },
+            MenuItem { label: "archive", key: 'a', action: Command::ThreadArchive },
+            MenuItem { label: "delete", key: 'x', action: Command::ThreadKill },
         ];
         if self.descendants(id) > 0 {
             items.push(MenuItem {
                 label: if self.folded.contains(&id) { "unfold helpers" } else { "fold helpers" },
                 key: 'f',
-                action: MenuAction::ToggleFold,
+                action: Command::ThreadFoldHelpers,
             });
         }
         Some(Menu { target: MenuTarget::Thread(id), at, selected: 0, items })
@@ -221,22 +221,6 @@ impl App {
         let panes: Vec<PaneId> = tab.panes.iter().map(|p| p.id).collect();
         for p in panes {
             self.send(ClientMsg::ClosePane(p));
-        }
-    }
-
-    pub(super) fn pane_action(&mut self, action: PaneAction) {
-        let Some(pane) = self.active_pane() else { return };
-        match action {
-            PaneAction::SplitRight => self.send(ClientMsg::Split { pane, dir: SplitDir::Horizontal, command: None }),
-            PaneAction::SplitDown => self.send(ClientMsg::Split { pane, dir: SplitDir::Vertical, command: None }),
-            PaneAction::Zoom => self.send(ClientMsg::ToggleZoom(pane)),
-            PaneAction::Close => {
-                let last = self.thread().is_some_and(|s| s.tabs.len() == 1 && s.tabs[0].panes.len() <= 1);
-                match self.attached {
-                    Some(id) if last => self.overlay = Some(Overlay::ConfirmKill(id)),
-                    _ => self.send(ClientMsg::ClosePane(pane)),
-                }
-            }
         }
     }
 

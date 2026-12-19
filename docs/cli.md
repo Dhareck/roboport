@@ -296,15 +296,17 @@ roboport thread send TARGET [TEXT] [-k KEY]...
 Types text into the active pane of a thread, then pushes the keys.
 
 ```bash
-roboport thread send review "run the tests"  -k enter
-roboport thread send 3 -k ctrl+c
+roboport thread send review "run the tests" -k "<cr>"
+roboport thread send 3 -k "<c-c>"
 ```
 
-Key names:
-- `enter`, `esc`, `tab`, `space`, `backspace`, `delete`
-- `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`
-- `f1` to `f12`, and single letters or signs
-- Add `ctrl+`, `alt+` or `shift+` in front, for example `ctrl+c`
+Keys use the vim notation, the same as the [IDE keys](config.md#key-notation):
+- A single letter or sign is that key; a capital letter is the shifted key
+- `<cr>`, `<esc>`, `<tab>`, `<space>`, `<bs>`, `<del>`
+- `<up>`, `<down>`, `<left>`, `<right>`, `<home>`, `<end>`, `<pageup>`, `<pagedown>`
+- `<f1>` to `<f24>`
+- Modifiers: `<c-c>` is ctrl+c, `<a-h>` is alt+h, `<s-tab>` is shift+tab
+- Quote keys with `<` and `>` in the shell, for example `-k "<cr>"`
 
 ## roboport thread fetch
 ```bash

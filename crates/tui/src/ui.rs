@@ -10,7 +10,9 @@ use roboport_core::layout;
 use roboport_proto::{self as proto, AgentStatus, Isolation, flags};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{App, Drag, Focus, Hit, Item, PaneAction};
+use crate::app::{App, Drag, Focus, Hit, Item, Mode};
+use crate::commands::Command;
+use crate::keys::KeyContext;
 use crate::overlay::{self, Field, Overlay};
 use crate::theme::th;
 
@@ -140,6 +142,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match &app.overlay {
         Some(Overlay::Composer(_)) => draw_composer(f, app, full),
         Some(Overlay::Picker(_)) => draw_picker(f, app, full),
+        Some(Overlay::Palette(_)) => draw_palette(f, app, full),
         Some(Overlay::Menu(_)) => draw_menu(f, app, full),
         Some(Overlay::Rename(_, buf)) => {
             let r = centered(full, 50, 3);
@@ -187,7 +190,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             let buttons = [("[r] restore", 'r'), ("[d] dismiss", 'd'), ("[Esc] decide later", '\x1b')];
             button_row(f, app, Rect::new(r.x + 1, r.y + r.height - 2, r.width - 2, 1), &buttons);
         }
-        Some(Overlay::Help) => draw_help(f, app, full),
+        Some(Overlay::Help(_)) => draw_help(f, app, full),
         Some(Overlay::Review(_)) => draw_review(f, app, full),
         None => {}
     }
@@ -545,10 +548,10 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
     }
     // Buttons for the active pane, in the free space at the right end; they show when the pointer is there
     let buttons = [
-        (PaneAction::SplitRight, " | "),
-        (PaneAction::SplitDown, " - "),
-        (PaneAction::Zoom, " z "),
-        (PaneAction::Close, " x "),
+        (Command::SplitRight, " | "),
+        (Command::SplitDown, " - "),
+        (Command::PaneZoom, " z "),
+        (Command::PaneClose, " x "),
     ];
     let bw = buttons.len() as u16 * 4;
     let end = area.x + area.width;
@@ -582,8 +585,8 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             Line::from(""),
             Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),
             Line::from(""),
-            Line::from(format!("{} c   start a new thread", app.prefix.label())),
-            Line::from(format!("{} ?   all keys", app.prefix.label())),
+            Line::from(format!("{}c   start a new thread", app.prefix.label())),
+            Line::from(format!("{}?   all keys", app.prefix.label())),
         ];
         let r = centered(area, 40, 6);
         f.render_widget(Paragraph::new(text).centered(), r);
@@ -612,7 +615,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
         if let Some(p) = tab.panes.iter().find(|p| p.id == *id)
             && let Some(code) = p.exit_code
         {
-            let tag = format!(" exited ({code}) - {} x to close ", app.prefix.label());
+            let tag = format!(" exited ({code}) - {}x to close ", app.prefix.label());
             let y = r.y + r.height.saturating_sub(1);
             buf.set_string(r.x, y, tag, Style::new().add_modifier(Modifier::REVERSED));
         }
@@ -848,10 +851,10 @@ fn hint(h: Hit, app: &App) -> Option<&'static str> {
         Hit::Tab(_) => Some("click: open tab, middle-click: close"),
         Hit::NewTab => Some("click: new tab"),
         Hit::ProjectPlus(_) => Some("click: new thread in the project"),
-        Hit::PaneButton(PaneAction::SplitRight) => Some("split right"),
-        Hit::PaneButton(PaneAction::SplitDown) => Some("split down"),
-        Hit::PaneButton(PaneAction::Zoom) => Some("zoom pane"),
-        Hit::PaneButton(PaneAction::Close) => Some("close pane"),
+        Hit::PaneButton(Command::SplitRight) => Some("split right"),
+        Hit::PaneButton(Command::SplitDown) => Some("split down"),
+        Hit::PaneButton(Command::PaneZoom) => Some("zoom pane"),
+        Hit::PaneButton(_) => Some("close pane"),
         Hit::ButtonZone
         | Hit::SidebarHandle
         | Hit::Pane(..)
@@ -883,48 +886,93 @@ fn draw_footer(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_which_key(f: &mut Frame, app: &App, full: Rect) {
-    let items = app.prefix_menu();
-    let key_w = items.iter().map(|(k, _)| k.len()).max().unwrap_or(1);
-    let lines: Vec<Line> = items
-        .iter()
-        .map(|(k, l)| {
-            Line::from(vec![
-                Span::styled(format!("{k:>key_w$}"), Style::new().fg(th().key).add_modifier(Modifier::BOLD)),
-                Span::raw("  "),
-                Span::raw(*l),
-            ])
+    let items = app.keymap.rows(KeyContext::Prefix, |c| app.can_run(c));
+    // A list taller than the screen goes into more columns
+    let max_rows = full.height.saturating_sub(2).max(1) as usize;
+    let per_col = items.len().div_ceil(items.len().div_ceil(max_rows).max(1)).max(1);
+    let cols: Vec<(usize, Vec<Line>)> = items
+        .chunks(per_col)
+        .map(|chunk| {
+            let key_w = chunk.iter().map(|(k, _)| k.width()).max().unwrap_or(1);
+            let lines: Vec<Line> = chunk
+                .iter()
+                .map(|(k, l)| {
+                    Line::from(vec![
+                        Span::styled(format!("{k:>key_w$}"), Style::new().fg(th().key).add_modifier(Modifier::BOLD)),
+                        Span::raw("  "),
+                        Span::raw(l.as_str()),
+                    ])
+                })
+                .collect();
+            let w = lines.iter().map(|l| l.width()).max().unwrap_or(0) + 2;
+            (w, lines)
         })
         .collect();
-    let w = (key_w + 2 + items.iter().map(|(_, l)| l.len()).max().unwrap_or(0) + 4) as u16;
-    let h = lines.len() as u16 + 2;
-    let w = w.min(full.width);
-    let h = h.min(full.height);
+    let w = (cols.iter().map(|(w, _)| *w as u16).sum::<u16>() + 2).min(full.width);
+    let h = (per_col as u16 + 2).min(full.height);
     let r = Rect::new(full.width - w, full.height.saturating_sub(h), w, h);
     f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(lines).block(popup_block(&format!(" {} ", app.prefix.label()))), r);
+    let title = format!(" {} ", app.prefix.label());
+    let block = popup_block(&title);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let mut x = inner.x;
+    for (cw, lines) in cols {
+        let end = inner.x + inner.width;
+        if x >= end {
+            break;
+        }
+        f.render_widget(Paragraph::new(lines), Rect::new(x, inner.y, (cw as u16).min(end - x), inner.height));
+        x += cw as u16;
+    }
+}
+
+/// Help lines of one key context: a bold title, then a row per command or group
+fn help_lines(app: &App, title: String, ctx: KeyContext) -> Vec<Line<'static>> {
+    let rows = app.keymap.rows(ctx, |c| app.can_run(c));
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let key_w = rows.iter().map(|(k, _)| k.width()).max().unwrap_or(1);
+    let mut lines = vec![Line::from(Span::styled(title, Style::new().add_modifier(Modifier::BOLD)))];
+    for (k, l) in rows {
+        lines.push(Line::from(vec![Span::styled(format!("  {k:<key_w$}  "), Style::new().fg(th().key)), Span::raw(l)]));
+    }
+    lines
 }
 
 fn draw_help(f: &mut Frame, app: &mut App, full: Rect) {
     let p = app.prefix.label();
-    let mut lines = vec![Line::from(Span::styled(format!("After {p}:"), Style::new().add_modifier(Modifier::BOLD)))];
-    for (k, l) in app.prefix_menu() {
-        lines.push(Line::from(format!("  {k:<10} {l}")));
+    let mut lines = help_lines(app, format!("After {p}:"), KeyContext::Prefix);
+    lines.push(Line::from(""));
+    lines.extend(help_lines(app, "Direct keys:".into(), KeyContext::Global));
+    if app.mode == Mode::Ide {
+        lines.push(Line::from(""));
+        lines.extend(help_lines(app, "Sidebar keys:".into(), KeyContext::Sidebar));
     }
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("Direct keys:", Style::new().add_modifier(Modifier::BOLD))));
-    for (k, l) in [
-        ("alt+h/j/k/l", "focus pane (left of the first pane: sidebar)"),
-        ("alt+n / alt+p", "next / previous thread"),
-        ("alt+1..9", "select tab"),
-        ("sidebar", "j/k move, enter open, r rename, x kill, D done, c new, / find"),
-        ("mouse", "click, drag lines and sidebar edge, right-click a thread"),
-    ] {
-        lines.push(Line::from(format!("  {k:<14} {l}")));
-    }
-    let r = centered(full, 70, lines.len() as u16 + 2);
+    lines.push(Line::from(Span::styled("Mouse:", Style::new().add_modifier(Modifier::BOLD))));
+    lines.push(Line::from("  click, drag lines and the sidebar edge, right-click a thread"));
+    let w = lines.iter().map(|l| l.width()).max().unwrap_or(0) as u16 + 4;
+    let h = (lines.len() as u16 + 2).min(full.height);
+    let r = centered(full, w, h);
+    // Keep the last line at the bottom edge at most
+    let max = (lines.len() as u16).saturating_sub(h.saturating_sub(2));
+    let scroll = match &mut app.overlay {
+        Some(Overlay::Help(s)) => {
+            *s = (*s).min(max);
+            *s
+        }
+        _ => 0,
+    };
     app.popup = Some(r);
     f.render_widget(Clear, r);
-    f.render_widget(Paragraph::new(lines).block(popup_block(" Keys ")), r);
+    let title = if max > 0 { " Keys (j/k to scroll) ".to_owned() } else { " Keys ".to_owned() };
+    let block = popup_block(&title);
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    let area = Rect::new(inner.x + 1, inner.y, inner.width.saturating_sub(1), inner.height);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), area);
 }
 
 fn draw_review(f: &mut Frame, app: &mut App, full: Rect) {
@@ -1125,6 +1173,54 @@ fn draw_picker(f: &mut Frame, app: &mut App, full: Rect) {
         let style =
             if i == p.selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
         f.render_widget(Paragraph::new(Line::from(spans)).style(style), Rect::new(inner.x, y, inner.width, 1));
+    }
+    app.hits.extend(new_hits);
+}
+
+fn draw_palette(f: &mut Frame, app: &mut App, full: Rect) {
+    let Some(Overlay::Palette(p)) = &app.overlay else {
+        return;
+    };
+    let list = app.palette_items(&p.query.text);
+    let h = (list.len() as u16 + 3).clamp(6, full.height.saturating_sub(4).max(6));
+    let r = centered(full, 70, h);
+    app.popup = Some(r);
+    f.render_widget(Clear, r);
+    let block = popup_block(" Commands ");
+    let inner = block.inner(r);
+    f.render_widget(block, r);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("> ", Style::new().fg(th().message)),
+            Span::raw(p.query.text.as_str()),
+        ])),
+        Rect::new(inner.x, inner.y, inner.width, 1),
+    );
+    f.set_cursor_position(Position::new(inner.x + 2 + p.query.cursor_pos().1, inner.y));
+    let rows = inner.height.saturating_sub(1) as usize;
+    let skip = p.selected.saturating_sub(rows.saturating_sub(1));
+    let mut new_hits = Vec::new();
+    for (i, cmd) in list.iter().enumerate().skip(skip).take(rows) {
+        let y = inner.y + 1 + (i - skip) as u16;
+        let row = Rect::new(inner.x, y, inner.width, 1);
+        new_hits.push((row, Hit::PickerRow(i)));
+        let title = cmd.title();
+        let key = app.key_label(*cmd).unwrap_or_default();
+        let gap = (inner.width as usize).saturating_sub(1 + title.width() + key.width() + 1).max(1);
+        let selected = i == p.selected;
+        let style = if selected { Style::new().bg(th().selection_bg).fg(th().selection_fg) } else { Style::new() };
+        let key_style = if selected { style } else { Style::new().fg(th().key) };
+        let line = Line::from(vec![
+            Span::raw(format!(" {title}")),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(key, key_style),
+            Span::raw(" "),
+        ]);
+        f.render_widget(Paragraph::new(line).style(style), row);
+    }
+    if list.is_empty() {
+        let row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+        f.render_widget(Paragraph::new(Span::styled(" no command matches", Style::new().fg(th().dim))), row);
     }
     app.hits.extend(new_hits);
 }

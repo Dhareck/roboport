@@ -212,7 +212,7 @@ fn prefix_braces_move_the_active_tab() {
     app.prefix_pending = true;
     app.on_event(key(CK::Char('}')));
     assert_eq!(sent(&mut rx), [ClientMsg::MoveTab { thread: 1, from: 1, to: 0 }]);
-    assert!(app.prefix_menu().iter().any(|(k, _)| *k == "{ / }"));
+    assert!(app.keymap.rows(KeyContext::Prefix, |_| true).iter().any(|(k, _)| k == "{/}"));
 }
 
 #[test]
@@ -412,7 +412,7 @@ fn tab_buttons_close_and_create_tabs() {
     let (mut app, mut rx) = two_tab_app();
     app.hits.push((Rect::new(0, 0, 10, 1), Hit::Tab(0)));
     app.hits.push((Rect::new(30, 0, 3, 1), Hit::NewTab));
-    app.hits.push((Rect::new(40, 0, 3, 1), Hit::PaneButton(PaneAction::SplitRight)));
+    app.hits.push((Rect::new(40, 0, 3, 1), Hit::PaneButton(Command::SplitRight)));
     app.on_event(mouse(MouseEventKind::Down(CMB::Middle), 3, 0));
     assert_eq!(sent(&mut rx), [ClientMsg::ClosePane(11), ClientMsg::ClosePane(12)]);
     app.on_event(mouse(MouseEventKind::Down(CMB::Left), 31, 0));
@@ -1061,7 +1061,7 @@ fn the_done_key_marks_confirms_and_removes() {
 #[test]
 fn the_prefix_menu_has_the_done_key() {
     let (app, _rx) = done_app(vec![]);
-    assert!(app.prefix_menu().iter().any(|(k, _)| *k == "D"));
+    assert!(app.keymap.rows(KeyContext::Prefix, |_| true).iter().any(|(k, _)| k == "D"));
 }
 
 #[test]
@@ -1337,6 +1337,72 @@ fn ide_remembers_the_project_it_showed() {
     assert_eq!(app.last_project.as_deref(), Some("web"));
     app.attach(2);
     assert_eq!(app.last_project.as_deref(), Some("~"));
+}
+
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        app.on_event(key(CK::Char(c)));
+    }
+}
+
+#[test]
+fn palette_runs_the_selected_command() {
+    let (mut app, mut rx) = two_tab_app();
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char(':')));
+    assert!(matches!(app.overlay, Some(Overlay::Palette(_))));
+    type_text(&mut app, "split down");
+    app.on_event(key(CK::Enter));
+    assert!(app.overlay.is_none());
+    assert!(matches!(sent(&mut rx)[..], [ClientMsg::Split { dir: SplitDir::Vertical, .. }]));
+}
+
+#[test]
+fn palette_hides_commands_that_do_not_apply() {
+    let (mut app, _rx) = two_tab_app();
+    let has = |app: &App, c| app.palette_items("").contains(&c);
+    assert!(!has(&app, Command::DevvmFetch));
+    assert!(!has(&app, Command::PaletteOpen));
+    assert!(has(&app, Command::TabSelect(1)) && !has(&app, Command::TabSelect(2)));
+    app.threads.get_mut(&1).unwrap().isolation = Isolation::DevVm;
+    assert!(has(&app, Command::DevvmFetch));
+    // The command id matches too
+    assert_eq!(app.palette_items("devvm.fetch").first(), Some(&Command::DevvmFetch));
+    assert_eq!(app.key_label(Command::SplitRight).as_deref(), Some("<prefix>v"));
+    assert_eq!(app.key_label(Command::FocusLeft).as_deref(), Some("<a-h>"));
+}
+
+#[test]
+fn config_keys_change_the_bindings() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut cfg = Config::default();
+    cfg.keys.main.insert("<prefix>v".into(), "pane.zoom".into());
+    cfg.keys.main.insert("<a-z>".into(), "pane.split_down".into());
+    let mut app = App::new(Mode::Ide, cfg, "/".into(), tx).unwrap();
+    let tab =
+        TabInfo { id: 1, name: "1".into(), layout: Layout::Pane(5), active_pane: 5, zoomed: None, panes: Vec::new() };
+    app.threads.insert(1, ThreadInfo { id: 1, tabs: vec![tab], ..Default::default() });
+    app.attached = Some(1);
+    app.prefix_pending = true;
+    app.on_event(key(CK::Char('v')));
+    app.on_event(Event::Key(CKE::new(CK::Char('z'), CM::ALT)));
+    let msgs = sent(&mut rx);
+    assert_eq!(msgs[0], ClientMsg::ToggleZoom(5));
+    assert!(matches!(msgs[1], ClientMsg::Split { pane: 5, dir: SplitDir::Vertical, .. }));
+    let mut bad = Config::default();
+    bad.keys.main.insert("<prefix>v".into(), "pane.nope".into());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(App::new(Mode::Ide, bad, "/".into(), tx).is_err());
+}
+
+#[test]
+fn sidebar_keys_act_on_the_selected_row() {
+    let (mut app, _rx) = two_tab_app();
+    app.threads.insert(2, ThreadInfo { id: 2, name: "other".into(), last_activity: now(), ..Default::default() });
+    app.focus = Focus::Sidebar;
+    app.selected = app.items().iter().position(|it| *it == Item::Thread(2)).unwrap();
+    app.on_event(key(CK::Char('r')));
+    assert!(matches!(&app.overlay, Some(Overlay::Rename(2, b)) if b.text == "other"));
 }
 
 fn draw_rows(app: &mut App) -> (ratatui::Terminal<ratatui::backend::TestBackend>, Vec<String>) {

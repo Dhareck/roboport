@@ -103,8 +103,8 @@ pub fn draw(f: &mut Frame, area: Rect, art: &Art, t: Duration, prefix: &str) {
         Line::from(""),
         Line::from(Span::styled("roboport", Style::new().fg(th().project).add_modifier(Modifier::BOLD))),
         Line::from(""),
-        Line::from(vec![key(format!("{prefix} c")), Span::raw("   start a new thread")]),
-        Line::from(vec![key(format!("{prefix} ?")), Span::raw("   all keys")]),
+        Line::from(vec![key(format!("{prefix}c")), Span::raw("   start a new thread")]),
+        Line::from(vec![key(format!("{prefix}?")), Span::raw("   all keys")]),
     ];
     let r = Rect::new(origin_x, origin_y + fh, fw, TEXT_ROWS);
     f.render_widget(Paragraph::new(text).centered(), r);
@@ -121,7 +121,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| {
             let art = pick(f.area()).unwrap();
-            draw(f, f.area(), art, t, "ctrl+b")
+            draw(f, f.area(), art, t, "<c-b>")
         })
         .unwrap();
         let buf = term.backend().buffer().clone();
@@ -147,7 +147,7 @@ mod tests {
         let s = render(60, 24, Duration::ZERO);
         assert!(s.contains("|_|=======|_|"), "{s}");
         assert!(s.contains("roboport"));
-        assert!(s.contains("ctrl+b c   start a new thread"));
+        assert!(s.contains("<c-b>c   start a new thread"));
         assert!(s.contains("=o="));
     }
 

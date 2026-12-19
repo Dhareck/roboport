@@ -89,48 +89,57 @@ stateDiagram-v2
 
 ## The prefix key
 Most roboport commands start with the prefix key.
-The default prefix key is `ctrl+space`.
+The default prefix key is `<c-space>` (ctrl+space).
+The docs and the IDE write keys in vim notation: `<c-a>` is ctrl+a, `<a-h>` is alt+h, and a capital letter is the shifted key (see [Key notation](config.md#key-notation)).
 Push the prefix key, release the prefix key, then push the command key.
 After the prefix key, a small menu shows all command keys.
 
-To send `ctrl+space` to the program in the pane, push the prefix key 2 times.
+To send `<c-space>` to the program in the pane, push the prefix key 2 times.
 
 ```mermaid
 flowchart LR
-    prefix["push ctrl+space"] --> menu["the menu shows the command keys"]
+    prefix["push the prefix key"] --> menu["the menu shows the command keys"]
     menu --> cmd["push a command key, for example v"]
     cmd --> action["roboport does the command"]
-    menu --> again["push ctrl+space again"]
-    again --> pane["ctrl+space goes to the program in the pane"]
+    menu --> again["push the prefix key again"]
+    again --> pane["the prefix key goes to the program in the pane"]
 ```
 
 ### Commands after the prefix key
-| Key | Action |
-|---|---|
-| `c` | open the composer to start a new thread |
-| `t` | open a new tab with a shell |
-| `v` or `%` | split the pane to the right |
-| `s` or `-` | split the pane down |
-| `x` | close the pane |
-| `z` | zoom the pane to the full tab, or restore the layout (the tab bar shows `[z]`) |
-| `h` `j` `k` `l` | move to the pane on the left, below, above, right |
-| `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `Esc` ends it |
-| `[` and `]` | go to the previous or next tab |
-| `{` and `}` | move the active tab to the left or right; at the end of the tab bar, the tab goes to the other end |
-| `1` to `9` | go to tab 1 to 9 |
-| `n` and `p` | go to the next or previous thread |
-| `f` or `w` | find a thread by name (fuzzy search) |
-| `r` | rename the thread |
-| `X` | kill the thread (asks first) |
-| `D` | mark the thread as done, or remove the mark (see [Done threads and the archive](#done-threads-and-the-archive)) |
-| `G` | DevVM only: show the diff of the thread branch (see [Review before fetch](#review-before-fetch)) |
-| `g` | DevVM only: copy the thread branch into your repo |
-| `PgUp` or `u`, `PgDn` | scroll the pane up or down |
-| `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) |
-| `b` | show or hide the sidebar |
-| `e` | move to the sidebar |
-| `q` or `d` | close the IDE; threads continue to run |
-| `?` | show the help |
+Each key runs a named command.
+The command name is in the last column.
+You can change the keys in the [configuration](config.md#keys).
+
+| Key | Action | Command |
+|---|---|---|
+| `c` | open the composer to start a new thread | `thread.new` |
+| `t` | open a new tab with a shell | `tab.new` |
+| `v`, `%` or `\|` | split the pane to the right | `pane.split_right` |
+| `s`, `"` or `-` | split the pane down | `pane.split_down` |
+| `x` | close the pane; for the last pane of the thread, roboport asks first, because the thread stops | `pane.close` |
+| `z` | zoom the pane to the full tab, or restore the layout (the tab bar shows `[z]`) | `pane.zoom` |
+| `h` `j` `k` `l` | move to the pane on the left, below, above, right | `pane.focus_left`, `pane.focus_down`, `pane.focus_up`, `pane.focus_right` |
+| `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `<esc>` ends it | `pane.resize_left`, `pane.resize_down`, `pane.resize_up`, `pane.resize_right` |
+| `[` and `]` | go to the previous or next tab | `tab.prev`, `tab.next` |
+| `{` and `}` | move the active tab to the left or right; at the end of the tab bar, the tab goes to the other end | `tab.move_left`, `tab.move_right` |
+| `1` to `9` | go to tab 1 to 9 | `tab.select_1` to `tab.select_9` |
+| `n` and `p` | go to the next or previous thread | `thread.next`, `thread.prev` |
+| `f` or `w` | find a thread by name (fuzzy search) | `thread.find` |
+| `r` | rename the thread | `thread.rename` |
+| `X` | kill the thread (asks first) | `thread.kill` |
+| `D` | mark the thread as done, or remove the mark (see [Done threads and the archive](#done-threads-and-the-archive)) | `thread.toggle_done` |
+| `G` | DevVM only: show the diff of the thread branch (see [Review before fetch](#review-before-fetch)) | `devvm.review` |
+| `g` | DevVM only: copy the thread branch into your repo | `devvm.fetch` |
+| `<pageup>` or `u`, `<pagedown>` | scroll the pane up or down | `pane.scroll_up`, `pane.scroll_down` |
+| `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) | `pane.search` |
+| `b` | show or hide the sidebar | `sidebar.toggle` |
+| `e` | move to the sidebar | `sidebar.focus` |
+| `:` | open the command palette (see [The command palette](#the-command-palette)) | `palette.open` |
+| `q` or `d` | close the IDE; threads continue to run | `quit` |
+| `?` | show all keys; `j`, `k`, `<pagedown>` and `<pageup>` scroll a long list | `help` |
+
+Some commands have no key, for example `thread.archive`.
+Run them from the command palette, or give them a key in the configuration.
 
 ## Review before fetch
 Push the prefix key and `G` to look at the work of a DevVM thread before you fetch it.
@@ -232,36 +241,59 @@ Notes:
 - If you move to another pane, the search ends
 
 ## Keys without the prefix
-- `alt+h`, `alt+j`, `alt+k`, `alt+l`: move to the next pane in that direction
-  - From the leftmost pane, `alt+h` moves to the sidebar
-- `alt+n` and `alt+p`: go to the next or previous thread
-- `alt+1` to `alt+9`: go to tab 1 to 9
+| Key | Action | Command |
+|---|---|---|
+| `<a-h>`, `<a-j>`, `<a-k>`, `<a-l>` | move to the next pane in that direction; from the leftmost pane, `<a-h>` moves to the sidebar | `pane.focus_left`, `pane.focus_down`, `pane.focus_up`, `pane.focus_right` |
+| `<a-n>` and `<a-p>` | go to the next or previous thread | `thread.next`, `thread.prev` |
+| `<a-1>` to `<a-9>` | go to tab 1 to 9 | `tab.select_1` to `tab.select_9` |
 
 All other keys go to the program in the active pane.
 
+## The command palette
+The command palette shows the commands that you can use now, with their keys.
+
+1. Push the prefix key, then `:`
+2. Type a part of the command name, for example `split` or `pane.zoom`
+3. Push `<up>` or `<down>` (or `<c-p>`, `<c-n>`) to select a line
+4. Push `<cr>` to run the command; `<esc>` closes the palette
+
+The palette does not show commands that do nothing now.
+For example, `devvm.fetch` shows only for a DevVM thread, and `tab.next` shows only for a thread with 2 or more tabs.
+
+All ways to start a command go to the same command table:
+
+```mermaid
+flowchart LR
+    prefix["prefix key, then a key"] --> table["command table"]
+    direct["direct key, for example #lt;a-h#gt;"] --> table
+    sidebar["key in the sidebar"] --> table
+    palette["command palette"] --> table
+    mouse["mouse button or right-click menu"] --> table
+    config["[keys] in config.toml"] -. changes the keys .-> table
+    table --> action["roboport does the command"]
+```
+
 ## The sidebar
-Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key and `e`.
+Move to the sidebar with `<a-h>` from the leftmost pane, or with the prefix key and `e`.
 
-| Key | Action |
-|---|---|
-| `j` or `down` | select the next line, project rows included |
-| `k` or `up` | select the previous line, project rows included |
-| `enter` or `o` | open the selected thread, or open a "N more..." line, or fold a project |
-| `l`, `right` or `esc` | go back to the panes |
-| `c` or `n` | open the composer |
-| `space` or `tab` | fold or unfold the selected project, or the helper threads of the selected thread |
-| `/` | find a thread by name |
+The thread commands act on the thread of the selected row, not on the open thread.
+On a project row, the thread commands do nothing.
+The letter keys are also the keys of the right-click menu of the row, and they work as capital letters too.
+Change these keys in `[keys.sidebar]` (see [configuration](config.md#keys)).
 
-The other keys are the keys of the right-click menu of the selected row, so the same key does the same thing in the menu and in the sidebar:
-
-| Key | On a thread row | On a project row |
+| Key | Action | Command |
 |---|---|---|
-| `o` | open the thread | fold or unfold |
-| `r` | rename the thread | |
-| `d` or `D` | mark the thread as done, or remove the mark | |
-| `a` | archive the thread | |
-| `x` | kill the thread (asks first) | |
-| `f` | fold or unfold the helper threads (only a thread with helper threads) | fold or unfold the project |
+| `j` or `<down>` | select the next line, project rows included | `sidebar.down` |
+| `k` or `<up>` | select the previous line, project rows included | `sidebar.up` |
+| `<cr>` or `o` | open the selected thread, or open a "N more..." line, or fold a project | `sidebar.open` |
+| `<space>`, `<tab>` or `f` | fold or unfold the selected project, or the helper threads of the selected thread | `sidebar.fold` |
+| `l`, `<right>` or `<esc>` | go back to the panes | `sidebar.leave` |
+| `c` or `n` | open the composer | `thread.new` |
+| `/` | find a thread by name | `thread.find` |
+| `r` | rename the thread | `thread.rename` |
+| `d` | mark the thread as done, or remove the mark | `thread.toggle_done` |
+| `a` | archive the thread | `thread.archive` |
+| `x` | kill the thread (asks first) | `thread.kill` |
 
 A helper thread shows under its parent thread, with tree lines.
 A thread is a helper thread when:
@@ -338,20 +370,20 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 
 | Where | Mouse action | Key |
 |---|---|---|
-| Sidebar row | click: open the thread | `enter` |
+| Sidebar row | click: open the thread | `<cr>` |
 | Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `d`, `a`, `x`, `f` |
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
-| Project row | click: fold or unfold the project | `enter` |
+| Project row | click: fold or unfold the project | `<cr>` |
 | Project row | right-click: menu with fold (f) | `f` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |
 | Sidebar edge | drag: change the width | |
-| Sidebar edge | double-click: hide the sidebar | prefix `b` |
-| Strip at the left (sidebar hidden) | click: show the sidebar | prefix `b` |
-| Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
-| Tab | click: open; middle-click: close; wheel: next or previous tab; drag: move the tab (a mark shows the place; the move happens when you release the button); `alt` and drag: swap 2 tabs | prefix `[` `]`, prefix `{` `}` to move |
-| Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | prefix `t` |
-| `...` at the right end of the tab bar | point at it to show the buttons `\|` `-` `z` `x`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
+| Sidebar edge | double-click: hide the sidebar | `<prefix>b` |
+| Strip at the left (sidebar hidden) | click: show the sidebar | `<prefix>b` |
+| Line between panes | drag: move the line | `<prefix>H` `<prefix>J` `<prefix>K` `<prefix>L` |
+| Tab | click: open; middle-click: close; wheel: next or previous tab; drag: move the tab (a mark shows the place; the move happens when you release the button); `alt` and drag: swap 2 tabs | `<prefix>[` `<prefix>]`, `<prefix>{` `<prefix>}` to move |
+| Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | `<prefix>t` |
+| `...` at the right end of the tab bar | point at it to show the buttons `\|` `-` `z` `x`: split right, split down, zoom, close the active pane | `<prefix>v` `<prefix>s` `<prefix>z` `<prefix>x` |
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
 | Popup | click outside: close (not the composer, so your text stays) | `esc` |
 | Popup buttons | click: same as the key on the button | |

@@ -2,6 +2,7 @@
 
 mod app;
 mod clipboard;
+mod commands;
 mod images;
 mod keys;
 mod outer;
@@ -397,7 +398,7 @@ pub fn term_size() -> Size {
     terminal::size().map(|(w, h)| Size::new(w, h)).unwrap_or(Size::new(80, 24))
 }
 
-/// Parse a key like "ctrl+space", "enter" or "alt+h" into a protocol key event
+/// Parse a key in vim notation, like "<cr>", "<c-c>" or "a", into a protocol key event
 pub fn parse_key(spec: &str) -> Result<roboport_proto::KeyEvent> {
     let k = keys::KeySpec::parse(spec)?;
     keys::to_proto(&crossterm::event::KeyEvent::new(k.code, k.mods)).context("unsupported key")

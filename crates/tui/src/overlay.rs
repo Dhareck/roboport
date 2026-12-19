@@ -1,4 +1,4 @@
-//! Modal popups: composer, fuzzy picker, rename, confirm, help
+//! Modal popups: composer, fuzzy picker, command palette, rename, confirm, help
 
 use std::path::Path;
 
@@ -6,6 +6,7 @@ use roboport_core::config::{Config, ProjectFolder};
 use roboport_proto::text::{DiffLine, clean_text, diff_line_kind};
 use roboport_proto::{CommandSpec, Isolation, Review, SavedInfo, ThreadId, ThreadInfo};
 
+use crate::commands::Command;
 use crate::textbuf::TextBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,6 +190,18 @@ impl Picker {
     }
 }
 
+/// The command palette: a fuzzy list of commands
+pub struct Palette {
+    pub query: TextBuf,
+    pub selected: usize,
+}
+
+impl Palette {
+    pub fn new() -> Self {
+        Self { query: TextBuf::new("", false), selected: 0 }
+    }
+}
+
 pub fn label(s: &ThreadInfo) -> String {
     match &s.project {
         Some(p) => format!("{p} / {}", s.name),
@@ -230,11 +243,13 @@ pub fn filter<'a>(threads: impl Iterator<Item = &'a ThreadInfo>, query: &str) ->
 pub enum Overlay {
     Composer(Box<Composer>),
     Picker(Picker),
+    Palette(Palette),
     Rename(ThreadId, TextBuf),
     ConfirmKill(ThreadId),
     /// Threads that the last runner saved before it stopped
     Saved(Vec<SavedInfo>),
-    Help,
+    /// The key list, scrolled down by this many lines
+    Help(u16),
     /// Actions for one UI element, opened with a right click at the given cell
     Menu(Menu),
     /// Diff of a DevVM branch, with the choice to fetch
@@ -306,21 +321,10 @@ pub enum MenuTarget {
     Project(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuAction {
-    Open,
-    Rename,
-    ToggleDone,
-    Archive,
-    Delete,
-    ToggleFold,
-    ToggleProjectFold,
-}
-
 pub struct MenuItem {
     pub label: &'static str,
     pub key: char,
-    pub action: MenuAction,
+    pub action: Command,
 }
 
 pub struct Menu {

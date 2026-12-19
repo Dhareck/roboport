@@ -39,6 +39,17 @@ flowchart LR
 | `roboport-agent-cli` | `crates/agent-cli` | `roboport-agent`, the static agent API program in the VM |
 | `roboport` | `crates/cli` | the `roboport` program and all commands |
 
+## IDE commands
+All IDE actions are named commands, for example `pane.split_right`.
+- `Command` in `crates/tui/src/commands.rs` gives the id, the title, the group of a help row, and if the key repeats
+- `App::run_on` in `crates/tui/src/app/commands.rs` does the work; thread commands get the thread from the caller (the open thread, a sidebar row or a menu)
+- `Keymap` in `crates/tui/src/keys.rs` holds the default keys (`DEFAULTS` and `SIDEBAR_DEFAULTS`, in vim notation) and applies `[keys]` and `[keys.sidebar]` from the config; the which-key menu and the help read it
+- `KeySpec::parse` reads one key in vim notation, and `KeySpec::label` writes it back the same way
+- Mouse buttons, right-click menus and the command palette call the same commands
+
+To add a command: add a variant to `Command` and to `Command::ALL`, give it an id and a title, do its work in `run_on`, and add a default key in `DEFAULTS` or `SIDEBAR_DEFAULTS` if it needs one.
+Then add it to the tables in `docs/ide.md`.
+
 ## Protocol
 - A frame is a 4-byte little-endian length, then a `postcard` payload; the limit is 16 MiB
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
@@ -215,7 +226,7 @@ Use a separate runner, so tests do not touch your own threads:
 export ROBOPORT_RUNTIME_DIR=/tmp/rp-test/rt XDG_STATE_HOME=/tmp/rp-test/state
 mkdir -p /tmp/rp-test/rt && chmod 700 /tmp/rp-test/rt
 roboport new -s -d -n t1
-roboport thread send t1 "echo hello" -k enter
+roboport thread send t1 "echo hello" -k "<cr>"
 roboport thread capture t1
 roboport runner stop
 ```

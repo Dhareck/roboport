@@ -78,13 +78,27 @@ Done:
 No issue of phase 3 is open. Phase 3 is complete.
 
 ## Phase 4: Extend and configure (v1.4)
-Aim: you can shape roboport to your own way of work.
+Aim: you can shape roboport to your own way of work, and agents can use roboport better.
 
-- A command palette
-- Configuration in Lua
-- Skills or a similar way to give agents roboport knowledge
-- One agent API for all harnesses (open question)
+Done:
+- A command palette, named commands for all IDE actions, and the `[keys]` table to change the keys (#58)
+
+Planned, with an open issue:
+- Fast fill of the composer for a new thread: harness, isolation, runner, folder and name (#37)
+- A clear message when the program of a harness is not installed (#67)
+- Skills or a similar way to give agents roboport knowledge (#43)
+- One agent API for all harnesses (#40, open question)
+- Helper threads report back to the parent thread (#77, draft)
+- Wait for helper threads with `--wait` or a `wait` command (#78, draft)
+
+Planned, with no issue yet:
 - Support for other harnesses: OpenCode, Codex and a custom harness set in the config; you choose the harness in the composer
+
+Notes:
+- #77 and #78 extend the agent API, so they follow the decision in #40
+- #43 follows #40, because the skill text depends on the agent API
+- #67 comes before the new harnesses
+- The configuration stays in TOML; a scripting language is not part of this phase
 
 ## Phase 5: Reach (v2)
 Aim: roboport is useful on more than one machine.

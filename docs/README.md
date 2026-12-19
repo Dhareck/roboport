@@ -39,7 +39,7 @@ flowchart LR
 - _Naked thread_: a thread that runs directly on your machine, as your user
 - _DevVM thread_: a thread that runs in its own microVM
 - _Harness_: the agent program that a thread starts, for example `claude`
-- _Prefix key_: the key that starts a roboport command in the IDE; the default is `ctrl+space`
+- _Prefix key_: the key that starts a roboport command in the IDE; the default is `<c-space>` (ctrl+space)
 
 A thread holds tabs, and a tab holds panes:
 
