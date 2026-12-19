@@ -57,8 +57,20 @@ fn status_glyph(app: &App, s: AgentStatus, exit: Option<i32>, done: bool) -> Spa
         AgentStatus::Exited if exit.unwrap_or(0) != 0 => Span::styled("✗", Style::new().fg(th().error)),
         AgentStatus::Exited => Span::styled("✓", Style::new().fg(th().ok)),
         AgentStatus::Idle if done => Span::styled("◉", Style::new().fg(th().done)),
-        AgentStatus::Idle => Span::styled("○", Style::new().fg(th().dim)),
+        // The default state has no icon; the blank cell keeps the columns in line
+        AgentStatus::Idle => Span::raw(" "),
     }
+}
+
+/// A status icon with the colors swapped, so it shows on a colored background
+fn inverted(glyph: Span<'static>) -> Span<'static> {
+    let fg = glyph.style.fg.unwrap_or(th().dim);
+    Span::styled(format!(" {} ", glyph.content), glyph.style.fg(fg).bg(Color::Reset).add_modifier(Modifier::REVERSED))
+}
+
+/// A button: a color block with the text in the terminal background color
+fn button(color: Color) -> Style {
+    Style::new().fg(color).bg(Color::Reset).add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
 pub fn draw(f: &mut Frame, app: &mut App) {
@@ -445,7 +457,28 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         Some(Drag::Tab { from, to, .. }) if from != to => (Some(from), Some((to, to > from)), None),
         _ => (None, None, None),
     };
-    for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate() {
+    // With 1 tab the bar shows the tab like a window title: plain, with no number
+    let single = tabs.len() == 1;
+    if let [(title, status, exit, zoomed)] = tabs.as_slice() {
+        let mut parts = vec![Span::raw(" ")];
+        if *status != AgentStatus::Idle {
+            parts.push(status_glyph(app, *status, *exit, false));
+            parts.push(Span::raw(" "));
+        }
+        let mark = if *zoomed { "[z] " } else { "" };
+        // Leave room for the "+" and the pane buttons
+        let room = area.width.saturating_sub(24) as usize;
+        parts.push(Span::raw(format!("{mark}{}", truncate(title, room.saturating_sub(mark.len())))));
+        let w = parts.iter().map(|p| p.content.width() as u16).sum::<u16>();
+        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(0)));
+        x += w;
+        spans.extend(parts);
+    }
+    for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate().filter(|_| !single) {
+        if i > 0 {
+            spans.push(Span::styled("│", Style::new().fg(th().dim)));
+            x += 1;
+        }
         let mut style = if i == active {
             Style::new().fg(th().on_accent).bg(th().accent).add_modifier(Modifier::BOLD)
         } else if app.hover == Some(Hit::Tab(i)) {
@@ -460,56 +493,62 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         if lifted == Some(i) {
             style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
         }
-        let mut glyph = status_glyph(app, status, exit, false);
-        if swapping {
-            glyph.style = glyph.style.bg(th().attention);
-        } else if i == active {
-            glyph.style = glyph.style.bg(th().accent);
+        let edge = Style::new().fg(th().attention).add_modifier(Modifier::BOLD);
+        let mut parts = Vec::new();
+        match mark_at {
+            Some((at, false)) if at == i => parts.push(Span::styled("|", edge)),
+            _ if swap_pair.is_some_and(|(_, hi)| i == hi) => parts.push(Span::styled("<", style)),
+            _ => parts.push(Span::styled(" ", style)),
+        }
+        // On a colored tab the icon gets its own block, so its color stays visible
+        if status != AgentStatus::Idle {
+            let glyph = status_glyph(app, status, exit, false);
+            if i == active || swapping {
+                parts.push(inverted(glyph));
+            } else {
+                parts.push(glyph);
+            }
+            parts.push(Span::styled(" ", style));
         }
         let mark = if zoomed { "[z] " } else { "" };
-        let label = format!(" {} {}{} ", i + 1, mark, truncate(&title, 20));
-        let w = label.width() as u16 + glyph.content.width() as u16 + 1;
-        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
-        x += w;
-        let edge = Style::new().fg(th().attention).add_modifier(Modifier::BOLD);
-        match mark_at {
-            Some((at, false)) if at == i => spans.push(Span::styled("|", edge)),
-            _ if swap_pair.is_some_and(|(_, hi)| i == hi) => spans.push(Span::styled("<", style)),
-            _ => spans.push(Span::styled(" ", style)),
-        }
-        spans.push(glyph);
+        let label = format!("{} {}{} ", i + 1, mark, truncate(&title, 20));
         match mark_at {
             Some((at, true)) if at == i => {
-                spans.push(Span::styled(label.trim_end().to_owned(), style));
-                spans.push(Span::styled("|", edge));
+                parts.push(Span::styled(label.trim_end().to_owned(), style));
+                parts.push(Span::styled("|", edge));
             }
             _ if swap_pair.is_some_and(|(lo, _)| i == lo) => {
-                spans.push(Span::styled(label.trim_end().to_owned(), style));
-                spans.push(Span::styled(">", style));
+                parts.push(Span::styled(label.trim_end().to_owned(), style));
+                parts.push(Span::styled(">", style));
             }
-            _ => spans.push(Span::styled(label, style)),
+            _ => parts.push(Span::styled(label, style)),
         }
+        let w = parts.iter().map(|p| p.content.width() as u16).sum::<u16>();
+        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(i)));
+        x += w;
+        spans.extend(parts);
     }
-    let lit = |h: Hit| {
-        if app.hover == Some(h) {
-            Style::new().fg(th().accent).add_modifier(Modifier::BOLD)
-        } else {
-            Style::new().fg(th().dim)
-        }
-    };
-    if x + 3 <= area.x + area.width {
-        hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
+    let lit = |h: Hit| if app.hover == Some(h) { button(th().accent) } else { button(th().dim) };
+    if x + 4 <= area.x + area.width {
         // The hit area stays, so the pointer can find the hidden mark
-        let mark = if app.hover == Some(Hit::NewTab) { " + " } else { "   " };
-        spans.push(Span::styled(mark, lit(Hit::NewTab)));
+        if x > area.x {
+            spans.push(Span::raw(" "));
+            x += 1;
+        }
+        hits.push((Rect::new(x, area.y, 3, 1), Hit::NewTab));
+        if app.hover == Some(Hit::NewTab) {
+            spans.push(Span::styled(" + ", Style::new().fg(th().accent).add_modifier(Modifier::BOLD)));
+        } else {
+            spans.push(Span::raw("   "));
+        }
         x += 3;
     }
     // Buttons for the active pane, in the free space at the right end; they show when the pointer is there
     let buttons = [
-        (PaneAction::SplitRight, "[|]"),
-        (PaneAction::SplitDown, "[-]"),
-        (PaneAction::Zoom, "[z]"),
-        (PaneAction::Close, "[x]"),
+        (PaneAction::SplitRight, " | "),
+        (PaneAction::SplitDown, " - "),
+        (PaneAction::Zoom, " z "),
+        (PaneAction::Close, " x "),
     ];
     let bw = buttons.len() as u16 * 4;
     let end = area.x + area.width;
