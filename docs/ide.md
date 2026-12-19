@@ -87,19 +87,20 @@ stateDiagram-v2
 
 ## The prefix key
 Most roboport commands start with the prefix key.
-The default prefix key is `ctrl+space`.
+The default prefix key is `<c-space>` (ctrl+space).
+The docs and the IDE write keys in vim notation: `<c-a>` is ctrl+a, `<a-h>` is alt+h, and a capital letter is the shifted key (see [Key notation](config.md#key-notation)).
 Push the prefix key, release the prefix key, then push the command key.
 After the prefix key, a small menu shows all command keys.
 
-To send `ctrl+space` to the program in the pane, push the prefix key 2 times.
+To send `<c-space>` to the program in the pane, push the prefix key 2 times.
 
 ```mermaid
 flowchart LR
-    prefix["push ctrl+space"] --> menu["the menu shows the command keys"]
+    prefix["push the prefix key"] --> menu["the menu shows the command keys"]
     menu --> cmd["push a command key, for example v"]
     cmd --> action["roboport does the command"]
-    menu --> again["push ctrl+space again"]
-    again --> pane["ctrl+space goes to the program in the pane"]
+    menu --> again["push the prefix key again"]
+    again --> pane["the prefix key goes to the program in the pane"]
 ```
 
 ### Commands after the prefix key
@@ -116,7 +117,7 @@ You can change the keys in the [configuration](config.md#keys).
 | `x` | close the pane; for the last pane of the thread, roboport asks first, because the thread stops | `pane.close` |
 | `z` | zoom the pane to the full tab, or restore the layout (the tab bar shows `[z]`) | `pane.zoom` |
 | `h` `j` `k` `l` | move to the pane on the left, below, above, right | `pane.focus_left`, `pane.focus_down`, `pane.focus_up`, `pane.focus_right` |
-| `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `Esc` ends it | `pane.resize_left`, `pane.resize_down`, `pane.resize_up`, `pane.resize_right` |
+| `H` `J` `K` `L` | move the split line of the pane 1 column or row left, down, up, right; the menu stays open, so push the key again to repeat; `<esc>` ends it | `pane.resize_left`, `pane.resize_down`, `pane.resize_up`, `pane.resize_right` |
 | `[` and `]` | go to the previous or next tab | `tab.prev`, `tab.next` |
 | `{` and `}` | move the active tab to the left or right; at the end of the tab bar, the tab goes to the other end | `tab.move_left`, `tab.move_right` |
 | `1` to `9` | go to tab 1 to 9 | `tab.select_1` to `tab.select_9` |
@@ -127,13 +128,13 @@ You can change the keys in the [configuration](config.md#keys).
 | `D` | mark the thread as done, or remove the mark (see [Done threads and the archive](#done-threads-and-the-archive)) | `thread.toggle_done` |
 | `G` | DevVM only: show the diff of the thread branch (see [Review before fetch](#review-before-fetch)) | `devvm.review` |
 | `g` | DevVM only: copy the thread branch into your repo | `devvm.fetch` |
-| `PgUp` or `u`, `PgDn` | scroll the pane up or down | `pane.scroll_up`, `pane.scroll_down` |
+| `<pageup>` or `u`, `<pagedown>` | scroll the pane up or down | `pane.scroll_up`, `pane.scroll_down` |
 | `/` | search the scrollback of the pane (see [Search the scrollback](#search-the-scrollback)) | `pane.search` |
 | `b` | show or hide the sidebar | `sidebar.toggle` |
 | `e` | move to the sidebar | `sidebar.focus` |
 | `:` | open the command palette (see [The command palette](#the-command-palette)) | `palette.open` |
 | `q` or `d` | close the IDE; threads continue to run | `quit` |
-| `?` | show all keys; `j`, `k`, `PgDn` and `PgUp` scroll a long list | `help` |
+| `?` | show all keys; `j`, `k`, `<pagedown>` and `<pageup>` scroll a long list | `help` |
 
 Some commands have no key, for example `thread.archive`.
 Run them from the command palette, or give them a key in the configuration.
@@ -240,9 +241,9 @@ Notes:
 ## Keys without the prefix
 | Key | Action | Command |
 |---|---|---|
-| `alt+h`, `alt+j`, `alt+k`, `alt+l` | move to the next pane in that direction; from the leftmost pane, `alt+h` moves to the sidebar | `pane.focus_left`, `pane.focus_down`, `pane.focus_up`, `pane.focus_right` |
-| `alt+n` and `alt+p` | go to the next or previous thread | `thread.next`, `thread.prev` |
-| `alt+1` to `alt+9` | go to tab 1 to 9 | `tab.select_1` to `tab.select_9` |
+| `<a-h>`, `<a-j>`, `<a-k>`, `<a-l>` | move to the next pane in that direction; from the leftmost pane, `<a-h>` moves to the sidebar | `pane.focus_left`, `pane.focus_down`, `pane.focus_up`, `pane.focus_right` |
+| `<a-n>` and `<a-p>` | go to the next or previous thread | `thread.next`, `thread.prev` |
+| `<a-1>` to `<a-9>` | go to tab 1 to 9 | `tab.select_1` to `tab.select_9` |
 
 All other keys go to the program in the active pane.
 
@@ -251,8 +252,8 @@ The command palette shows the commands that you can use now, with their keys.
 
 1. Push the prefix key, then `:`
 2. Type a part of the command name, for example `split` or `pane.zoom`
-3. Push `up` or `down` (or `ctrl+p`, `ctrl+n`) to select a line
-4. Push `enter` to run the command; `esc` closes the palette
+3. Push `<up>` or `<down>` (or `<c-p>`, `<c-n>`) to select a line
+4. Push `<cr>` to run the command; `<esc>` closes the palette
 
 The palette does not show commands that do nothing now.
 For example, `devvm.fetch` shows only for a DevVM thread, and `tab.next` shows only for a thread with 2 or more tabs.
@@ -262,7 +263,7 @@ All ways to start a command go to the same command table:
 ```mermaid
 flowchart LR
     prefix["prefix key, then a key"] --> table["command table"]
-    direct["direct key, for example alt+h"] --> table
+    direct["direct key, for example #lt;a-h#gt;"] --> table
     sidebar["key in the sidebar"] --> table
     palette["command palette"] --> table
     mouse["mouse button or right-click menu"] --> table
@@ -271,19 +272,20 @@ flowchart LR
 ```
 
 ## The sidebar
-Move to the sidebar with `alt+h` from the leftmost pane, or with the prefix key and `e`.
+Move to the sidebar with `<a-h>` from the leftmost pane, or with the prefix key and `e`.
 
 The thread commands act on the thread of the selected row, not on the open thread.
 On a project row, the thread commands do nothing.
 The letter keys are also the keys of the right-click menu of the row, and they work as capital letters too.
+Change these keys in `[keys.sidebar]` (see [configuration](config.md#keys)).
 
 | Key | Action | Command |
 |---|---|---|
-| `j` or `down` | select the next line, project rows included | `sidebar.down` |
-| `k` or `up` | select the previous line, project rows included | `sidebar.up` |
-| `enter` or `o` | open the selected thread, or open a "N more..." line, or fold a project | `sidebar.open` |
-| `space`, `tab` or `f` | fold or unfold the selected project, or the helper threads of the selected thread | `sidebar.fold` |
-| `l`, `right` or `esc` | go back to the panes | `sidebar.leave` |
+| `j` or `<down>` | select the next line, project rows included | `sidebar.down` |
+| `k` or `<up>` | select the previous line, project rows included | `sidebar.up` |
+| `<cr>` or `o` | open the selected thread, or open a "N more..." line, or fold a project | `sidebar.open` |
+| `<space>`, `<tab>` or `f` | fold or unfold the selected project, or the helper threads of the selected thread | `sidebar.fold` |
+| `l`, `<right>` or `<esc>` | go back to the panes | `sidebar.leave` |
 | `c` or `n` | open the composer | `thread.new` |
 | `/` | find a thread by name | `thread.find` |
 | `r` | rename the thread | `thread.rename` |

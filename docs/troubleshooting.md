@@ -21,8 +21,13 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 - If `threads.json` exists already, roboport does not touch `sessions.json`; it shows only the threads in `threads.json`
 
 ### The prefix key does nothing
-- Your terminal or your desktop can catch `ctrl+space`, for example for an input method
-- Set another prefix key in the configuration, for example `prefix = "ctrl+b"`, then run `roboport runner stop`
+- Your terminal or your desktop can catch `<c-space>` (ctrl+space), for example for an input method
+- Set another prefix key in the configuration, for example `prefix = "<c-b>"`, then run `roboport runner stop`
+
+### The IDE stops with "[ui] prefix" or "[keys]" and "vim notation"
+- Keys in the configuration use vim notation since roboport 1.4
+- Change `prefix = "ctrl+space"` to `prefix = "<c-space>"`, and `"ctrl+b"` to `"<c-b>"`
+- See [Key notation](config.md#key-notation) for all key names
 
 ### Colors in a pane look wrong
 - Use a terminal with true color

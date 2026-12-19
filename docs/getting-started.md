@@ -34,7 +34,7 @@ roboport
 - The sidebar is empty, because no thread exists yet
 
 ## 3. Start a thread
-1. Push `ctrl+space`, then push `c`
+1. Push `<c-space>` (ctrl+space), then push `c`
    - The composer opens
 2. Type a prompt for the agent, for example `explain this repo`
 3. Push `enter`
@@ -43,11 +43,11 @@ roboport
 To start a shell instead of an agent, push `tab` to go to the Harness field, then select `shell` with `left` or `right`.
 
 ## 4. Learn the 5 most important keys
-- `ctrl+space` then `?`: show all keys
-- `ctrl+space` then `f`: find a thread by name
-- `alt+h`, `alt+j`, `alt+k`, `alt+l`: move between panes and the sidebar
-- `ctrl+space` then `v`: split the pane to the right
-- `ctrl+space` then `q`: close the IDE; the threads continue to run
+- `<c-space>` then `?`: show all keys
+- `<c-space>` then `f`: find a thread by name
+- `<a-h>`, `<a-j>`, `<a-k>`, `<a-l>` (alt+h and so on): move between panes and the sidebar
+- `<c-space>` then `v`: split the pane to the right
+- `<c-space>` then `q`: close the IDE; the threads continue to run
 
 ## 5. Come back later
 Run `roboport` again.
@@ -60,7 +60,7 @@ roboport thread ls
 roboport attach 3
 ```
 
-Push `ctrl+space` then `d` to detach.
+Push `<c-space>` then `d` to detach.
 
 ## 6. Start a thread from the command line
 ```bash

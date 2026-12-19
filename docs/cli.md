@@ -305,6 +305,7 @@ Key names:
 - `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`
 - `f1` to `f12`, and single letters or signs
 - Add `ctrl+`, `alt+` or `shift+` in front, for example `ctrl+c`
+- Keys in vim notation also work, for example `<c-c>` or `<a-h>` (see [Key notation](config.md#key-notation))
 
 ## roboport thread fetch
 ```bash

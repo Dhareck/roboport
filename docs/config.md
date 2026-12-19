@@ -7,7 +7,7 @@ The runner reads the file at its start, so run `roboport runner stop` after a ch
 ## Full example with the defaults
 ```toml
 [ui]
-prefix = "ctrl+space"
+prefix = "<c-space>"
 sidebar = true
 sidebar_width = 30
 collapse_idle_after = 3600
@@ -66,7 +66,7 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 ## [ui]
 | Setting | Default | Meaning |
 |---|---|---|
-| `prefix` | `"ctrl+space"` | the prefix key, for example `"ctrl+b"` or `"ctrl+a"` |
+| `prefix` | `"<c-space>"` | the prefix key in vim notation (see [Key notation](#key-notation)), for example `"<c-b>"` or `"<c-a>"` |
 | `sidebar` | `true` | show the sidebar when the IDE opens |
 | `sidebar_width` | `30` | the default sidebar width in columns; a width that you set with the mouse is kept in `ui.toml` and replaces it |
 | `collapse_idle_after` | `3600` | seconds of no activity before an idle thread goes into "N more..." |
@@ -83,28 +83,56 @@ The command names are in [The IDE](ide.md#commands-after-the-prefix-key), and th
 
 ```toml
 [keys]
-"prefix y" = "pane.zoom"          # the prefix key, then y
-"alt+z" = "pane.split_down"       # a direct key, with no prefix
-"sidebar R" = "thread.archive"    # a key while the sidebar has focus
-"prefix x" = "none"               # remove a default key
-```
+"<prefix>y" = "pane.zoom"         # the prefix key, then y
+"<a-z>" = "pane.split_down"       # alt+z, a direct key with no prefix
+"<prefix>x" = "none"              # remove a default key
 
-The first word of the key gives where the key works:
+[keys.sidebar]
+"R" = "thread.archive"            # shift+r while the sidebar has focus
+```
 
 | Key | Where it works |
 |---|---|
-| `"prefix KEY"` | after the prefix key |
-| `"sidebar KEY"` | while the sidebar has focus |
-| `"KEY"` | everywhere, with no prefix; the key does not go to the program in the pane |
+| `"<prefix>KEY"` in `[keys]` | after the prefix key |
+| `"KEY"` in `[keys]` | everywhere, with no prefix; the key does not go to the program in the pane |
+| `"KEY"` in `[keys.sidebar]` | while the sidebar has focus |
 
-- A key is a letter or sign, or a name: `space`, `enter`, `tab`, `esc`, `backspace`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `f1` to `f12`
-- Add `ctrl+`, `alt+` or `shift+` in front, for example `"alt+shift+x"`
-- Capital letters are different keys: `"prefix H"` is not `"prefix h"`, and `"prefix shift+h"` is the same as `"prefix H"`
 - A line replaces the default command of the same key; the other keys of that command stay
 - `"none"` removes the key
 - An unknown command or a key that is not correct stops the IDE with an error that names the key
 - A direct key takes the key from the programs in the panes, so use keys that your programs do not need
 - The prefix key itself is `prefix` in [ui]; push it 2 times to send it to the program in the pane
+
+### Key notation
+Keys use the vim notation.
+The IDE shows the keys in the same notation, in the menus, the help and the command palette.
+
+| Write | Key |
+|---|---|
+| `a` | the `a` key |
+| `A` | `shift+a`: a capital letter is the shifted key |
+| `<c-a>` | `ctrl+a` |
+| `<a-a>` or `<m-a>` | `alt+a` |
+| `<s-tab>` | `shift+tab` |
+| `<c-a-x>` | `ctrl+alt+x`: modifiers go one after the other |
+| `<a-H>` | `alt+shift+h` |
+| `<d-a>` | `super+a` |
+| `<prefix>` | the prefix key; only at the start of a key in `[keys]` |
+
+Key names go between `<` and `>`; case is not important in a name:
+
+| Name | Key |
+|---|---|
+| `<space>` | space |
+| `<cr>`, `<enter>` or `<return>` | enter |
+| `<esc>` | escape |
+| `<tab>` | tab |
+| `<bs>` | backspace |
+| `<del>`, `<insert>` | delete, insert |
+| `<up>`, `<down>`, `<left>`, `<right>` | the arrow keys |
+| `<home>`, `<end>`, `<pageup>`, `<pagedown>` | the movement keys |
+| `<f1>` to `<f24>` | the function keys |
+| `<lt>`, `<gt>`, `<bar>`, `<bslash>`, `<minus>` | `<`, `>`, `\|`, `\`, `-` |
 
 ## Themes
 The theme sets the colors of the IDE: the sidebar, the tab bar, the popups and the status icons.

@@ -43,10 +43,11 @@ flowchart LR
 All IDE actions are named commands, for example `pane.split_right`.
 - `Command` in `crates/tui/src/commands.rs` gives the id, the title, the group of a help row, and if the key repeats
 - `App::run_on` in `crates/tui/src/app/commands.rs` does the work; thread commands get the thread from the caller (the open thread, a sidebar row or a menu)
-- `Keymap` in `crates/tui/src/keys.rs` holds the default keys and applies `[keys]` from the config; the which-key menu and the help read it
+- `Keymap` in `crates/tui/src/keys.rs` holds the default keys (`DEFAULTS` and `SIDEBAR_DEFAULTS`, in vim notation) and applies `[keys]` and `[keys.sidebar]` from the config; the which-key menu and the help read it
+- `KeySpec::parse` reads one key in vim notation, and `KeySpec::label` writes it back the same way
 - Mouse buttons, right-click menus and the command palette call the same commands
 
-To add a command: add a variant to `Command` and to `Command::ALL`, give it an id and a title, do its work in `run_on`, and add a default key in `DEFAULTS` if it needs one.
+To add a command: add a variant to `Command` and to `Command::ALL`, give it an id and a title, do its work in `run_on`, and add a default key in `DEFAULTS` or `SIDEBAR_DEFAULTS` if it needs one.
 Then add it to the tables in `docs/ide.md`.
 
 ## Protocol
