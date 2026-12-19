@@ -27,6 +27,7 @@ For all problems, the runner log can help: `~/.local/state/roboport/runner.log`.
 ### The IDE stops with "[ui] prefix" or "[keys]" and "vim notation"
 - Keys in the configuration use vim notation since roboport 1.4
 - Change `prefix = "ctrl+space"` to `prefix = "<c-space>"`, and `"ctrl+b"` to `"<c-b>"`
+- `roboport thread send -k` also takes vim notation only: write `-k "<cr>"`, not `-k enter`
 - See [Key notation](config.md#key-notation) for all key names
 
 ### Colors in a pane look wrong

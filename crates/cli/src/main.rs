@@ -161,7 +161,7 @@ enum ThreadCmd {
         target: String,
         /// Text to type
         text: Option<String>,
-        /// Keys to press after the text, like "enter" or "ctrl+c" (repeatable)
+        /// Keys to press after the text, in vim notation like "<cr>" or "<c-c>" (repeatable)
         #[arg(short, long = "key")]
         keys: Vec<String>,
     },

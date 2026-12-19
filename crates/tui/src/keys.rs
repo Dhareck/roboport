@@ -108,42 +108,6 @@ impl KeySpec {
         Ok(Self::norm(code, mods))
     }
 
-    /// The `ctrl+c` form of `roboport thread send -k`
-    pub fn parse_plus(spec: &str) -> Result<Self> {
-        let mut mods = CM::NONE;
-        let parts: Vec<&str> = spec.split('+').map(str::trim).collect();
-        let (key, mod_parts) = parts.split_last().unwrap();
-        for m in mod_parts {
-            mods |= match m.to_ascii_lowercase().as_str() {
-                "ctrl" | "c" => CM::CONTROL,
-                "alt" | "a" | "meta" | "m" => CM::ALT,
-                "shift" | "s" => CM::SHIFT,
-                "super" => CM::SUPER,
-                other => bail!("unknown modifier '{other}' in key '{spec}'"),
-            };
-        }
-        let code = match key.to_ascii_lowercase().as_str() {
-            "space" => CK::Char(' '),
-            "enter" => CK::Enter,
-            "tab" => CK::Tab,
-            "esc" | "escape" => CK::Esc,
-            "backspace" | "bs" => CK::Backspace,
-            "up" => CK::Up,
-            "down" => CK::Down,
-            "left" => CK::Left,
-            "right" => CK::Right,
-            "home" => CK::Home,
-            "end" => CK::End,
-            "pgup" | "pageup" => CK::PageUp,
-            "pgdn" | "pagedown" => CK::PageDown,
-            "delete" | "del" => CK::Delete,
-            f if f.len() > 1 && f.starts_with('f') && f[1..].parse::<u8>().is_ok() => CK::F(f[1..].parse().unwrap()),
-            _ if key.chars().count() == 1 => CK::Char(key.chars().next().unwrap()),
-            other => bail!("unknown key '{other}' in key '{spec}'"),
-        };
-        Ok(Self::norm(code, mods))
-    }
-
     /// `shift+h` is `H`, so a spec and a key event compare with `==`
     fn norm(code: CK, mods: CM) -> Self {
         // Some terminals send ctrl+space as NUL, which crossterm reports as ctrl+@ or ctrl+2
@@ -541,11 +505,5 @@ mod tests {
         let b = KeySpec::parse("<c-b>").unwrap();
         assert!(b.matches(&CKE::new(CK::Char('b'), CM::CONTROL)));
         assert_eq!(b.label(), "<c-b>");
-    }
-
-    #[test]
-    fn send_keys_keep_the_plus_form() {
-        assert_eq!(KeySpec::parse_plus("ctrl+c").unwrap(), KeySpec::parse("<c-c>").unwrap());
-        assert!(KeySpec::parse_plus("hyper+x").is_err());
     }
 }

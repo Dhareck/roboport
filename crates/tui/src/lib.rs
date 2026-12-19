@@ -398,12 +398,8 @@ pub fn term_size() -> Size {
     terminal::size().map(|(w, h)| Size::new(w, h)).unwrap_or(Size::new(80, 24))
 }
 
-/// Parse a key like "ctrl+space", "enter" or "alt+h", or one in vim notation like "<c-space>", into a protocol key event
+/// Parse a key in vim notation, like "<cr>", "<c-c>" or "a", into a protocol key event
 pub fn parse_key(spec: &str) -> Result<roboport_proto::KeyEvent> {
-    let k = if spec.len() > 1 && spec.starts_with('<') {
-        keys::KeySpec::parse(spec)?
-    } else {
-        keys::KeySpec::parse_plus(spec)?
-    };
+    let k = keys::KeySpec::parse(spec)?;
     keys::to_proto(&crossterm::event::KeyEvent::new(k.code, k.mods)).context("unsupported key")
 }
