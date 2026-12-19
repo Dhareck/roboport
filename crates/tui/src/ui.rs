@@ -457,9 +457,24 @@ fn draw_tabbar(f: &mut Frame, app: &mut App, area: Rect) {
         Some(Drag::Tab { from, to, .. }) if from != to => (Some(from), Some((to, to > from)), None),
         _ => (None, None, None),
     };
-    // With 1 tab the bar shows no tab, only the buttons; a zoomed tab still shows its [z] mark
-    let show_tabs = tabs.len() > 1 || tabs.iter().any(|t| t.3);
-    for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate().filter(|_| show_tabs) {
+    // With 1 tab the bar shows the tab like a window title: plain, with no number
+    let single = tabs.len() == 1;
+    if let [(title, status, exit, zoomed)] = tabs.as_slice() {
+        let mut parts = vec![Span::raw(" ")];
+        if *status != AgentStatus::Idle {
+            parts.push(status_glyph(app, *status, *exit, false));
+            parts.push(Span::raw(" "));
+        }
+        let mark = if *zoomed { "[z] " } else { "" };
+        // Leave room for the "+" and the pane buttons
+        let room = area.width.saturating_sub(24) as usize;
+        parts.push(Span::raw(format!("{mark}{}", truncate(title, room.saturating_sub(mark.len())))));
+        let w = parts.iter().map(|p| p.content.width() as u16).sum::<u16>();
+        hits.push((Rect::new(x, area.y, w, 1), Hit::Tab(0)));
+        x += w;
+        spans.extend(parts);
+    }
+    for (i, (title, status, exit, zoomed)) in tabs.into_iter().enumerate().filter(|_| !single) {
         if i > 0 {
             spans.push(Span::styled("│", Style::new().fg(th().dim)));
             x += 1;

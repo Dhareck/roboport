@@ -1350,16 +1350,24 @@ fn draw_rows(app: &mut App) -> (ratatui::Terminal<ratatui::backend::TestBackend>
 }
 
 #[test]
-fn one_tab_shows_only_the_buttons() {
+fn one_tab_shows_like_a_window_title() {
     let (mut app, _rx) = two_tab_app();
-    app.threads.get_mut(&1).unwrap().tabs.truncate(1);
+    let s = app.threads.get_mut(&1).unwrap();
+    s.tabs.truncate(1);
+    s.tabs[0].panes[0].title = "nvim".into();
+    s.tabs[0].panes[0].status = AgentStatus::Waiting;
     let full = Rect::new(0, 0, 80, 20);
     // The row stays for the buttons when the mouse is on
     assert!(app.areas(full).tabbar.is_some());
-    let (_, rows) = draw_rows(&mut app);
-    assert!(!rows[0].contains('1'), "{}", rows[0]);
+    let (t, rows) = draw_rows(&mut app);
+    // No number and no highlight
+    assert!(rows[0].starts_with("» ● nvim"), "{}", rows[0]);
+    let buf = t.backend().buffer();
+    let x = rows[0].chars().position(|c| c == 'n').unwrap() as u16;
+    assert_eq!(buf[(x, 0)].bg, ratatui::style::Color::Reset);
+    assert!(!buf[(x - 2, 0)].modifier.contains(ratatui::style::Modifier::REVERSED));
     assert!(app.hits.iter().any(|(_, h)| *h == Hit::NewTab));
-    assert!(!app.hits.iter().any(|(_, h)| matches!(h, Hit::Tab(_))));
+    assert!(app.hits.iter().any(|(_, h)| *h == Hit::Tab(0)));
     app.config.ui.mouse = false;
     assert!(app.areas(full).tabbar.is_none());
 }
