@@ -8,7 +8,7 @@ use crossterm::event::{
     Event, KeyCode as CK, KeyEvent as CKE, KeyModifiers as CM, MouseButton as CMB, MouseEvent as CME, MouseEventKind,
 };
 use ratatui::layout::Rect;
-use roboport_core::config::Config;
+use roboport_core::config::{Config, TabbarPosition};
 use roboport_core::layout::{self, Direction};
 use roboport_proto::agent::ApprovalInfo;
 use roboport_proto::*;
@@ -311,8 +311,12 @@ impl App {
         let zoomed = |s: &ThreadInfo| s.active_tab().is_some_and(|t| t.zoomed.is_some());
         let bar = |s: &ThreadInfo| self.config.ui.mouse || s.tabs.len() > 1 || zoomed(s);
         if self.thread().is_some_and(bar) && main.height > 2 {
-            tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
-            main.y += 1;
+            if self.config.ui.tabbar_position == TabbarPosition::Bottom {
+                tabbar = Some(Rect::new(main.x, main.y + main.height - 1, main.width, 1));
+            } else {
+                tabbar = Some(Rect::new(main.x, main.y, main.width, 1));
+                main.y += 1;
+            }
             main.height -= 1;
         }
         Areas { sidebar, handle, tabbar, panes: main, approval }

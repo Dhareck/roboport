@@ -14,7 +14,7 @@ See [the demo folder](../demos/README.md) for the tape and for the command that 
 ![The IDE screen, with the sidebar, the tab bar, 2 panes, the prefix menu and the sidebar footer](img/ide-screen.svg)
 
 - **Sidebar** (left): projects, and the threads of each project, with a status icon
-- **Tab bar** (top right): the tabs of the active thread, each with a status icon
+- **Tab bar** (top right, or bottom right with `tabbar_position = "bottom"`): the tabs of the active thread, each with a status icon; a dim `│` separates the tabs
 - **Panes** (right): the terminals of the active tab, with a 1-cell line between panes
 - **Sidebar footer** (bottom left): the latest message, for example "fetched ..." or "review asks a question", or else the roboport name and version
 - **Approval band** (bottom, full width): shows only when an agent in a DevVM asks for more access; see [Approvals](#approvals)
@@ -34,7 +34,7 @@ The sidebar:
 - keeps a name that you set with rename or `-n`
 
 ## Status icons
-- `○` (dim): idle; the agent does not work and does not wait for you
+- no icon: idle; the agent does not work and does not wait for you
 - spinner: working; the agent shows a spinner in its title, or reports progress
 - `●` (orange): the agent waits for a permission decision
 - `◆` (orange): Claude waits for you to approve a plan
@@ -43,6 +43,8 @@ The sidebar:
 - `◉` (blue, theme color `done`): the thread is marked as done and the agent is idle
 - `✓` (green): the program stopped with exit code 0
 - `✗` (red): the program stopped with an error
+
+On the active tab, the icon shows in a block of its color, with the icon in the terminal background color, so that the icon stays visible on the highlighted tab.
 
 The orange and blue icons need one of these:
 - the Claude Code hooks of the `claude` harness (see `hooks` in the [configuration](config.md#harnessname))
@@ -368,20 +370,20 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 
 | Where | Mouse action | Key |
 |---|---|---|
-| Sidebar row | click: open the thread | `enter` |
+| Sidebar row | click: open the thread | `<cr>` |
 | Sidebar row | right-click: menu with open (o), rename (r), mark done (d), archive (a), delete (x) and fold (f); while the menu is open, push the key of an entry to do it | `o`, `r`, `d`, `a`, `x`, `f` |
 | Sidebar row | middle-click: kill the thread (asks first) | `x` |
 | Sidebar row | wheel: move the selection | `j`, `k` |
-| Project row | click: fold or unfold the project | `enter` |
+| Project row | click: fold or unfold the project | `<cr>` |
 | Project row | right-click: menu with fold (f) | `f` |
 | `+` at the right end of a project row | point at the row to show the `+`, then click: open the composer at the folder of the most recent thread in the project | |
 | Sidebar edge | drag: change the width | |
-| Sidebar edge | double-click: hide the sidebar | prefix `b` |
-| Strip at the left (sidebar hidden) | click: show the sidebar | prefix `b` |
-| Line between panes | drag: move the line | prefix `H` `J` `K` `L` |
-| Tab | click: open; middle-click: close; wheel: next or previous tab; drag: move the tab (a mark shows the place; the move happens when you release the button); `alt` and drag: swap 2 tabs | prefix `[` `]`, prefix `{` `}` to move |
-| Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | prefix `t` |
-| `...` at the right end of the tab bar | point at it to show `[|]` `[-]` `[z]` `[x]`: split right, split down, zoom, close the active pane | prefix `v` `s` `z` `x` |
+| Sidebar edge | double-click: hide the sidebar | `<prefix>b` |
+| Strip at the left (sidebar hidden) | click: show the sidebar | `<prefix>b` |
+| Line between panes | drag: move the line | `<prefix>H` `<prefix>J` `<prefix>K` `<prefix>L` |
+| Tab | click: open; middle-click: close; wheel: next or previous tab; drag: move the tab (a mark shows the place; the move happens when you release the button); `alt` and drag: swap 2 tabs | `<prefix>[` `<prefix>]`, `<prefix>{` `<prefix>}` to move |
+| Space after the last tab | point at the first 3 cells to show `+`, then click to open a new tab | `<prefix>t` |
+| `...` at the right end of the tab bar | point at it to show the buttons `\|` `-` `z` `x`: split right, split down, zoom, close the active pane | `<prefix>v` `<prefix>s` `<prefix>z` `<prefix>x` |
 | Pane | click, drag and wheel: roboport sends them to the program, or scrolls the pane | |
 | Popup | click outside: close (not the composer, so your text stays) | `esc` |
 | Popup buttons | click: same as the key on the button | |
@@ -389,7 +391,9 @@ When the pointer is over a part of the IDE, the sidebar footer shows what a clic
 | Composer | click a field to select it; click a choice to change it | `tab`, `left`, `right` |
 
 Notes:
-- The tab bar is always visible when `mouse` is on, so the buttons are always in reach.
+- The tab bar row is always there when `mouse` is on, so the buttons are always in reach.
+- With only 1 tab, the tab bar shows the tab like a window title: its status icon and title, with no number and no highlight.
+- The pane buttons show as blocks of color; the button under the pointer gets the accent color. The `+` is plain text in the accent color.
 - The pane buttons use only free space in the tab bar; if the tabs fill the bar, there are no pane buttons.
 - When you drag a tab, it takes the place of the tab under the pointer, and the tabs between shift; if you hold `alt`, the 2 tabs swap places and the other tabs stay (both tabs get the same bright color, and `>` and `<` marks point from one tab to the other); a drag past the end of the tab bar moves the tab to the first or last place
 - Closing the last tab or the last pane asks first, because that kills the thread.

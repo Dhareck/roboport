@@ -10,6 +10,7 @@ The runner reads the file at its start, so run `roboport runner stop` after a ch
 prefix = "<c-space>"
 sidebar = true
 sidebar_width = 30
+tabbar_position = "top"
 collapse_idle_after = 3600
 notifications = true
 mouse = true
@@ -69,9 +70,10 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `prefix` | `"<c-space>"` | the prefix key in vim notation (see [Key notation](#key-notation)), for example `"<c-b>"` or `"<c-a>"` |
 | `sidebar` | `true` | show the sidebar when the IDE opens |
 | `sidebar_width` | `30` | the default sidebar width in columns; a width that you set with the mouse is kept in `ui.toml` and replaces it |
+| `tabbar_position` | `"top"` | where the tab bar shows: `"top"` (above the panes) or `"bottom"` (below the panes) |
 | `collapse_idle_after` | `3600` | seconds of no activity before an idle thread goes into "N more..." |
 | `notifications` | `true` | send desktop notifications with `notify-send`, from the IDE or, with no IDE open, from the runner |
-| `mouse` | `true` | use the mouse in the IDE; this also shows the tab bar with its buttons at all times |
+| `mouse` | `true` | use the mouse in the IDE; this also keeps the tab bar row with its buttons at all times, also with 1 tab |
 | `set_title` | `true` | set the title of the terminal window or tab; see [Terminal title](ide.md#terminal-title) |
 | `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
 | `theme` | `"terminal"` | the colors of the IDE; see [Themes](#themes) |

@@ -1404,3 +1404,73 @@ fn sidebar_keys_act_on_the_selected_row() {
     app.on_event(key(CK::Char('r')));
     assert!(matches!(&app.overlay, Some(Overlay::Rename(2, b)) if b.text == "other"));
 }
+
+fn draw_rows(app: &mut App) -> (ratatui::Terminal<ratatui::backend::TestBackend>, Vec<String>) {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    app.term_size = Size::new(80, 20);
+    app.sidebar_visible = false;
+    t.draw(|f| crate::ui::draw(f, app)).unwrap();
+    let buf = t.backend().buffer().clone();
+    let rows = (0..20).map(|y| (0..80).map(|x| buf[(x, y)].symbol().to_owned()).collect()).collect();
+    (t, rows)
+}
+
+#[test]
+fn one_tab_shows_like_a_window_title() {
+    let (mut app, _rx) = two_tab_app();
+    let s = app.threads.get_mut(&1).unwrap();
+    s.tabs.truncate(1);
+    s.tabs[0].panes[0].title = "nvim".into();
+    s.tabs[0].panes[0].status = AgentStatus::Waiting;
+    let full = Rect::new(0, 0, 80, 20);
+    // The row stays for the buttons when the mouse is on
+    assert!(app.areas(full).tabbar.is_some());
+    let (t, rows) = draw_rows(&mut app);
+    // No number and no highlight
+    assert!(rows[0].starts_with("» ● nvim"), "{}", rows[0]);
+    let buf = t.backend().buffer();
+    let x = rows[0].chars().position(|c| c == 'n').unwrap() as u16;
+    assert_eq!(buf[(x, 0)].bg, ratatui::style::Color::Reset);
+    assert!(!buf[(x - 2, 0)].modifier.contains(ratatui::style::Modifier::REVERSED));
+    assert!(app.hits.iter().any(|(_, h)| *h == Hit::NewTab));
+    assert!(app.hits.iter().any(|(_, h)| *h == Hit::Tab(0)));
+    app.config.ui.mouse = false;
+    assert!(app.areas(full).tabbar.is_none());
+}
+
+#[test]
+fn tabs_have_a_separator_and_idle_tabs_no_icon() {
+    let (mut app, _rx) = two_tab_app();
+    let (_, rows) = draw_rows(&mut app);
+    assert_eq!(rows[0].matches('│').count(), 1, "{}", rows[0]);
+    assert!(rows[0].starts_with("» 1  │ 2  "), "{}", rows[0]);
+    assert!(!rows[0].contains('○'), "{}", rows[0]);
+}
+
+#[test]
+fn the_active_tab_icon_is_inverted() {
+    let (mut app, _rx) = two_tab_app();
+    for t in &mut app.threads.get_mut(&1).unwrap().tabs {
+        t.panes[0].status = AgentStatus::Waiting;
+    }
+    let (t, rows) = draw_rows(&mut app);
+    let buf = t.backend().buffer();
+    let dots: Vec<u16> = (0..80).filter(|&x| buf[(x, 0)].symbol() == "●").collect();
+    assert_eq!(dots.len(), 2, "{}", rows[0]);
+    let reversed = |x: u16| buf[(x, 0)].modifier.contains(ratatui::style::Modifier::REVERSED);
+    assert!(reversed(dots[0]));
+    assert!(!reversed(dots[1]));
+    assert_eq!(buf[(dots[0], 0)].fg, crate::theme::th().waiting);
+}
+
+#[test]
+fn the_tab_bar_can_go_below_the_panes() {
+    let (mut app, _rx) = two_tab_app();
+    app.config.ui.tabbar_position = roboport_core::config::TabbarPosition::Bottom;
+    app.sidebar_visible = false;
+    let a = app.areas(Rect::new(0, 0, 80, 20));
+    assert_eq!(a.tabbar.unwrap().y, 19);
+    assert_eq!((a.panes.y, a.panes.height), (0, 19));
+    let (_, rows) = draw_rows(&mut app);
+    assert!(rows[19].contains('│'), "{}", rows[19]);
+}
