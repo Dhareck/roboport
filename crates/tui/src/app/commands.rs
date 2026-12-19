@@ -197,12 +197,12 @@ impl App {
         v.into_iter().map(|(_, _, c)| c).collect()
     }
 
-    /// The key of a command for the palette: a direct key, else the prefix key and its key
+    /// The key of a command for the palette: a direct key, else `<prefix>` and its key
     pub fn key_label(&self, cmd: Command) -> Option<String> {
         if let Some(k) = self.keymap.keys_for(KeyContext::Global, cmd).into_iter().next() {
             return Some(k);
         }
         let k = self.keymap.keys_for(KeyContext::Prefix, cmd).into_iter().next()?;
-        Some(format!("{} {k}", self.prefix.label()))
+        Some(format!("<prefix>{k}"))
     }
 }

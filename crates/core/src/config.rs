@@ -15,8 +15,19 @@ pub struct Config {
     pub devvm: DevVm,
     /// DevVM settings per project, from `[project.NAME]`; only this file can set them
     pub project: BTreeMap<String, ProjectSettings>,
-    /// Key bindings of the IDE: "prefix v" = "pane.split_right", or "none" to remove a default
-    pub keys: BTreeMap<String, String>,
+    /// Key bindings of the IDE, in vim notation
+    pub keys: Keys,
+}
+
+/// `[keys]`: key -> command id, or "none" to remove a default binding
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Keys {
+    /// `[keys.sidebar]`: keys while the sidebar has focus, like "r" = "thread.rename"
+    pub sidebar: BTreeMap<String, String>,
+    /// Direct keys like "<a-h>", and keys after the prefix like "<prefix>v"
+    #[serde(flatten)]
+    pub main: BTreeMap<String, String>,
 }
 
 /// DevVM settings of one project. A setting that is not set keeps the `[devvm]` value
@@ -170,7 +181,7 @@ impl Default for DevVm {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ui {
-    /// Prefix key, e.g. "ctrl+space", "ctrl+b"
+    /// Prefix key in vim notation, e.g. "<c-space>", "<c-b>"
     pub prefix: String,
     pub sidebar: bool,
     pub sidebar_width: u16,
@@ -290,7 +301,7 @@ impl Harness {
 impl Default for Ui {
     fn default() -> Self {
         Self {
-            prefix: "ctrl+space".into(),
+            prefix: "<c-space>".into(),
             sidebar: true,
             sidebar_width: 30,
             collapse_idle_after: 3600,
@@ -344,7 +355,7 @@ impl Default for Config {
             harness,
             devvm: DevVm::default(),
             project: BTreeMap::new(),
-            keys: BTreeMap::new(),
+            keys: Keys::default(),
         }
     }
 }
@@ -416,7 +427,7 @@ mod tests {
     #[test]
     fn empty_config_has_defaults() {
         let c = Config::parse("").unwrap();
-        assert_eq!(c.ui.prefix, "ctrl+space");
+        assert_eq!(c.ui.prefix, "<c-space>");
         assert!(c.harness.contains_key("claude"));
         assert!(c.ui.set_title);
     }
@@ -466,17 +477,25 @@ mod tests {
         let c = Config::parse(
             r#"
             [ui]
-            prefix = "ctrl+b"
+            prefix = "<c-b>"
             [harness.qwen]
             command = ["qwen-code"]
             env = { FOO = "1" }
             "#,
         )
         .unwrap();
-        assert_eq!(c.ui.prefix, "ctrl+b");
+        assert_eq!(c.ui.prefix, "<c-b>");
         assert!(c.harness.contains_key("claude"));
         assert_eq!(c.harness["qwen"].env["FOO"], "1");
         assert!(c.harness["qwen"].prompt_arg);
+    }
+
+    #[test]
+    fn keys_table_has_a_sidebar_table() {
+        let c = Config::parse("[keys]\n\"<prefix>v\" = \"pane.zoom\"\n[keys.sidebar]\nr = \"none\"\n").unwrap();
+        assert_eq!(c.keys.main["<prefix>v"], "pane.zoom");
+        assert_eq!(c.keys.sidebar["r"], "none");
+        assert!(!c.keys.main.contains_key("sidebar"));
     }
 
     #[test]

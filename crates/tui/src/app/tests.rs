@@ -1368,16 +1368,16 @@ fn palette_hides_commands_that_do_not_apply() {
     assert!(has(&app, Command::DevvmFetch));
     // The command id matches too
     assert_eq!(app.palette_items("devvm.fetch").first(), Some(&Command::DevvmFetch));
-    assert_eq!(app.key_label(Command::SplitRight).as_deref(), Some("ctrl+space v"));
-    assert_eq!(app.key_label(Command::FocusLeft).as_deref(), Some("alt+h"));
+    assert_eq!(app.key_label(Command::SplitRight).as_deref(), Some("<prefix>v"));
+    assert_eq!(app.key_label(Command::FocusLeft).as_deref(), Some("<a-h>"));
 }
 
 #[test]
 fn config_keys_change_the_bindings() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut cfg = Config::default();
-    cfg.keys.insert("prefix v".into(), "pane.zoom".into());
-    cfg.keys.insert("alt+z".into(), "pane.split_down".into());
+    cfg.keys.main.insert("<prefix>v".into(), "pane.zoom".into());
+    cfg.keys.main.insert("<a-z>".into(), "pane.split_down".into());
     let mut app = App::new(Mode::Ide, cfg, "/".into(), tx).unwrap();
     let tab =
         TabInfo { id: 1, name: "1".into(), layout: Layout::Pane(5), active_pane: 5, zoomed: None, panes: Vec::new() };
@@ -1390,7 +1390,7 @@ fn config_keys_change_the_bindings() {
     assert_eq!(msgs[0], ClientMsg::ToggleZoom(5));
     assert!(matches!(msgs[1], ClientMsg::Split { pane: 5, dir: SplitDir::Vertical, .. }));
     let mut bad = Config::default();
-    bad.keys.insert("prefix v".into(), "pane.nope".into());
+    bad.keys.main.insert("<prefix>v".into(), "pane.nope".into());
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     assert!(App::new(Mode::Ide, bad, "/".into(), tx).is_err());
 }

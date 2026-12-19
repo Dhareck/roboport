@@ -546,8 +546,8 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
             Line::from(""),
             Line::from(Span::styled("roboport", Style::new().fg(th().accent).add_modifier(Modifier::BOLD))),
             Line::from(""),
-            Line::from(format!("{} c   start a new thread", app.prefix.label())),
-            Line::from(format!("{} ?   all keys", app.prefix.label())),
+            Line::from(format!("{}c   start a new thread", app.prefix.label())),
+            Line::from(format!("{}?   all keys", app.prefix.label())),
         ];
         let r = centered(area, 40, 6);
         f.render_widget(Paragraph::new(text).centered(), r);
@@ -576,7 +576,7 @@ fn draw_panes(f: &mut Frame, app: &mut App, area: Rect) {
         if let Some(p) = tab.panes.iter().find(|p| p.id == *id)
             && let Some(code) = p.exit_code
         {
-            let tag = format!(" exited ({code}) - {} x to close ", app.prefix.label());
+            let tag = format!(" exited ({code}) - {}x to close ", app.prefix.label());
             let y = r.y + r.height.saturating_sub(1);
             buf.set_string(r.x, y, tag, Style::new().add_modifier(Modifier::REVERSED));
         }

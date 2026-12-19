@@ -188,7 +188,7 @@ pub fn now() -> u64 {
 
 impl App {
     pub fn new(mode: Mode, config: Config, cwd: PathBuf, tx: UnboundedSender<ClientMsg>) -> anyhow::Result<Self> {
-        let prefix = KeySpec::parse(&config.ui.prefix)?;
+        let prefix = KeySpec::parse(&config.ui.prefix).map_err(|e| anyhow::anyhow!("[ui] prefix: {e}"))?;
         let keymap = Keymap::new(&config.keys)?;
         let (clicks, clicked) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
