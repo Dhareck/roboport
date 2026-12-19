@@ -76,6 +76,36 @@ CLAUDE_CODE_OAUTH_TOKEN = "claude"
 | `project_dirs` | `[]` | folders that hold your projects; the composer Dir field finds their subfolders |
 | `theme` | `"terminal"` | the colors of the IDE; see [Themes](#themes) |
 
+## [keys]
+The `[keys]` table changes the keys of the IDE.
+Each line binds one key to one command.
+The command names are in [The IDE](ide.md#commands-after-the-prefix-key), and the command palette shows them too.
+
+```toml
+[keys]
+"prefix y" = "pane.zoom"          # the prefix key, then y
+"alt+z" = "pane.split_down"       # a direct key, with no prefix
+"sidebar R" = "thread.archive"    # a key while the sidebar has focus
+"prefix x" = "none"               # remove a default key
+```
+
+The first word of the key gives where the key works:
+
+| Key | Where it works |
+|---|---|
+| `"prefix KEY"` | after the prefix key |
+| `"sidebar KEY"` | while the sidebar has focus |
+| `"KEY"` | everywhere, with no prefix; the key does not go to the program in the pane |
+
+- A key is a letter or sign, or a name: `space`, `enter`, `tab`, `esc`, `backspace`, `up`, `down`, `left`, `right`, `home`, `end`, `pgup`, `pgdn`, `delete`, `f1` to `f12`
+- Add `ctrl+`, `alt+` or `shift+` in front, for example `"alt+shift+x"`
+- Capital letters are different keys: `"prefix H"` is not `"prefix h"`, and `"prefix shift+h"` is the same as `"prefix H"`
+- A line replaces the default command of the same key; the other keys of that command stay
+- `"none"` removes the key
+- An unknown command or a key that is not correct stops the IDE with an error that names the key
+- A direct key takes the key from the programs in the panes, so use keys that your programs do not need
+- The prefix key itself is `prefix` in [ui]; push it 2 times to send it to the program in the pane
+
 ## Themes
 The theme sets the colors of the IDE: the sidebar, the tab bar, the popups and the status icons.
 The theme does not change the colors of the programs in the panes.

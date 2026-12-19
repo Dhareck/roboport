@@ -39,6 +39,16 @@ flowchart LR
 | `roboport-agent-cli` | `crates/agent-cli` | `roboport-agent`, the static agent API program in the VM |
 | `roboport` | `crates/cli` | the `roboport` program and all commands |
 
+## IDE commands
+All IDE actions are named commands, for example `pane.split_right`.
+- `Command` in `crates/tui/src/commands.rs` gives the id, the title, the group of a help row, and if the key repeats
+- `App::run_on` in `crates/tui/src/app/commands.rs` does the work; thread commands get the thread from the caller (the open thread, a sidebar row or a menu)
+- `Keymap` in `crates/tui/src/keys.rs` holds the default keys and applies `[keys]` from the config; the which-key menu and the help read it
+- Mouse buttons, right-click menus and the command palette call the same commands
+
+To add a command: add a variant to `Command` and to `Command::ALL`, give it an id and a title, do its work in `run_on`, and add a default key in `DEFAULTS` if it needs one.
+Then add it to the tables in `docs/ide.md`.
+
 ## Protocol
 - A frame is a 4-byte little-endian length, then a `postcard` payload; the limit is 16 MiB
 - `ClientMsg` and `ServerMsg` in `crates/proto/src/lib.rs` are the client protocol
