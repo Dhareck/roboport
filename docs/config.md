@@ -172,15 +172,15 @@ A color is one of these values:
 
 | Color | Use |
 |---|---|
-| `accent` | focus, the active tab, the thread on screen |
-| `dim` | secondary text and lines |
+| `accent` | focus, the active tab, the thread on screen, the body of the hub on the start screen |
+| `dim` | secondary text and lines, the plating of the hub on the start screen |
 | `on_accent` | text on an accent background |
 | `selection_bg`, `selection_fg` | the cursor row in lists |
 | `popup_bg` | list rows in popups |
-| `working` | the spinner of a working thread |
+| `working` | the spinner of a working thread, the core and the lights of the hub on the start screen |
 | `waiting` | a thread that waits for input, with no known reason |
 | `question` | the agent asks a question |
-| `attention` | the agent waits for a permission decision or a plan approval |
+| `attention` | the agent waits for a permission decision or a plan approval; the pads and the drones on the start screen |
 | `ok`, `error` | a program that stopped with exit code 0, or with an error |
 | `done` | the icon of a thread that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
