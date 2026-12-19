@@ -42,9 +42,9 @@ The IDE shows the start screen in the pane area when no thread is on screen.
 - The drone hub is a 3D animation: the camera turns around the hub, and drones take off, fly around the hub and land
 - The hub grows with the pane area
 - If the pane area is too small for the hub, the start screen shows only the name and the key hints
-- The theme colors `accent`, `dim`, `working` and `attention` give the colors of the hub and of the drones (see [Themes](config.md#themes))
+- The theme colors `accent`, `dim`, `working`, `attention`, `key` and `error` give the colors of the hub and of the drones (see [Themes](config.md#themes))
 - The hub uses 24-bit colors, and the empty cells keep the background of your terminal
-- With a palette number as theme color, for example in the `terminal` theme, the hub uses the standard xterm value of the number, not the color of your terminal palette
+- With a palette number as theme color, for example in the `terminal` theme, the hub uses a fixed color for the number, not the color of your terminal palette
 
 ## Status icons
 - no icon: idle; the agent does not work and does not wait for you

@@ -180,11 +180,11 @@ A color is one of these values:
 | `working` | the spinner of a working thread, the core and the lights of the hub on the start screen |
 | `waiting` | a thread that waits for input, with no known reason |
 | `question` | the agent asks a question |
-| `attention` | the agent waits for a permission decision or a plan approval; the pads and the drones on the start screen |
-| `ok`, `error` | a program that stopped with exit code 0, or with an error |
+| `attention` | the agent waits for a permission decision or a plan approval; the pads of the hub on the start screen |
+| `ok`, `error` | a program that stopped with exit code 0, or with an error; `error` is also the beacon of the hub on the start screen |
 | `done` | the icon of a thread that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
-| `key` | key hints and buttons |
+| `key` | key hints and buttons, the drones on the start screen |
 | `message` | messages in the footer and the search prompt |
 
 The IDE does not start if the theme name or a color is not valid, and shows the reason.
