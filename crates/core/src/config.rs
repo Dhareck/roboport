@@ -172,6 +172,8 @@ pub struct Ui {
     pub prefix: String,
     pub sidebar: bool,
     pub sidebar_width: u16,
+    /// Where the tab bar shows: above or below the panes
+    pub tabbar_position: TabbarPosition,
     /// Threads idle for longer than this many seconds collapse under "N more..."
     pub collapse_idle_after: u64,
     /// Desktop notifications when an agent waits for input
@@ -185,6 +187,14 @@ pub struct Ui {
     pub theme: String,
     /// Colors that replace single colors of the theme, like `accent = "#cba6f7"`
     pub colors: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TabbarPosition {
+    #[default]
+    Top,
+    Bottom,
 }
 
 /// One project folder for the composer: `dev/roboport` and its full path
@@ -291,6 +301,7 @@ impl Default for Ui {
             prefix: "ctrl+space".into(),
             sidebar: true,
             sidebar_width: 30,
+            tabbar_position: TabbarPosition::Top,
             collapse_idle_after: 3600,
             notifications: true,
             project_dirs: Vec::new(),
@@ -422,6 +433,14 @@ mod tests {
     fn set_title_can_be_turned_off() {
         let c = Config::parse("[ui]\nset_title = false\n").unwrap();
         assert!(!c.ui.set_title);
+    }
+
+    #[test]
+    fn tabbar_position_is_top_or_bottom() {
+        assert_eq!(Config::parse("").unwrap().ui.tabbar_position, TabbarPosition::Top);
+        let c = Config::parse("[ui]\ntabbar_position = \"bottom\"\n").unwrap();
+        assert_eq!(c.ui.tabbar_position, TabbarPosition::Bottom);
+        assert!(Config::parse("[ui]\ntabbar_position = \"left\"\n").is_err());
     }
 
     #[test]
