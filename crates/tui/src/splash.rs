@@ -1,4 +1,4 @@
-//! The start screen: a drone hub, ray cast in 3D and drawn with half-block pixels
+//! The start screen: a drone hub at work, ray cast in 3D and drawn with half-block pixels
 
 use std::f32::consts::TAU;
 use std::ops::{Add, Mul, Sub};
@@ -17,18 +17,58 @@ use crate::theme::th;
 const TEXT_ROWS: u16 = 5;
 /// The part of the scene the art shows, in world units
 const VIEW_W: f32 = 3.8;
-const VIEW_H: f32 = 2.45;
+const VIEW_H: f32 = 2.56;
 /// Pixels per world unit: a pixel is one cell wide and half a cell high
 const MIN_SCALE: f32 = 9.5;
-const MAX_SCALE: f32 = 36.7;
+const MAX_SCALE: f32 = 35.0;
 /// The camera looks at this height from this distance, tilted down by ELEV
-const TARGET_Y: f32 = 0.863;
+const TARGET_Y: f32 = 0.66;
 const DIST: f32 = 9.0;
 const ELEV: f32 = 0.47;
 /// Pads: distance from the axis, radius, height of the top
 const PAD_AT: f32 = 1.1;
 const PAD_R: f32 = 0.3;
 const DECK_TOP: f32 = 0.92;
+const BEACON_Y: f32 = 1.86;
+/// Crates are cubes with this edge, drones are this wide from the middle to the rim
+const CRATE: f32 = 0.15;
+const DRONE: f32 = 0.16;
+/// A drone rests this high above what it stands on
+const GAP: f32 = 0.03;
+/// In the air all drones circle the hub in one lane at one speed, so they keep their distance there: its
+/// distance from the axis, its height, the seconds for a turn
+const LANE: (f32, f32, f32) = (1.55, 1.3, 12.0);
+/// Seconds to rise into the lane or to sink out of it
+const RAMP: f32 = 2.0;
+/// The pile of crates lies on a low pad on the ground: its height
+const APRON: f32 = 0.04;
+/// Where drones stop: turns around the axis, distance from it, the height they rest at. The three pads (the
+/// second one is for crates: a drone stands on the crate), the pile of crates beside the foot, and the place
+/// to wait for the first pad: beside it, a little higher
+const PLACES: [(f32, f32, f32); 5] = [
+    (0.0, PAD_AT, DECK_TOP + GAP),
+    (1.0 / 3.0, PAD_AT, DECK_TOP + CRATE + GAP),
+    (2.0 / 3.0, PAD_AT, DECK_TOP + GAP),
+    (1.0 / 6.0, 0.93, APRON + 2.0 * CRATE + GAP),
+    (-1.0 / 12.0, PAD_AT, 1.1),
+];
+const PILE: usize = 3;
+const QUEUE: usize = 4;
+/// The round of a drone: the place, when it lands and leaves in seconds, and if it brings a crate. All
+/// drones fly it, each LAG after the one before, in a loop of LOOP milliseconds. The times fit the speed of
+/// the lane, keep the drones apart, and free the first pad a second before the drone in the queue moves
+const ROUTE: [(usize, f32, f32, bool); 7] = [
+    (PILE, 0.0, 2.5, false),
+    (1, 18.5, 20.5, true),
+    (QUEUE, 29.5, 35.0, false),
+    (0, 37.5, 58.0, false),
+    (1, 76.0, 79.0, false),
+    (PILE, 91.0, 93.0, true),
+    (2, 101.0, 112.0, false),
+];
+const DRONES: usize = 5;
+const LAG: u128 = 24_000;
+const LOOP: u128 = 120_000;
 /// Output luminance stays in this band, to show on dark and on light terminals
 const LUM: (f32, f32) = (0.27, 0.82);
 const WHITE: V = V(1.0, 1.0, 1.0);
@@ -143,6 +183,8 @@ enum Shape {
     /// Round: half the height along the local vertical axis, the radius at the bottom and at the top, of the hole
     Round(f32, f32, f32, f32),
     Ball(f32),
+    /// A cube: half the edge
+    Cube(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -151,7 +193,8 @@ enum Mat {
     Foot(f32),
     Stem,
     Deck,
-    Arm,
+    /// The boom to a pad, and the pad
+    Arm(usize),
     Pad(usize),
     Core,
     /// The mast and the cone under the deck
@@ -160,6 +203,9 @@ enum Mat {
     Beacon,
     Saucer(usize),
     Dome(usize),
+    Crate,
+    /// The ring of light on the ground
+    Wave,
 }
 
 struct Prim {
@@ -219,6 +265,7 @@ impl Prim {
         match self.shape {
             Shape::Round(half, r0, r1, _) => r0.max(r1) * (1.0 - u.1 * u.1).max(0.0).sqrt() + half * u.1.abs(),
             Shape::Ball(r) => r,
+            Shape::Cube(half) => 1.74 * half,
         }
     }
 
@@ -244,27 +291,112 @@ impl Prim {
                 let t = (-b - disc.max(0.0).sqrt()) / a;
                 (disc >= 0.0).then(|| (t, o + d * t))
             }
+            Shape::Cube(half) => {
+                // The ray is inside from the last entry into a pair of faces to the first exit
+                let (mut near, mut far, mut n) = (f32::MIN, f32::MAX, V(0.0, 1.0, 0.0));
+                for (o, d, axis) in
+                    [(o.0, d.0, V(1.0, 0.0, 0.0)), (o.1, d.1, V(0.0, 1.0, 0.0)), (o.2, d.2, V(0.0, 0.0, 1.0))]
+                {
+                    let (a, b) = ((-half - o) / d, (half - o) / d);
+                    far = far.min(a.max(b));
+                    if a.min(b) > near {
+                        (near, n) = (a.min(b), axis * -d.signum());
+                    }
+                }
+                (near < far).then_some((near, n))
+            }
         }
     }
 }
 
-/// Where drone `i` is at a time, and how far it is off its pad: 0 parked, 1 cruising
-fn drone(i: usize, ms: u128) -> (V, f32) {
-    let k = i % 3;
-    if i < 3 {
-        // Take off from pad `k`, fly a turn around the hub, land again
-        let u = turn(ms + [0, 7_000, 15_000][k], [23_000, 19_000, 27_000][k]);
-        let lift = smooth(0.10, 0.22, u) * (1.0 - smooth(0.82, 0.94, u));
-        let out = smooth(0.16, 0.32, u) * (1.0 - smooth(0.72, 0.88, u));
-        let a = TAU * (k as f32 / 3.0 + smooth(0.14, 0.90, u));
-        let r = PAD_AT + (0.6 - 0.07 * k as f32) * out;
-        (V(r * a.cos(), DECK_TOP + 0.03 + 0.3 * lift - 0.2 * out, r * a.sin()), lift)
-    } else {
-        // Patrol on a tilted circle
-        let a = TAU * (turn(ms, [13_000, 17_500, 11_500][k]) * [1.0, -1.0, 1.0][k] + k as f32 * 0.37);
-        let r = [1.56, 1.68, 1.42][k];
-        (V(r * a.cos(), 0.95 + 0.2 * (a + k as f32 * 2.0).sin(), r * a.sin()), 1.0)
+/// A drone at a time
+struct Drone {
+    at: V,
+    /// It flies with a crate under the hull, it waits in the queue, the pad it charges on
+    cargo: bool,
+    waits: bool,
+    pad: Option<usize>,
+    /// The battery in 0..1, and how much it flies: 0 when it stands, 1 in the air
+    charge: f32,
+    lift: f32,
+}
+
+/// How far something gets in `x` seconds when it speeds up to 1 per second over the first `ramp` seconds
+fn glide(x: f32, ramp: f32) -> f32 {
+    let s = (x / ramp).min(1.0);
+    if x < ramp { ramp * (s * s * s - s * s * s * s / 2.0) } else { x - ramp / 2.0 }
+}
+
+/// Where a drone is in its round, in seconds
+fn phase(i: usize, ms: u128) -> f32 {
+    ((ms + i as u128 * LAG) % LOOP) as f32 / 1000.0
+}
+
+/// How many crates lie at a place for the drones to take: one or none. A drone that brings one adds it when
+/// it lands, one that takes one along removes it when it leaves
+fn lying(place: usize, ms: u128) -> i32 {
+    let mut n = [0, -2, 0, 4, 0][place];
+    for at in (0..DRONES).map(|i| phase(i, ms)) {
+        for (j, stop) in ROUTE.iter().enumerate().filter(|s| s.1.0 == place) {
+            let takes = ROUTE[(j + 1) % ROUTE.len()].3;
+            n += (stop.3 && at >= stop.1) as i32 - (takes && at >= stop.2) as i32;
+        }
     }
+    n
+}
+
+/// Where drone `i` is in its round and what it does there
+fn drone(i: usize, ms: u128) -> Drone {
+    let (at, n, secs) = (phase(i, ms), ROUTE.len(), LOOP as f32 / 1000.0);
+    // The stop it flies to or stands at, and the one before
+    let j = ROUTE.iter().position(|s| at < s.2).unwrap_or(0);
+    let (to, from) = (ROUTE[j], ROUTE[(j + n - 1) % n]);
+    let stands = (to.1..to.2).contains(&at);
+    // Seconds since it left and until it lands
+    let (since, left) = ((at - from.2).rem_euclid(secs), (to.1 - at).rem_euclid(secs));
+    let ((a0, r0, y0), (a1, r1, y1)) = (PLACES[from.0], PLACES[to.0]);
+    let (a, r, y, lift) = if stands {
+        // In the queue it bobs
+        let bob = smooth(0.0, 0.6, at - to.1) * smooth(0.0, 0.6, to.2 - at) * (TAU * at / 1.7).sin();
+        (a1, r1, y1 + if to.0 == QUEUE { 0.035 * bob } else { 0.0 }, 0.0)
+    } else {
+        // Straight up, out into the lane, around at its speed, back in and straight down. From the queue it
+        // slides over to the pad, below the lane
+        let (time, hop) = (since + left, from.0 == QUEUE);
+        let ramp = RAMP.min(time / 2.0);
+        let go = (glide(since, ramp) + left - ramp / 2.0 - glide(left, ramp)) / (time - ramp);
+        let out = smooth(0.25 * RAMP, RAMP, since) * smooth(0.25 * RAMP, RAMP, left);
+        let (turns, far, high) = if hop { (a1 - a0, r1, y0) } else { ((time - RAMP) / LANE.2, LANE.0, LANE.1) };
+        let (up, down) = (smooth(0.0, 0.75 * RAMP, since), smooth(0.0, 0.75 * RAMP, left));
+        let r = r0 + (r1 - r0) * go;
+        let y = high + (y0 - high) * (1.0 - up) + (y1 - high) * (1.0 - down);
+        (a0 + turns * go, r + (far - r) * out, y, smooth(0.0, 1.0, since.min(left)))
+    };
+    // The battery fills up on a pad for charging and runs down until the next one
+    let fills = |s: &(usize, f32, f32, bool)| s.0 == 0 || s.0 == 2;
+    let pad = (stands && fills(&to)).then_some(to.0);
+    let charge = if pad.is_some() {
+        (at - to.1) / (to.2 - to.1)
+    } else {
+        let last = (1..n).map(|b| ROUTE[(j + n - b) % n]).find(fills).map_or(0.0, |s| s.2);
+        let next = (0..n).map(|b| ROUTE[(j + b) % n]).find(fills).map_or(0.0, |s| s.1);
+        1.0 - (at - last).rem_euclid(secs) / (next - last).rem_euclid(secs)
+    };
+    let at = V(r * (TAU * a).cos(), y, r * (TAU * a).sin());
+    Drone { at, cargo: !stands && to.3, pad, waits: stands && to.0 == QUEUE, charge, lift }
+}
+
+/// The centers of all crates: under the drones that carry one, on the second pad and in the pile, where two
+/// lie side by side and one on top
+fn crates(drones: &[Drone], ms: u128) -> Vec<V> {
+    let carried = drones.iter().filter(|d| d.cargo).map(|d| d.at - V(0.0, GAP + CRATE / 2.0, 0.0));
+    let lie = |place: usize, side: f32, level: f32| {
+        let ((a, r, y), side) = (PLACES[place], side * CRATE / PLACES[place].1);
+        let (s, c) = (TAU * a + side).sin_cos();
+        V(r * c, y - GAP - CRATE * (level + 0.5), r * s)
+    };
+    let top = [1, PILE].into_iter().filter(|&place| lying(place, ms) > 0).map(|place| lie(place, 0.0, 0.0));
+    carried.chain([lie(PILE, -0.6, 1.0), lie(PILE, 0.6, 1.0)]).chain(top).collect()
 }
 
 /// The scene at one time, seen by a camera that circles the hub
@@ -272,8 +404,9 @@ struct Hub {
     prims: Vec<Prim>,
     /// Pixels per world unit
     scale: f32,
-    /// Colors from the theme: structure, plating, the light of the core, the pad lights, the drones, the beacon
-    colors: [V; 6],
+    /// Colors from the theme: structure, plating, the light of the core, the pad lights, the drones, the beacon,
+    /// the crates, and the brightest light
+    colors: [V; 8],
     /// The camera and its axes, and the direction to the light
     cam: V,
     fwd: V,
@@ -284,8 +417,12 @@ struct Hub {
     shades: Vec<(usize, V, f32)>,
     /// Where the loop of the lights is, in 0..1: every light runs a whole number of times in it
     time: f32,
-    /// How far each drone is off its pad: 0 parked, 1 cruising
-    lifts: [f32; 6],
+    drones: Vec<Drone>,
+    /// The battery of the drone on each pad, or -1 for a free pad
+    pads: [f32; 3],
+    /// The pulse of the beacon: how far its front is, down the mast and out from the axis, and how strong
+    front: f32,
+    pulse: f32,
     /// How much of the small details show: 0 on a small hub, 1 on a big one
     detail: f32,
 }
@@ -318,11 +455,19 @@ impl Hub {
             round(0.0, 0.0, (0.18, 0.62), (0.3, 0.24), Mat::Stem),
             round(0.0, 0.0, (0.62, 0.82), (0.24, 0.6), Mat::Frame),
             round(0.0, 0.0, (0.82, DECK_TOP), (0.62, 0.62), Mat::Deck),
-            round(0.0, 0.0, (1.2, 1.98), (mast, mast * 0.6), Mat::Frame),
+            round(0.0, 0.0, (1.2, BEACON_Y - 0.02), (mast, mast * 0.6), Mat::Frame),
             prim(Shape::Ball(0.34), V(0.0, DECK_TOP, 0.0), None, Mat::Core),
-            prim(Shape::Ball(thin(0.06, 0.9)), V(0.0, 2.0, 0.0), None, Mat::Beacon),
-            prim(ring, V(0.0, 1.56, 0.0), Some(ring_axes), Mat::Ring),
+            prim(Shape::Ball(thin(0.06, 0.9)), V(0.0, BEACON_Y, 0.0), None, Mat::Beacon),
+            prim(ring, V(0.0, 1.46, 0.0), Some(ring_axes), Mat::Ring),
         ];
+        // The pulse runs for 3.3 of every 6 seconds and slows down. On the ground it is a ring that widens
+        let lap = turn(ms, 6_000) / 0.55;
+        let (front, pulse) = if lap < 1.0 { (3.06 * lap * (2.0 - lap), 1.0 - lap * lap) } else { (0.0, 0.0) };
+        let (wave, line) = (front - BEACON_Y, thin(0.03, 0.75));
+        if wave > 0.6 {
+            let ring = Shape::Round(0.004, wave + line, wave + line, wave - line);
+            prims.push(prim(ring, V(0.0, 0.004, 0.0), None, Mat::Wave));
+        }
         // The shadows of the deck and of the core, with their places in `prims`
         let mut shades = vec![(4, V(0.0, 0.82, 0.0), 0.62), (6, V(0.0, DECK_TOP + 0.12, 0.0), 0.31)];
         for k in 0..3 {
@@ -330,21 +475,31 @@ impl Hub {
             // A boom from the deck to the pad: its local axis points out
             let boom = Shape::Round(0.26, thin(0.085, 0.9), thin(0.06, 0.7), 0.0);
             let axes = [V(-s, 0.0, c), V(c, 0.0, s), V(0.0, 1.0, 0.0)];
-            prims.push(prim(boom, V(0.8 * c, 0.85, 0.8 * s), Some(axes), Mat::Arm));
+            prims.push(prim(boom, V(0.8 * c, 0.85, 0.8 * s), Some(axes), Mat::Arm(k)));
             shades.push((prims.len(), V(PAD_AT * c, 0.8, PAD_AT * s), PAD_R - 0.03));
             prims.push(round(PAD_AT * c, PAD_AT * s, (0.8, DECK_TOP), (PAD_R - 0.05, PAD_R), Mat::Pad(k)));
         }
-        // A drone is a saucer with a glowing dome on top. A small hub shows four of the six
-        let (wide, flat, dome) = (thin(0.15, 2.0), thin(0.022, 0.5), thin(0.075, 1.0));
-        let lifts = [0, 1, 2, 3, 4, 5].map(|i| {
-            let (at, lift) = drone(i, ms);
-            if i < 4 || scale >= 13.0 {
-                shades.push((prims.len(), at, wide));
-                prims.push(round(at.0, at.2, (at.1 - flat, at.1 + flat), (wide * 0.55, wide), Mat::Saucer(i)));
-                prims.push(prim(Shape::Ball(dome), at + V(0.0, flat, 0.0), None, Mat::Dome(i)));
+        // The pile lies on a low pad with the lights of the pad for crates
+        let (r, (s, c)) = (PLACES[PILE].1, (TAU * PLACES[PILE].0).sin_cos());
+        prims.push(round(r * c, r * s, (0.0, APRON), (PAD_R - 0.03, PAD_R - 0.04), Mat::Pad(1)));
+        // A drone is a saucer with a glowing dome on top
+        let (wide, flat, dome) = (thin(DRONE, 1.7), thin(0.022, 0.5), thin(0.08, 0.8));
+        let drones: Vec<Drone> = (0..DRONES).map(|i| drone(i, ms)).collect();
+        let mut pads = [-1.0; 3];
+        for (i, d) in drones.iter().enumerate() {
+            if let Some(k) = d.pad {
+                pads[k] = d.charge;
             }
-            lift
-        });
+            shades.push((prims.len(), d.at, wide));
+            prims.push(round(d.at.0, d.at.2, (d.at.1 - flat, d.at.1 + flat), (wide * 0.55, wide), Mat::Saucer(i)));
+            prims.push(prim(Shape::Ball(dome), d.at + V(0.0, flat, 0.0), None, Mat::Dome(i)));
+        }
+        // Each crate faces the axis
+        for at in crates(&drones, ms) {
+            let out = V(at.0, 0.0, at.2).norm();
+            let axes = [V(-out.2, 0.0, out.0), V(0.0, 1.0, 0.0), out];
+            prims.push(prim(Shape::Cube(thin(CRATE / 2.0, 0.8)), at, Some(axes), Mat::Crate));
+        }
         for p in &mut prims {
             p.eye = p.local(cam - p.at);
         }
@@ -355,9 +510,10 @@ impl Hub {
         // The drones take the key color, or the color of the pad lights when that is too close to the body
         let (hull, same) = (hue(th().key, 0.56), tone(accent, 0.56));
         let near = (hull - same).dot(hull - same) < 0.02;
-        let colors = [body, steel, energy, signal, if near { signal } else { hull }, hue(th().error, 0.55)];
+        let (hull, bright) = (if near { signal } else { hull }, energy.mix(WHITE, 0.35));
+        let colors = [body, steel, energy, signal, hull, hue(th().error, 0.55), hue(th().ok, 0.6), bright];
         let (time, detail) = (turn(ms, 27_600), smooth(13.0, 22.0, scale));
-        Hub { prims, scale, colors, cam, fwd, right, up, light, shades, time, lifts, detail }
+        Hub { prims, scale, colors, cam, fwd, right, up, light, shades, time, drones, pads, front, pulse, detail }
     }
 
     /// The box of each shape on the grid of samples: first and last column, first and last row
@@ -383,18 +539,13 @@ impl Hub {
         let (top, time) = (n.1 > 0.5, self.time);
         // The angle around the axis, in turns
         let around = || q.2.atan2(q.0) / TAU;
-        let [body, steel, energy, signal, hull, alarm] = self.colors;
-        let bright = energy.mix(WHITE, 0.35);
+        let [body, steel, energy, signal, hull, alarm, cargo, bright] = self.colors;
         match mat {
             Mat::Foot(inner) if top => (steel * (0.6 + 0.4 * smooth(inner, inner + 0.12, rad)), bright, 0.0),
-            // Lights run out to the pad along the top of the arm
-            Mat::Arm if n.2 > 0.75 => (steel, bright, 0.2 + 0.8 * wave(q.1 * 2.0 - 16.0 * time)),
-            // A band of light runs up the stem past a row of windows
+            // Tall windows around the stem, their light rises
             Mat::Stem => {
-                let band = wave(q.1 * 1.6 - 12.0 * time).powi(3);
-                let window = smooth(0.3, 0.6, wave(around() * 8.0)) * smooth(0.17, 0.13, q.1.abs());
-                let glow = (0.85 * band).max(self.detail * window * (0.45 + 0.4 * band));
-                (body, bright, glow)
+                let slit = smooth(0.35, 0.6, wave(around() * 6.0)) * smooth(0.19, 0.15, q.1.abs());
+                (body * 0.8, bright, slit * (0.5 + 0.4 * wave(q.1 * 1.6 - 12.0 * time)))
             }
             // A groove of light around the core
             Mat::Deck if top => {
@@ -406,26 +557,64 @@ impl Hub {
                 let lights = wave(around() * 10.0).max(1.0 - self.detail);
                 (steel, bright, lights * (0.25 + 0.75 * wave(around() - 6.0 * time)))
             }
-            // A ring of landing lights that blink while the drone is away, and a center light
-            Mat::Pad(k) if top && (0.5..0.85).contains(&(rad / PAD_R)) => {
-                (signal * 0.6, signal, 0.3 + 0.7 * self.lifts[k] * wave(25.0 * time + k as f32 / 3.0))
-            }
+            // The ring of landing lights: three lights turn on the pad for crates and one on a free pad. It fills
+            // up as a drone charges; a small hub has no room for that, there the whole ring gets brighter
+            Mat::Pad(k) if top && (0.5..0.85).contains(&(rad / PAD_R)) => match self.pads[k] {
+                _ if k == 1 => (cargo * 0.6, cargo, 0.2 + 0.5 * wave(around() * 3.0 + 12.0 * time)),
+                level if level < 0.0 => (signal * 0.6, signal, 0.15 + 0.7 * wave(around() - 12.0 * time)),
+                level if self.detail < 0.3 => (signal * 0.5, bright, 0.1 + 0.8 * level),
+                level => (signal * 0.6, bright, 0.1 + 0.8 * smooth(0.02, 0.0, around().rem_euclid(1.0) - level)),
+            },
             Mat::Pad(_) if top => (steel * 0.8, bright, 0.6 * smooth(0.26, 0.18, rad / PAD_R)),
-            Mat::Foot(_) | Mat::Arm | Mat::Pad(_) => (steel, bright, 0.0),
-            Mat::Core => {
-                let glow = 0.3 + 0.3 * wave(8.0 * time) + 0.25 * wave(n.1 * 2.0 - 12.0 * time);
-                (energy * 0.8, bright, glow)
-            }
+            // The whole boom lights up where a pulse of energy runs out to the pad
+            Mat::Arm(k) => (steel, bright, 0.85 * self.feed(k, 0.8 + q.1)),
+            Mat::Foot(_) | Mat::Pad(_) => (steel, bright, 0.0),
+            Mat::Core => (energy * 0.8, bright, 0.3 + 0.3 * wave(8.0 * time) + 0.25 * wave(n.1 * 2.0 - 12.0 * time)),
             Mat::Frame => (body.mix(WHITE, 0.2), bright, 0.0),
             // The inside of the ring glows, one light goes around the outside
             Mat::Ring if n.1 == 0.0 && n.0 * q.0 + n.2 * q.2 < 0.0 => (body, bright, 0.2 + 0.5 * self.detail),
             Mat::Ring => (body.mix(WHITE, 0.3), signal, wave(around() - 9.0 * time).powi(6)),
-            Mat::Beacon => (alarm * 0.6, alarm.mix(WHITE, 0.15), 0.2 + 0.8 * wave(14.0 * time)),
-            // The rim and the underside glow more when it flies, the dome blinks
-            Mat::Saucer(_) if top => (hull, bright, 0.0),
-            Mat::Saucer(i) => (hull * 0.6, signal, 0.3 + 0.6 * self.lifts[i]),
-            Mat::Dome(i) => (energy, bright.mix(WHITE, 0.3), 0.3 + 0.6 * wave(14.0 * time + i as f32 * 0.37)),
+            // It blinks, and flashes when it sends a pulse
+            Mat::Beacon => {
+                let flash = self.pulse * smooth(0.9, 0.3, self.front);
+                (alarm * 0.6, alarm.mix(WHITE, 0.15), (0.2 + 0.8 * wave(14.0 * time)).max(flash))
+            }
+            // The hull, and around it the rotor ring: its lights turn while it flies. Ring and rim show what the
+            // drone does: green with a crate, a blinking signal in the queue, a slow glow while it charges
+            Mat::Saucer(i) => {
+                let d = &self.drones[i];
+                let turns = d.lift * wave(around() * 3.0 - 42.0 * time + i as f32 * 0.3);
+                let (lamp, on) = match d {
+                    d if d.cargo => (cargo.mix(WHITE, 0.15), 0.5 + 0.5 * turns),
+                    d if d.waits => (signal.mix(WHITE, 0.2), wave(40.0 * time)),
+                    d if d.pad.is_some() => (bright, 0.25 + 0.35 * wave(16.0 * time)),
+                    _ => (hull.mix(WHITE, 0.35), 0.5 * turns),
+                };
+                match rad / DRONE.max(1.7 / self.scale) {
+                    _ if !top => (hull * (1.0 - 0.4 * self.detail), lamp, (0.3 + 0.6 * on) * (0.3 + 0.7 * self.detail)),
+                    x if x < 0.62 => (hull, bright, 0.0),
+                    x => (hull * (1.0 - 0.45 * self.detail * smooth(0.74, 0.62, x)), lamp, on * smooth(0.62, 0.74, x)),
+                }
+            }
+            // The dome is as bright as the battery is full
+            Mat::Dome(i) => (hull * 0.45, bright.mix(WHITE, 0.3), self.drones[i].charge),
+            Mat::Crate => (cargo * if top { 1.15 } else { 1.0 }, cargo, 0.25),
+            Mat::Wave => (tone(energy, 0.55), bright, 0.0),
         }
+    }
+
+    /// The pulses of energy that run out to pad `k` while a drone charges there, at `far` from the axis
+    fn feed(&self, k: usize, far: f32) -> f32 {
+        if self.pads[k] < 0.0 { 0.0 } else { wave(far * 2.0 - 24.0 * self.time).powi(3) }
+    }
+
+    /// A conduit runs from the core over the deck and along each boom to the middle of the pad: its surface, if
+    /// the point `p` of a top face is on one
+    fn conduit(&self, p: V) -> Option<(V, V, f32)> {
+        let (far, turn) = ((p.0 * p.0 + p.2 * p.2).sqrt(), p.2.atan2(p.0) / TAU * 3.0);
+        let (k, off) = (turn.round().rem_euclid(3.0) as usize, (turn - turn.round()).abs() / 3.0 * TAU * far);
+        let on = off < 0.05f32.max(0.7 / self.scale) && (0.4..PAD_AT).contains(&far);
+        on.then(|| (self.colors[1] * 0.5, self.colors[7].mix(WHITE, 0.3), self.feed(k, far)))
     }
 
     /// The color the ray along `d` sees, if it hits one of the `live` shapes; `col` is the sample column
@@ -440,11 +629,20 @@ impl Hub {
         let (t, k, nl) = best?;
         let (prim, nl) = (&self.prims[k], nl.norm());
         let (n, p, view) = (prim.world(nl), self.cam + d * t, (d * -1.0).norm());
-        let (base, glow, share) = self.surface(prim.mat, prim.eye + prim.local(d) * t, nl);
-        // Soft shadows of the deck, the core, the pads and the drones, that fade with the distance.
-        // A face that looks away from the light needs none
+        let lid = matches!(prim.mat, Mat::Deck | Mat::Arm(_) | Mat::Pad(_)) && n.1 > 0.5;
+        let feed = if lid { self.conduit(p) } else { None };
+        let (base, glow, share) = feed.unwrap_or_else(|| self.surface(prim.mat, prim.eye + prim.local(d) * t, nl));
+        let rad = (p.0 * p.0 + p.2 * p.2).sqrt();
+        if let Mat::Wave = prim.mat {
+            // The ring on the ground breaks up into dashes as it widens, and they get shorter
+            let dash = wave(p.2.atan2(p.0) / TAU * (0.55 * self.scale).round());
+            return (dash > 0.65 * smooth(0.75, 1.2, rad)).then_some(base);
+        }
+        // Soft shadows of the deck, the core, the pads and the drones, that fade with the distance. A face that
+        // looks away from the light needs none, and a crate gets none: it stays bright under its drone
         let (facing, mut lit) = (n.dot(self.light), 1.0f32);
-        for &(_, c, r) in self.shades.iter().filter(|s| facing > 0.0 && s.0 != k) {
+        let dark = !matches!(prim.mat, Mat::Crate) && facing > 0.0;
+        for &(_, c, r) in self.shades.iter().filter(|s| dark && s.0 != k) {
             let along = (c.1 - p.1) / self.light.1;
             let off = p - c + self.light * along;
             let far = off.dot(off) / (r * r);
@@ -456,7 +654,9 @@ impl Hub {
         let spec = n.dot((self.light + view).norm()).max(0.0).powi(24) * lit;
         let rim = (1.0 - n.dot(view).max(0.0)).powi(3);
         let shaded = base * (0.4 + 0.17 * n.1 + 0.85 * key) + WHITE * (0.4 * spec) + energy * (0.3 * rim);
-        Some(shaded.mix(glow, share.clamp(0.0, 1.0)))
+        // The pulse of the beacon lights what its front passes
+        let lit = self.pulse * smooth(0.25, 0.0, (BEACON_Y - p.1 + rad - self.front).abs());
+        Some(shaded.mix(glow, share.clamp(0.0, 1.0)).mix(self.colors[7], 0.6 * lit))
     }
 
     /// Draw `cols` x `rows` cells from the cell `at`. Each shape is only tried on the samples in its box
@@ -570,6 +770,11 @@ mod tests {
         (0..a.height).map(|y| (0..a.width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
     }
 
+    /// All drones at a time
+    fn fleet(ms: u128) -> Vec<Drone> {
+        (0..DRONES).map(|i| drone(i, ms)).collect()
+    }
+
     #[test]
     fn picks_by_size() {
         let big = pick(Rect::new(0, 0, 150, 50)).unwrap();
@@ -607,24 +812,84 @@ mod tests {
         assert_ne!(at(0), at(100));
         assert_ne!(at(0), at(3_000));
         assert_eq!(at(700), at(700));
-        // Drones leave their pads and come back, also after a very long time
-        let lifts: Vec<f32> = (0..400).map(|i| drone(0, i * 100).1).collect();
-        assert!(lifts.contains(&0.0) && lifts.contains(&1.0));
-        assert_eq!(drone(1, 0).0, drone(1, 19_000 * 1_000_000_007).0);
         // After a month a step of 100 ms is still a small step: the time is reduced before it becomes a float
         let month = 30 * 86_400_000;
         assert_ne!(at(month), at(month + 100));
-        for i in 3..6 {
-            let step = drone(i, month as u128 + 100).0 - drone(i, month as u128).0;
-            assert!((0.03..0.15).contains(&step.dot(step).sqrt()), "drone {i} moved {step:?}");
+        assert_eq!(drone(1, 4_321).at, drone(1, 4_321 + LOOP * 1_000_000_007).at);
+        // A drone flies and stands in its round, and never jumps
+        let lifts: Vec<f32> = (0..LOOP).step_by(100).map(|ms| drone(0, ms).lift).collect();
+        assert!(lifts.contains(&0.0) && lifts.contains(&1.0));
+        for ms in (0..LOOP).step_by(100).map(|ms| month as u128 + ms) {
+            let step = drone(3, ms + 100).at - drone(3, ms).at;
+            assert!(step.dot(step).sqrt() < 0.11, "{ms}: {step:?}");
+        }
+    }
+
+    #[test]
+    fn drones_keep_their_distance() {
+        let flat = |v: V| (v.0 * v.0 + v.2 * v.2).sqrt();
+        // Drone 0 starts on the pile
+        let (pile, mut waits) = (drone(0, 0).at, 0);
+        for ms in (0..LOOP).step_by(50) {
+            let all = fleet(ms);
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let gap = a.at - b.at;
+                    assert!(gap.dot(gap).sqrt() > 0.45, "{ms}: {:?} and {:?}", a.at, b.at);
+                }
+                // Not through the hub: outside the deck, and lower than the pads only above the pile
+                let clear = a.at.1 > DECK_TOP + 0.02 || flat(a.at - pile) < 0.2;
+                assert!(flat(a.at) > 0.9 && clear, "{ms}: drone {i} at {:?}", a.at);
+                // It waits while another drone is on the pad, and moves soon after that one is gone
+                let taken = all.iter().any(|d| d.pad == Some(0));
+                assert!(!a.waits || taken || drone(i, ms + 1_100).lift > 0.0, "{ms}: drone {i} waits for a free pad");
+                waits += (a.waits && taken) as u128 * 50;
+            }
+        }
+        assert!(waits > 4_000 * DRONES as u128, "the queue is too short to see: {waits} ms");
+    }
+
+    #[test]
+    fn crates_are_always_somewhere() {
+        let (mut pile, mut flying) = ([false; 2], [false; 2]);
+        for ms in (0..LOOP).step_by(50) {
+            let (now, next) = (crates(&fleet(ms), ms), crates(&fleet(ms + 50), ms + 50));
+            assert_eq!(now.len(), 4, "{ms}");
+            // No crate jumps: each one is near where one was a moment ago
+            for c in &next {
+                let near = now.iter().map(|&o| (o - *c).dot(o - *c).sqrt()).fold(f32::MAX, f32::min);
+                assert!(near < 0.06, "{ms}: a crate jumped by {near}");
+            }
+            assert!((0..=1).contains(&lying(1, ms)) && (0..=1).contains(&lying(PILE, ms)), "{ms}");
+            pile[lying(PILE, ms) as usize] = true;
+            flying[fleet(ms).iter().any(|d| d.cargo) as usize] = true;
+        }
+        // The pile grows and shrinks, and crates fly at some times
+        assert_eq!((pile, flying), ([true; 2], [true; 2]));
+    }
+
+    #[test]
+    fn a_stay_on_a_pad_charges() {
+        // The battery is empty when it lands on the first pad and full when it leaves
+        let (lands, leaves) = ((ROUTE[3].1 * 1000.0) as u128, (ROUTE[3].2 * 1000.0) as u128);
+        let levels: Vec<f32> = (lands + 1..leaves).step_by(100).map(|ms| drone(0, ms).charge).collect();
+        assert!(levels[0] < 0.02 && levels[levels.len() - 1] > 0.98, "{levels:?}");
+        assert!(levels.windows(2).all(|w| w[0] < w[1]) && drone(0, lands + 500).pad == Some(0));
+        // In the air it only runs down, and it never jumps
+        for ms in (0..LOOP).step_by(50) {
+            let (a, b) = (drone(0, ms), drone(0, ms + 50));
+            assert!((a.charge - b.charge).abs() < 0.03 && (0.0..=1.0).contains(&a.charge), "{ms}");
+            assert!(a.pad.is_some() || b.pad.is_some() || b.charge <= a.charge, "{ms}");
         }
     }
 
     #[test]
     fn boxes_hide_nothing_and_the_scene_fits() {
-        for step in 0..45 {
+        for step in 0..48 {
             let scale = [MIN_SCALE, 16.0, 21.5, MAX_SCALE][step % 4];
-            let hub = Hub::new(Duration::from_millis(step as u64 * 2_733), scale);
+            // Every third time is one where the ring on the ground is at its widest
+            let ms = if step % 3 == 0 { 6_000 * step as u64 + 3_250 } else { 2_733 * step as u64 };
+            let hub = Hub::new(Duration::from_millis(ms), scale);
             // Two cells more than the art on each side: they must stay empty
             let (cols, rows) = ((scale * VIEW_W).ceil() as u16 + 4, (scale * VIEW_H / 2.0).ceil() as u16 + 4);
             let mut bufs = [Buffer::empty(Rect::new(0, 0, cols, rows)), Buffer::empty(Rect::new(0, 0, cols, rows))];

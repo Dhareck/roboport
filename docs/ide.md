@@ -36,13 +36,17 @@ The sidebar:
 ## Start screen
 The IDE shows the start screen in the pane area when no thread is on screen.
 
-![The start screen: a drone hub in 3D, with drones that fly around the hub](img/start-screen.gif)
+![The start screen: a drone hub in 3D, with drones that carry crates and charge on the pads](img/start-screen.gif)
 
 - The start screen shows a drone hub, the roboport name and 2 key hints: the key that starts a new thread, and the key that shows all keys
 - The drone hub is a 3D animation: the camera turns around the hub, and drones take off, fly around the hub and land
+- The drones carry crates between the crate pile on the ground and the cargo pad of the hub
+- A drone charges on a pad: the dome of the drone becomes bright, and the light ring of the pad fills
+- If a pad is not free, a drone waits beside the pad with a light that blinks
+- At regular intervals the beacon flashes, and a ring of light moves out from the hub on the ground
 - The hub grows with the pane area
 - If the pane area is too small for the hub, the start screen shows only the name and the key hints
-- The theme colors `accent`, `dim`, `working`, `attention`, `key` and `error` give the colors of the hub and of the drones (see [Themes](config.md#themes))
+- The theme colors `accent`, `dim`, `working`, `attention`, `key`, `error` and `ok` give the colors of the hub, of the drones and of the crates (see [Themes](config.md#themes))
 - The hub uses 24-bit colors, and the empty cells keep the background of your terminal
 - With a palette number as theme color, for example in the `terminal` theme, the hub uses a fixed color for the number, not the color of your terminal palette
 

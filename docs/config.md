@@ -181,7 +181,7 @@ A color is one of these values:
 | `waiting` | a thread that waits for input, with no known reason |
 | `question` | the agent asks a question |
 | `attention` | the agent waits for a permission decision or a plan approval; the pads of the hub on the start screen |
-| `ok`, `error` | a program that stopped with exit code 0, or with an error; `error` is also the beacon of the hub on the start screen |
+| `ok`, `error` | a program that stopped with exit code 0, or with an error; on the start screen, `ok` is the color of the crates and of the cargo lights, and `error` is the color of the beacon |
 | `done` | the icon of a thread that is marked as done |
 | `project` | project names in the sidebar, the title on the start screen |
 | `key` | key hints and buttons, the drones on the start screen |
